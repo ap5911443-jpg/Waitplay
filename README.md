@@ -153,4 +153,6 @@ Open `http://localhost:5200` to interact with the dashboard, live event stream, 
 
 ## 📄 License
 
-MIT License. Free to use and modify.
+Vibe Play is free software, released under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)). You may use, study, change and redistribute it under those terms; anything you distribute that is based on it must be offered under the same license with its source.
+
+Parts of Vibe Play are ported from [Open Island](https://github.com/Octane0411/open-vibe-island) (GPL-3.0). See [NOTICE.md](NOTICE.md).

@@ -8,8 +8,10 @@ pub mod paths;
 pub mod process;
 pub mod settings;
 pub mod protocol;
+pub mod rfc3339;
 pub mod signals;
 pub mod state;
+pub mod subprocess;
 pub mod term_env;
 pub mod token;
 

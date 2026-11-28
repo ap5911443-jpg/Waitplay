@@ -32,6 +32,23 @@ string_enum!(WidgetPosition { TopRight => "top-right", TopCenter => "top-center"
 pub const DEFAULT_WIDGET_POSITION: WidgetPosition = if cfg!(any(windows, target_os = "macos")) { WidgetPosition::TopCenter } else { WidgetPosition::BottomRight };
 string_enum!(MascotIntensity { Subtle => "subtle", Playful => "playful" } default Subtle);
 string_enum!(OnFinish { Hide => "hide", Close => "close" } default Hide);
+/// The language of every page and menu: `system` follows the operating system (see `crate::i18n`), the others are the languages
+/// Open Island ships. A new language needs its table in `i18n.rs` and in `crates/waitplay-app/assets/i18n.js`.
+string_enum!(Language { System => "system", En => "en", ZhHans => "zh-Hans", ZhHant => "zh-Hant" } default System);
+
+/// Which display the widget is on: `auto` (the display with the camera notch, else the main display, as Open Island does), `main`,
+/// `cursor` (the display the pointer is on), `active` (the display of the window in front) or the stable id of one display.
+pub const DISPLAY_AUTO: &str = "auto";
+pub const DISPLAY_KEYWORDS: [&str; 4] = ["auto", "main", "cursor", "active"];
+
+/// A display choice as the settings file and the page may carry it. Open Island stored a transient display number (`display-<n>`)
+/// before it moved to stable ids: that one cannot be matched after a hotplug, so it restores as automatic.
+pub fn restored_display_choice(s: &str) -> Option<String> {
+    if s.is_empty() || s.chars().count() > 200 || s.chars().any(char::is_control) {
+        return None;
+    }
+    Some(if s.starts_with("display-") { DISPLAY_AUTO.to_string() } else { s.to_string() })
+}
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 pub struct Platforms {
@@ -77,7 +94,12 @@ pub struct Settings {
     pub show_widget: bool,
     pub show_dock_icon: bool,
     pub appearance: Appearance,
+    pub language: Language,
     pub widget_position: WidgetPosition,
+    /// The display the widget is shown on (see [`DISPLAY_AUTO`]) and the name that display had when it was chosen, so a display that
+    /// is unplugged for a while is still listed by name. The title is internal: the app fills it in when a display is picked.
+    pub widget_display: String,
+    pub widget_display_title: String,
     pub widget_compact: bool,
     pub widget_show_status: bool,
     pub platforms: Platforms,
@@ -136,7 +158,10 @@ impl Default for Settings {
             show_widget: true,
             show_dock_icon: false,
             appearance: Appearance::System,
+            language: Language::System,
             widget_position: DEFAULT_WIDGET_POSITION,
+            widget_display: DISPLAY_AUTO.into(),
+            widget_display_title: String::new(),
             widget_compact: false,
             widget_show_status: true,
             platforms: Platforms { instagram: true, x: true, youtube: true },
@@ -282,6 +307,27 @@ impl Settings {
         }
         choice!("appearance", Appearance, self.appearance);
         choice!("widgetPosition", WidgetPosition, self.widget_position);
+        choice!("language", Language, self.language);
+        if let Some(v) = obj.get("widgetDisplay") {
+            match v.as_str().and_then(restored_display_choice) {
+                Some(d) => {
+                    if d != self.widget_display {
+                        self.widget_display_title.clear(); // another display: the old name no longer describes it
+                    }
+                    self.widget_display = d;
+                }
+                None => rejected.push("widgetDisplay".into()),
+            }
+        }
+        if let Some(v) = obj.get("widgetDisplayTitle") {
+            match v.as_str().filter(|s| s.chars().count() <= 120 && !s.chars().any(char::is_control)) {
+                Some(t) => self.widget_display_title = t.to_string(),
+                None => rejected.push("widgetDisplayTitle".into()),
+            }
+        }
+        if DISPLAY_KEYWORDS.contains(&self.widget_display.as_str()) {
+            self.widget_display_title.clear(); // a keyword has no remembered name
+        }
         choice!("onFinish", OnFinish, self.on_finish);
         choice!("mascotIntensity", MascotIntensity, self.mascot_intensity);
 
@@ -475,5 +521,68 @@ mod mascot_tests {
         assert!(!s.mascot && s.reduce_motion && s.mascot_intensity == MascotIntensity::Playful);
         assert_eq!(s.apply_patch(&json!({"mascotIntensity": "wild"})), ["mascotIntensity"]);
         assert_eq!(s.to_json()["mascotIntensity"], "playful");
+    }
+}
+
+#[cfg(test)]
+mod display_language_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn language_and_display_default_to_system_and_automatic() {
+        let s = Settings::default();
+        assert_eq!((s.language, s.widget_display.as_str(), s.widget_display_title.as_str()), (Language::System, "auto", ""));
+        assert_eq!(s.to_json()["language"], "system");
+        assert_eq!(s.to_json()["widgetDisplay"], "auto");
+    }
+
+    #[test]
+    fn language_accepts_only_the_shipped_languages() {
+        let mut s = Settings::default();
+        for (text, lang) in [("en", Language::En), ("zh-Hans", Language::ZhHans), ("zh-Hant", Language::ZhHant), ("system", Language::System)] {
+            assert!(s.apply_patch(&json!({ "language": text })).is_empty());
+            assert_eq!(s.language, lang);
+            assert_eq!(s.to_json()["language"], text);
+        }
+        s.apply_patch(&json!({"language": "zh-Hans"}));
+        assert_eq!(s.apply_patch(&json!({"language": "fr"})), ["language"]);
+        assert_eq!(s.apply_patch(&json!({"language": "zh-hans"})), ["language"], "codes are exact");
+        assert_eq!(s.language, Language::ZhHans, "a rejected value changes nothing");
+    }
+
+    #[test]
+    fn display_choice_is_validated_and_a_legacy_id_means_automatic() {
+        let mut s = Settings::default();
+        assert!(s.apply_patch(&json!({"widgetDisplay": "cursor"})).is_empty());
+        assert_eq!(s.widget_display, "cursor");
+        assert!(s.apply_patch(&json!({"widgetDisplay": "0F1C2B3A-1111-2222-3333-444455556666", "widgetDisplayTitle": "DELL P2723QE"})).is_empty());
+        assert_eq!((s.widget_display.as_str(), s.widget_display_title.as_str()), ("0F1C2B3A-1111-2222-3333-444455556666", "DELL P2723QE"));
+        // Open Island: "display-<CGDirectDisplayID>" cannot be matched safely after a hotplug, so it restores as automatic
+        assert!(s.apply_patch(&json!({"widgetDisplay": "display-69733382"})).is_empty());
+        assert_eq!((s.widget_display.as_str(), s.widget_display_title.as_str()), ("auto", ""));
+        for bad in [json!(""), json!(7), json!("a\nb"), json!("x".repeat(201))] {
+            assert_eq!(s.apply_patch(&json!({ "widgetDisplay": bad })), ["widgetDisplay"]);
+        }
+        assert_eq!(s.apply_patch(&json!({"widgetDisplayTitle": "a\u{7}"})), ["widgetDisplayTitle"]);
+        assert_eq!(s.widget_display, "auto");
+    }
+
+    #[test]
+    fn the_remembered_name_belongs_to_the_display_it_was_stored_with() {
+        let mut s = Settings::default();
+        s.apply_patch(&json!({"widgetDisplay": "win:a", "widgetDisplayTitle": "Left"}));
+        // picking another display drops the old name; a keyword has no name at all
+        s.apply_patch(&json!({"widgetDisplay": "win:b"}));
+        assert_eq!(s.widget_display_title, "");
+        s.apply_patch(&json!({"widgetDisplayTitle": "Right"}));
+        s.apply_patch(&json!({"widgetDisplay": "main", "widgetDisplayTitle": "Right"}));
+        assert_eq!((s.widget_display.as_str(), s.widget_display_title.as_str()), ("main", ""));
+        // a file written by this version round-trips
+        let mut a = Settings::default();
+        a.apply_patch(&json!({"widgetDisplay": "win:a", "widgetDisplayTitle": "Left", "language": "zh-Hant"}));
+        let mut b = Settings::default();
+        assert!(b.apply_patch(&a.to_json()).is_empty());
+        assert_eq!(a, b);
     }
 }
