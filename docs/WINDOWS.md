@@ -32,7 +32,10 @@ Start it with `waitplay.exe` (no arguments). The older flags still work: `--game
 | Settings | `%LOCALAPPDATA%\WaitPlay\settings.json` |
 | Web sign-ins | `%LOCALAPPDATA%\WaitPlay\webview2` |
 | Log (no tokens, no prompts) | `%LOCALAPPDATA%\WaitPlay\logs` |
+| Session list kept across restarts (no prompt text; nothing older than a day; a running state comes back as idle) | `%LOCALAPPDATA%\WaitPlay\sessions.json` |
 | Bridge token, hand-off files | `%TEMP%\waitplay\` (token in `.bridge-token`, never printed) |
+
+Agents that are already open when Vibe Play starts (or before their hooks fire) are found by looking at the running processes every ten seconds while the widget or the settings are on screen (`src/discovery.rs`: a process snapshot, and for the few candidates `claude`, `codex`, `opencode`, `omp`, `cursor-agent` or `node`/`bun` running an agent package, their command line and folder from the process parameter block). They are listed as idle sessions and never count as working; the bridge route is `POST /discovered`.
 
 ## Install
 

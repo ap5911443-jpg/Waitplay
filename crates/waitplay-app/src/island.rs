@@ -18,6 +18,8 @@ pub enum Act {
     Waiting,
     Done,
     Failed,
+    /// Open but doing nothing: listed in the sessions, never counted as active and never a notification.
+    Idle,
 }
 
 impl Act {

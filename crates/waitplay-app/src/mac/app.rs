@@ -33,6 +33,7 @@ use waitplay_core::insights;
 
 use crate::island::{self, Act};
 use crate::sound;
+use crate::usage;
 use wry::{WebView, WebViewBuilder};
 
 const WEBSITE: &str = "https://github.com/ap5911443-jpg/waitplay-website";
@@ -536,6 +537,10 @@ impl App {
             self.open_settings(target);
         }
         self.poll_permissions();
+        // agents that are already open show up as idle sessions; looked for while the widget or the settings can be seen
+        if self.settings_win.is_some() || self.widget.as_ref().is_some_and(|w| w.shown && !w.fullscreen_hidden) {
+            crate::discovery::on_tick(self.ticks);
+        }
         if self.ticks % REFRESH_EVERY == 0 {
             self.refresh_runtime(false);
             let now = platform::screens();
@@ -628,13 +633,13 @@ impl App {
         }
     }
 
-    /// Allow / Deny / Ask in terminal, from the island's card. Off the UI thread; the card goes at once.
-    fn answer_permission(&mut self, id: &str, behavior: &str) {
+    /// Allow / Deny / Ask in terminal, or the option picked for a question, from the island's card. Off the UI thread; the card goes at once.
+    fn answer_permission(&mut self, id: &str, behavior: &str, answer: Option<&str>) {
         self.rt.perms.retain(|p| p.id != id);
         self.render();
-        let (id, behavior) = (id.to_string(), behavior.to_string());
+        let (id, behavior, answer) = (id.to_string(), behavior.to_string(), answer.map(str::to_string));
         let _ = std::thread::Builder::new().name("wp-answer".into()).spawn(move || {
-            if let Err(e) = BridgeClient::new().post_permission_decision(&id, &behavior) {
+            if let Err(e) = BridgeClient::new().post_permission_decision(&id, &behavior, answer.as_deref()) {
                 wp_warn!("permission answer: {}", e);
             }
         });
@@ -663,7 +668,7 @@ impl App {
     /// Feeds the new session list to the notification tracker (and so to the sounds) and to the insights recorder.
     fn observe_sessions(&mut self) {
         let now = now_ms();
-        let sessions: Vec<island::Sess> = self.rt.view.sessions.iter().map(|r| island::Sess { id: r.id.clone(), name: r.name.clone(), act: r.act, prompt: r.prompt.clone() }).collect();
+        let sessions: Vec<island::Sess> = self.rt.view.sessions.iter().filter(|r| r.act != Act::Idle).map(|r| island::Sess { id: r.id.clone(), name: r.name.clone(), act: r.act, prompt: r.prompt.clone() }).collect();
         let key = self.rt.entertainment.clone().unwrap_or_else(|| self.settings.preferred_platform.clone());
         let label = menu_model::site_label(&key);
         let ctx = island::Context { platform: label, automation: self.rt.enabled, entertainment_open: self.rt.entertainment.is_some() };
@@ -684,6 +689,7 @@ impl App {
                     Act::Waiting => insights::Phase::Waiting,
                     Act::Done => insights::Phase::Completed,
                     Act::Failed => insights::Phase::Failed,
+                    Act::Idle => insights::Phase::Idle,
                 },
             })
             .collect();
@@ -771,8 +777,9 @@ impl App {
                     Act::Waiting => "waiting",
                     Act::Done => "done",
                     Act::Failed => "failed",
+                    Act::Idle => "idle",
                 };
-                json!({ "id": r.id, "name": r.name, "act": act, "since": r.since, "durMs": r.duration_ms, "terminal": r.terminal, "prompt": r.prompt, "project": r.project, "tool": r.tool, "at": r.at })
+                json!({ "id": r.id, "name": r.name, "act": act, "since": r.since, "durMs": r.duration_ms, "terminal": r.terminal, "prompt": r.prompt, "project": r.project, "tool": r.tool, "at": r.at, "found": r.found })
             })
             .collect()
     }
@@ -816,7 +823,7 @@ impl App {
             // the camera notch of the display the widget is on (points), so the page can start exactly as big as the hardware
             "notch": self.widget_screen().and_then(|s| platform::notch_size(s.frame.x, s.frame.y)).map(|(w, h)| json!({ "w": w, "h": h })),
             "since": view.working_since,
-            "perm": self.rt.perms.first().map(|p| json!({ "id": p.id, "agent": p.agent, "tool": p.tool, "summary": p.summary, "more": self.rt.perms.len() - 1 })),
+            "perm": self.rt.perms.first().map(|p| json!({ "id": p.id, "agent": p.agent, "tool": p.tool, "summary": p.summary, "question": p.question, "options": p.options, "more": self.rt.perms.len() - 1 })),
             "sessionList": rows,
             "ent": { "state": ent.state, "text": ent.text, "hint": ent.hint },
             "entOpen": self.rt.entertainment.is_some(),
@@ -867,6 +874,7 @@ impl App {
                             json!({"state": "notConfigured", "detail": "The watcher is off.", "canInstall": true, "howTo": ""})
                         }
                     }
+                    integrations::Kind::Hooks => crate::agent_hooks::integration_json(a.id, a.name, detected, &h, &hook_exe, "Mac"),
                     integrations::Kind::Manual(_) => json!({"state": "manual", "detail": "Connect it by adding hook commands.", "canInstall": false, "howTo": integrations::how_to(a, &hook_exe)}),
                 };
                 json!({"id": a.id, "name": a.name, "detected": detected, "activity": activity, "integration": integration})
@@ -913,6 +921,7 @@ impl App {
         json!({
             "settings": settings,
             "account": self.account.view(),
+            "usage": usage::view(),
             "onboarding": !self.onboarded,
             "runtime": {
                 "enabled": self.rt.enabled,
@@ -1357,10 +1366,17 @@ impl App {
     /// front. Off the UI thread, since on a Mac it runs a script.
     fn focus_session(&mut self, id: &str) {
         let Some(r) = self.rt.view.sessions.iter().find(|r| r.id == id) else { return };
-        let (pid, cwd, tty) = (r.pid, r.cwd.clone(), r.tty.clone());
+        let (pid, cwd, tty, term_env, agent) = (r.pid, r.cwd.clone(), r.tty.clone(), r.term_env.clone(), r.agent_id.clone());
         let id = id.to_string();
         let _ = std::thread::Builder::new().name("wp-jump".into()).spawn(move || {
-            if pid == 0 || !platform::jump_to_session(pid, &cwd, &tty) {
+            if pid != 0 && platform::jump_to_session(pid, &cwd, &tty, &term_env) {
+                return;
+            }
+            // agents followed by a watcher (OMP, Codex, ...) report no process: bring up the window of that agent's program instead
+            let w = platform::find_window_for_agent(&agent);
+            if w != platform::NO_WINDOW {
+                platform::focus_window(w);
+            } else {
                 wp_info!("jump: no window found for session {}", id);
             }
         });
@@ -1505,12 +1521,12 @@ impl App {
                 if install {
                     let exe = paths::sibling_exe("waitplay-hook");
                     if exe.is_file() {
-                        integrations::claude_install(&path, &exe)
+                        integrations::claude_install(&path, &exe).map(|()| usage::on_claude_connected(&path, &exe))
                     } else {
                         Err(format!("waitplay-hook was not found at {}", exe.display()))
                     }
                 } else {
-                    integrations::claude_remove(&path)
+                    integrations::claude_remove(&path).map(|()| usage::on_claude_removed(&path))
                 }
             }
             integrations::Kind::Watcher(_) => {
@@ -1522,6 +1538,7 @@ impl App {
                 self.settings.watchers = list;
                 self.settings.save().map_err(|e| e.to_string())
             }
+            integrations::Kind::Hooks => crate::agent_hooks::apply(id, install, &home(), &paths::sibling_exe("waitplay-hook")),
             integrations::Kind::Manual(_) => Err("This agent is connected by hand.".into()),
         };
         let pid = format!("integration-action-{}", id);
@@ -1568,6 +1585,19 @@ impl App {
             },
             "installIntegration" => self.install_integration(&str_of("agent"), true),
             "removeIntegration" => self.install_integration(&str_of("agent"), false),
+            "usageRefresh" => {
+                usage::refresh();
+                self.last_settings_state = None;
+                self.push_settings();
+            }
+            "usageEnable" => {
+                match usage::enable_claude() {
+                    Ok(_) => self.clear_problem("usage-enable"),
+                    Err(e) => self.problem("usage-enable", "error", "Could not connect Claude Code's usage numbers.", &e),
+                }
+                self.last_settings_state = None;
+                self.push_settings();
+            }
             "revealLogs" => {
                 let path = crate::logging::log_path();
                 if !path.exists() {
@@ -1696,7 +1726,7 @@ impl App {
             "dismissToast" => self.tracker.dismiss_toast(),
             "permission" => {
                 let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                self.answer_permission(&text("id"), &text("behavior"));
+                self.answer_permission(&text("id"), &text("behavior"), v.get("answer").and_then(Value::as_str));
             }
             "focusSession" => {
                 let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();

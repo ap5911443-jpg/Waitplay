@@ -5,6 +5,13 @@ use crate::protocol::AgentEventPayload;
 use crate::token;
 use std::time::Duration;
 
+/// What the bridge says about one request: "pending", "allow", "deny", "ask" or "gone", and for a question the option the user chose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionDecision {
+    pub decision: String,
+    pub answer: Option<String>,
+}
+
 pub struct BridgeClient {
     port: u16,
 }
@@ -68,10 +75,12 @@ impl BridgeClient {
         Ok((id, v.get("responder").and_then(|r| r.as_bool()).unwrap_or(false)))
     }
 
-    /// GET /permissions/:id: "pending", "allow", "deny", "ask" or "gone". `None` when the bridge cannot be reached.
-    pub fn permission_decision(&self, id: &str) -> Option<String> {
+    /// GET /permissions/:id: the decision is "pending", "allow", "deny", "ask" or "gone" (plus the chosen option for a question).
+    /// `None` when the bridge cannot be reached.
+    pub fn permission_decision(&self, id: &str) -> Option<PermissionDecision> {
         let text = Self::agent(Duration::from_millis(800)).get(&self.url(&format!("/permissions/{}", id))).set("x-bridge-token", &token::find_token()).call().ok()?.into_string().ok()?;
-        serde_json::from_str::<serde_json::Value>(&text).ok()?.get("decision")?.as_str().map(str::to_string)
+        let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+        Some(PermissionDecision { decision: v.get("decision")?.as_str()?.to_string(), answer: v.get("answer").and_then(|a| a.as_str()).map(str::to_string) })
     }
 
     /// GET /permissions as raw JSON text (the pending requests). Asking is what tells the hooks that a widget is listening.
@@ -79,13 +88,13 @@ impl BridgeClient {
         Self::agent(timeout).get(&self.url("/permissions")).set("x-bridge-token", &token::find_token()).call().ok()?.into_string().ok()
     }
 
-    /// POST /permissions/:id/decision with "allow", "deny" or "ask".
-    pub fn post_permission_decision(&self, id: &str, behavior: &str) -> Result<(), String> {
+    /// POST /permissions/:id/decision with "allow", "deny" or "ask"; a question's "allow" carries the chosen option as `answer`.
+    pub fn post_permission_decision(&self, id: &str, behavior: &str, answer: Option<&str>) -> Result<(), String> {
         Self::agent(Duration::from_millis(1500))
             .post(&self.url(&format!("/permissions/{}/decision", id)))
             .set("Content-Type", "application/json")
             .set("x-bridge-token", &token::find_token())
-            .send_string(&serde_json::json!({ "behavior": behavior }).to_string())
+            .send_string(&serde_json::json!({ "behavior": behavior, "answer": answer }).to_string())
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -97,5 +106,16 @@ impl BridgeClient {
             .set("Content-Type", "application/json")
             .set("x-bridge-token", &token::find_token())
             .send_string(&format!("{{\"enabled\":{}}}", enabled));
+    }
+
+    /// POST /discovered: the agent processes that are running right now (`{ "processes": [...] }`), so the bridge can list the idle ones.
+    pub fn post_discovered(&self, body: &serde_json::Value) -> Result<(), String> {
+        Self::agent(Duration::from_millis(1500))
+            .post(&self.url("/discovered"))
+            .set("Content-Type", "application/json")
+            .set("x-bridge-token", &token::find_token())
+            .send_string(&body.to_string())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }

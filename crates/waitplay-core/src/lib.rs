@@ -10,6 +10,7 @@ pub mod settings;
 pub mod protocol;
 pub mod signals;
 pub mod state;
+pub mod term_env;
 pub mod token;
 
 pub use client::BridgeClient;

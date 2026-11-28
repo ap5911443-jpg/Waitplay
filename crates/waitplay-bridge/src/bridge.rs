@@ -144,6 +144,11 @@ pub async fn run() -> i32 {
         }
     };
     let bridge = start(listener, token, Some(task_completed_hook()));
+    // the session list survives a restart: what was open and idle comes back, nothing comes back as working
+    let store = crate::persistence::default_path();
+    let restored = crate::persistence::restore_into(&bridge.state.sessions, &store);
+    println!("[Vibe Play Bridge] Sessions restored: {}", restored);
+    let saver = crate::persistence::spawn_saver(bridge.state.sessions.clone(), store.clone());
     println!("=======================================================");
     println!("  Vibe Play Local Companion Bridge running");
     println!("  HTTP:      http://127.0.0.1:{}", port);
@@ -153,6 +158,10 @@ pub async fn run() -> i32 {
 
     let signal = wait_for_shutdown_signal().await;
     println!("[Vibe Play Bridge] Received {}. Shutting down cleanly...", signal);
+    saver.abort();
+    if let Err(e) = crate::persistence::save(&store, &bridge.state.sessions.get_all_sessions()) {
+        eprintln!("[Vibe Play Bridge] could not save the session list: {}", e);
+    }
     bridge.shutdown();
     // Give the close frames a moment to leave the socket buffers.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;

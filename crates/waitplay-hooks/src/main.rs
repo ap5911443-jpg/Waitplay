@@ -4,6 +4,8 @@
 //!   claude-code <start|tool|tool_done|stop|notify|end|beat>      Claude Code hook (JSON on stdin)
 //!   cursor|antigravity <start|tool|stop> [a] [b]  IDE hooks
 //!   codex-notify [codex args...]                  Codex `notify` turn-end hook
+//!   statusline                                    Claude Code status line command (keeps its rate-limit numbers for the app)
+//!   gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi   Hook of that agent (JSON on stdin)
 //! Watchers (long-running):
 //!   codex-watch | cline-watch | opencode-watch | omp-watch
 //! Servers and tools:
@@ -12,6 +14,7 @@
 //!   codex-test-turn                               simulated Codex turn
 //!   popup <show|close>                            show or quit the companion window
 
+mod agents;
 mod claude;
 mod cline;
 mod codex;
@@ -22,6 +25,7 @@ mod mcp;
 mod omp;
 mod opencode;
 mod simulate;
+mod statusline;
 
 const USAGE: &str = "Usage: waitplay-hook <command> [args]
 
@@ -30,6 +34,8 @@ Hooks:
   cursor <start|tool|stop> [model|tool] [task]
   antigravity <start|tool|stop> [model|tool] [task]
   codex-notify [args...]
+  statusline
+  gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi   (hook JSON on stdin; `<agent> beat ...` is its heartbeat helper)
 Watchers:
   codex-watch    cline-watch    opencode-watch    omp-watch
 Other:
@@ -45,12 +51,13 @@ fn main() {
         std::process::exit(1);
     };
     let rest = &args[1..];
-    if matches!(cmd.as_str(), "claude-code" | "cursor" | "antigravity" | "codex-notify") {
+    if matches!(cmd.as_str(), "claude-code" | "cursor" | "antigravity" | "codex-notify" | "statusline") || agents::profile(cmd).is_some() {
         // The release profile aborts on panic, which would fail (and for Claude Code possibly block) the agent. A hook must
         // never do that: whatever goes wrong, leave quietly with success.
         std::panic::set_hook(Box::new(|_| std::process::exit(0)));
     }
     match cmd.as_str() {
+        "statusline" => statusline::run(),
         "claude-code" => claude::run(rest),
         "cursor" => ide::run(&ide::CURSOR, rest),
         "antigravity" => ide::run(&ide::ANTIGRAVITY, rest),
@@ -64,6 +71,7 @@ fn main() {
         "mcp" => mcp::run(),
         "simulate" => simulate::run(),
         "-h" | "--help" | "help" => println!("{}", USAGE),
+        other if agents::profile(other).is_some() => agents::run(agents::profile(other).unwrap_or(&agents::PROFILES[0]), rest),
         other => {
             eprintln!("waitplay-hook: unknown command '{}'\n\n{}", other, USAGE);
             std::process::exit(1);

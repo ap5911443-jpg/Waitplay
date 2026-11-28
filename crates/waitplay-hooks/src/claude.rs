@@ -96,6 +96,12 @@ fn post(session: &str, event: &str, model: Value, data: Option<Map<String, Value
             data.insert("tty".into(), Value::String(tty));
         }
     }
+    // and which pane/tab/window of which terminal (tmux pane, iTerm2 session, ...), for the exact jump
+    if !data.contains_key("termEnv") {
+        if let Some(env) = common::term_env_value(event == "task_started") {
+            data.insert("termEnv".into(), env);
+        }
+    }
     common::post_event_quiet(&common::event_payload(AGENT, session, event, Some(model), None, Some(data)));
 }
 
@@ -279,7 +285,7 @@ pub fn run_beat(args: &[String]) {
 const PERMISSION_WAIT: Duration = Duration::from_secs(55);
 const PERMISSION_POLL: Duration = Duration::from_millis(250);
 
-/// What the agent wants to do, in a few words for the widget: the shell command, the file, the address.
+/// What the agent wants to do, in a few words for the widget: the shell command, the file, the address, the plan, the question.
 pub fn summarize_tool(tool: &str, input: &Value) -> String {
     let str_of = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
     let text = match tool {
@@ -288,20 +294,65 @@ pub fn summarize_tool(tool: &str, input: &Value) -> String {
         "WebFetch" => str_of("url"),
         "WebSearch" => str_of("query"),
         "Glob" | "Grep" => str_of("pattern"),
+        "ExitPlanMode" => str_of("plan"),
+        "AskUserQuestion" => input.get("questions").and_then(Value::as_array).and_then(|q| q.first()).and_then(|q| q.get("question")).and_then(Value::as_str).map(str::to_string),
         _ => None,
     };
     let text = text.unwrap_or_else(|| if input.is_null() || input.as_object().is_some_and(|o| o.is_empty()) { String::new() } else { input.to_string() });
     text.chars().take(300).collect()
 }
 
-/// The line Claude Code reads on stdout for an answer; `None` for "ask in the terminal" and anything unknown.
-pub fn decision_output(decision: &str) -> Option<String> {
+/// A question the island can show whole and answer: Claude Code's `AskUserQuestion` with exactly one single-choice question whose
+/// options are short labels. Anything else (several questions, several answers, long labels) is left to the terminal.
+#[derive(Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+const MAX_QUESTION_OPTIONS: usize = 6;
+const MAX_OPTION_CHARS: usize = 80;
+
+pub fn island_question(tool: &str, input: &Value) -> Option<Question> {
+    if tool != "AskUserQuestion" {
+        return None;
+    }
+    let [q] = input.get("questions")?.as_array()?.as_slice() else { return None };
+    if q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let text = q.get("question")?.as_str()?.trim().to_string();
+    let options: Vec<String> = q.get("options")?.as_array()?.iter().map(|o| o.get("label").and_then(Value::as_str).map(str::to_string)).collect::<Option<_>>()?;
+    let usable = !text.is_empty() && !options.is_empty() && options.len() <= MAX_QUESTION_OPTIONS && options.iter().all(|o| !o.trim().is_empty() && o.chars().count() <= MAX_OPTION_CHARS);
+    usable.then_some(Question { text, options })
+}
+
+/// The line Claude Code reads on stdout for an answer; `None` for "ask in the terminal" and anything unknown. Allowing a question
+/// needs the chosen option: Claude Code takes the answers as the tool's own input, keyed by the question text.
+pub fn decision_output(tool: &str, input: &Value, decision: &str, answer: Option<&str>) -> Option<String> {
     let decision = match decision {
+        "allow" if tool == "AskUserQuestion" => {
+            let question = island_question(tool, input)?;
+            let answer = answer.filter(|a| question.options.iter().any(|o| o == a))?;
+            let mut updated = input.clone();
+            updated["answers"] = Value::Object(obj(vec![(question.text.as_str(), Value::String(answer.to_string()))]));
+            serde_json::json!({ "behavior": "allow", "updatedInput": updated })
+        }
         "allow" => serde_json::json!({ "behavior": "allow" }),
+        "deny" if tool == "ExitPlanMode" => serde_json::json!({ "behavior": "deny", "message": "The plan is not approved yet. Stay in plan mode; the user will say what to change." }),
         "deny" => serde_json::json!({ "behavior": "deny", "message": "Denied from Vibe Play." }),
         _ => return None,
     };
     Some(serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }).to_string())
+}
+
+/// What the notch says while the agent waits for the user.
+pub fn waiting_prompt(tool: &str) -> String {
+    match tool {
+        "AskUserQuestion" => "Claude has a question for you".to_string(),
+        "ExitPlanMode" => "Claude wants your approval of its plan".to_string(),
+        _ => format!("Claude needs your permission to use {}", tool),
+    }
 }
 
 fn run_permission(data: &Value) {
@@ -310,9 +361,19 @@ fn run_permission(data: &Value) {
     }
     let session = session_for(data);
     let tool = data.get("tool_name").and_then(Value::as_str).unwrap_or("Tool").to_string();
-    let summary = summarize_tool(&tool, data.get("tool_input").unwrap_or(&Value::Null));
+    let input = data.get("tool_input").cloned().unwrap_or(Value::Null);
+    let question = island_question(&tool, &input);
+    if tool == "AskUserQuestion" && question.is_none() {
+        return; // more than the island can show: Claude asks in the terminal
+    }
+    let summary = summarize_tool(&tool, &input);
     let client = waitplay_core::BridgeClient::new();
-    let body = serde_json::json!({ "sessionId": session, "agent": AGENT, "tool": tool, "summary": summary });
+    let mut body = serde_json::json!({ "sessionId": session, "agent": AGENT, "tool": tool, "summary": summary });
+    if let Some(q) = &question {
+        body["kind"] = Value::String("question".into());
+        body["question"] = Value::String(q.text.clone());
+        body["options"] = serde_json::json!(q.options);
+    }
     // a short probe first: a bridge that is not running must not stall Claude Code
     let port = waitplay_core::paths::bridge_port();
     if std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(150)).is_err() {
@@ -323,13 +384,13 @@ fn run_permission(data: &Value) {
         return; // no widget is asking for requests: Claude shows its own prompt at once
     }
     // the agent is now waiting for the user: say so (the sound, the notch's "needs you")
-    post(&session, "waiting_for_input", Value::String(DEFAULT_MODEL.into()), Some(obj(vec![("prompt", Value::String(format!("Claude needs your permission to use {}", tool)))])));
+    post(&session, "waiting_for_input", Value::String(DEFAULT_MODEL.into()), Some(obj(vec![("prompt", Value::String(waiting_prompt(&tool)))])));
     let began = std::time::Instant::now();
     while began.elapsed() < PERMISSION_WAIT {
-        match client.permission_decision(&id).as_deref() {
-            Some("pending") => std::thread::sleep(PERMISSION_POLL),
+        match client.permission_decision(&id) {
+            Some(d) if d.decision == "pending" => std::thread::sleep(PERMISSION_POLL),
             Some(d) => {
-                if let Some(out) = decision_output(d) {
+                if let Some(out) = decision_output(&tool, &input, &d.decision, d.answer.as_deref()) {
                     println!("{}", out);
                     // the agent goes on: the notch should say "working" again right away
                     post(&session, "task_running", Value::String(DEFAULT_MODEL.into()), Some(obj(vec![("tool", Value::String(tool))])));
@@ -371,12 +432,63 @@ mod tests {
         assert_eq!(summarize_tool("Other", &json!({"k": 1})), r#"{"k":1}"#);
         assert_eq!(summarize_tool("Bash", &Value::Null), "");
         assert_eq!(summarize_tool("Bash", &json!({"command": "x".repeat(500)})).chars().count(), 300);
-        let allow: Value = serde_json::from_str(&decision_output("allow").unwrap()).unwrap();
+        let allow: Value = serde_json::from_str(&decision_output("Bash", &Value::Null, "allow", None).unwrap()).unwrap();
         assert_eq!(allow["hookSpecificOutput"]["decision"]["behavior"], "allow");
         assert_eq!(allow["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
-        let deny: Value = serde_json::from_str(&decision_output("deny").unwrap()).unwrap();
+        let deny: Value = serde_json::from_str(&decision_output("Bash", &Value::Null, "deny", None).unwrap()).unwrap();
         assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
-        assert!(decision_output("ask").is_none() && decision_output("gone").is_none());
+        assert!(decision_output("Bash", &Value::Null, "ask", None).is_none() && decision_output("Bash", &Value::Null, "gone", None).is_none());
+    }
+
+    fn ask_input() -> Value {
+        json!({ "questions": [{ "question": "Which database?", "header": "DB", "multiSelect": false, "options": [{ "label": "Postgres", "description": "relational" }, { "label": "SQLite", "description": "embedded" }] }] })
+    }
+
+    #[test]
+    fn a_single_choice_question_is_offered_to_the_island_and_nothing_else_is() {
+        let q = island_question("AskUserQuestion", &ask_input()).unwrap();
+        assert_eq!((q.text.as_str(), q.options.as_slice()), ("Which database?", ["Postgres".to_string(), "SQLite".to_string()].as_slice()));
+        assert_eq!(summarize_tool("AskUserQuestion", &ask_input()), "Which database?");
+        assert!(island_question("Bash", &ask_input()).is_none());
+        let mut two = ask_input();
+        let first = two["questions"][0].clone();
+        two["questions"].as_array_mut().unwrap().push(first);
+        assert!(island_question("AskUserQuestion", &two).is_none(), "several questions stay in the terminal");
+        let mut multi = ask_input();
+        multi["questions"][0]["multiSelect"] = json!(true);
+        assert!(island_question("AskUserQuestion", &multi).is_none(), "several answers stay in the terminal");
+        let mut long = ask_input();
+        long["questions"][0]["options"][0]["label"] = json!("x".repeat(81));
+        assert!(island_question("AskUserQuestion", &long).is_none());
+        assert!(island_question("AskUserQuestion", &json!({ "questions": [{ "question": "?", "options": [] }] })).is_none());
+        assert!(island_question("AskUserQuestion", &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_chosen_option_goes_back_to_claude_as_the_answer_to_its_question() {
+        let out: Value = serde_json::from_str(&decision_output("AskUserQuestion", &ask_input(), "allow", Some("SQLite")).unwrap()).unwrap();
+        let decision = &out["hookSpecificOutput"]["decision"];
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(decision["updatedInput"]["answers"], json!({ "Which database?": "SQLite" }));
+        assert_eq!(decision["updatedInput"]["questions"], ask_input()["questions"], "the question itself is kept");
+        assert!(decision_output("AskUserQuestion", &ask_input(), "allow", Some("Oracle")).is_none(), "an option that was not offered is not passed on");
+        assert!(decision_output("AskUserQuestion", &ask_input(), "allow", None).is_none(), "no answer: the terminal asks");
+        assert!(decision_output("AskUserQuestion", &ask_input(), "ask", None).is_none());
+    }
+
+    #[test]
+    fn a_plan_is_approved_or_kept_in_planning() {
+        let input = json!({ "plan": "1. do it" });
+        assert_eq!(summarize_tool("ExitPlanMode", &input), "1. do it");
+        let ok: Value = serde_json::from_str(&decision_output("ExitPlanMode", &input, "allow", None).unwrap()).unwrap();
+        assert_eq!(ok["hookSpecificOutput"]["decision"], json!({ "behavior": "allow" }));
+        let no: Value = serde_json::from_str(&decision_output("ExitPlanMode", &input, "deny", None).unwrap()).unwrap();
+        assert_eq!(no["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        assert!(no["hookSpecificOutput"]["decision"]["message"].as_str().unwrap().contains("plan"));
+        assert_eq!(waiting_prompt("ExitPlanMode"), "Claude wants your approval of its plan");
+        assert_eq!(waiting_prompt("AskUserQuestion"), "Claude has a question for you");
+        assert_eq!(waiting_prompt("Bash"), "Claude needs your permission to use Bash");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::event_validator::validate_event_input;
 use crate::limits::{self, Limits};
-use crate::permissions::{Decision, Permissions};
+use crate::permissions::{Decision, NewRequest, Permissions};
 use crate::security::{self, LoopbackVerdict};
 use crate::session_manager::SessionManager;
 use crate::ws::{self, WsHub};
@@ -359,7 +359,9 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             auth!("POST /permissions");
             let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
             // `responder` tells the hook whether a widget is listening; if not it must not wait
-            match state.permissions.create(text("sessionId"), text("agent"), text("tool"), text("summary")) {
+            let options: Vec<String> = body.get("options").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(32).collect()).unwrap_or_default();
+            let request = NewRequest { session_id: text("sessionId"), agent: text("agent"), tool: text("tool"), summary: text("summary"), kind: text("kind"), question: text("question"), options };
+            match state.permissions.create(request) {
                 Some(id) => json_response(200, &json!({ "id": id, "responder": state.permissions.responder_present() })),
                 None => too_many("Too many permission requests are waiting."),
             }
@@ -369,7 +371,7 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             let Some(id) = percent_decode(segs[1]) else { return error_json(400, "Bad Request", "Failed to decode param") };
             let decision = match state.permissions.take_decision(&id) {
                 Decision::Pending => "pending".to_string(),
-                Decision::Decided(d) => d,
+                Decision::Decided(d, answer) => return json_response(200, &json!({ "decision": d, "answer": answer })),
                 Decision::Gone => "gone".to_string(),
             };
             json_response(200, &json!({ "decision": decision }))
@@ -378,11 +380,26 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             auth!("POST /permissions/:id/decision");
             let Some(id) = percent_decode(segs[1]) else { return error_json(400, "Bad Request", "Failed to decode param") };
             let behavior = body.get("behavior").and_then(Value::as_str).unwrap_or("");
-            if state.permissions.decide(&id, behavior) {
+            if state.permissions.decide(&id, behavior, body.get("answer").and_then(Value::as_str)) {
                 json_response(200, &json!({ "status": "decided" }))
             } else {
-                error_json(404, "NotFound", "No such pending request, or the choice is not allow, deny or ask")
+                error_json(404, "NotFound", "No such pending request, or the choice is not allow, deny or ask (a question's allow needs one of its options)")
             }
+        }
+        (["discovered"], _, true) => {
+            auth!("POST /discovered");
+            if !state.limits.events.allow() {
+                return too_many("Too many requests per second. Slow down.");
+            }
+            // the app's look at the running processes: agents that are open but silent show up as idle sessions
+            let found = crate::discovered::parse(&body);
+            let changed = state.sessions.apply_discovered(&found);
+            if changed {
+                if let Some(ws) = &state.ws {
+                    ws.broadcast(&waitplay_core::BridgeClientMessage::SessionList { sessions: state.sessions.get_all_sessions() });
+                }
+            }
+            json_response(200, &json!({ "status": "ok", "found": found.len(), "changed": changed }))
         }
         (["events"], _, true) => {
             auth!("POST /events");

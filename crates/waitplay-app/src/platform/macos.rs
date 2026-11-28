@@ -12,6 +12,9 @@ use crate::placement::{LRect, Screen};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWorkspace};
+use crate::jump;
+use std::path::Path;
+use std::time::Duration;
 use std::process::Command;
 
 pub fn current_pid() -> u32 {
@@ -176,55 +179,60 @@ pub fn find_window_for_agent(_agent_name: &str) -> WindowId {
     NO_WINDOW
 }
 
-/// What to do to bring one agent session's place to the front.
-#[derive(Debug, PartialEq)]
-enum JumpPlan {
-    /// Select the tab with this terminal device in Terminal.app or iTerm2 (AppleScript).
-    Script(String),
-    /// A code editor: opening its folder again focuses the window that already shows it.
-    OpenFolder(String),
-    /// Anything else: just the application.
-    Activate,
+/// The macOS half of a jump (see `jump.rs` for what is decided and why). `target` is the application the agent's process tree
+/// leads to, `NO_WINDOW` when it leads to none (an agent under a tmux server).
+struct MacHost {
+    target: WindowId,
 }
 
-fn jump_plan(bundle: &str, cwd: &str, tty: &str) -> JumpPlan {
-    // the device name reaches an AppleScript: only the characters a device path has
-    let tty_ok = !tty.is_empty() && tty.len() <= 40 && tty.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
-    match bundle {
-        "com.apple.Terminal" if tty_ok => JumpPlan::Script(format!(
-            "tell application \"Terminal\"\nactivate\nrepeat with w in windows\nrepeat with t in tabs of w\nif tty of t is \"{tty}\" then\nset selected of t to true\nset index of w to 1\nreturn\nend if\nend repeat\nend repeat\nend tell"
-        )),
-        "com.googlecode.iterm2" if tty_ok => JumpPlan::Script(format!(
-            "tell application \"iTerm\"\nactivate\nrepeat with w in windows\nrepeat with t in tabs of w\nrepeat with s in sessions of t\nif tty of s is \"{tty}\" then\nselect t\nselect s\nreturn\nend if\nend repeat\nend repeat\nend repeat\nend tell"
-        )),
-        b if !cwd.is_empty() && (b.starts_with("com.microsoft.VSCode") || b.starts_with("com.todesktop.") || b.starts_with("com.exafunction.windsurf") || b == "dev.zed.Zed" || b.starts_with("com.jetbrains.")) => {
-            JumpPlan::OpenFolder(b.to_string())
-        }
-        _ => JumpPlan::Activate,
+impl MacHost {
+    fn open(&self, args: &[&str]) -> bool {
+        Command::new("/usr/bin/open").args(args).status().map(|s| s.success()).unwrap_or(false)
     }
 }
 
-/// Brings the place of the agent running as `pid` to the front: the exact tab in Terminal.app and iTerm2, the project's window in a
-/// code editor, otherwise the hosting application. `false` when no application hosts it.
-pub fn jump_to_session(pid: u32, cwd: &str, tty: &str) -> bool {
+impl jump::Host for MacHost {
+    fn run(&mut self, cmd: &jump::Cmd) -> Option<String> {
+        let tool = jump::resolve_tool(jump::Os::Mac, cmd.tool)?;
+        jump::run_capture(&tool, &cmd.args, Duration::from_secs(4))
+    }
+
+    fn applescript(&mut self, script: &str) -> Option<String> {
+        jump::run_capture(Path::new("/usr/bin/osascript"), &["-e".to_string(), script.to_string()], Duration::from_secs(6))
+    }
+
+    fn open_folder(&mut self, host: &str, folder: &str) -> bool {
+        self.open(&["-b", host, folder])
+    }
+
+    fn activate(&mut self, host: &str) -> bool {
+        if self.target != NO_WINDOW {
+            focus_window(self.target);
+            return true;
+        }
+        !host.is_empty() && self.open(&["-b", host])
+    }
+
+    fn cmux(&mut self, socket: Option<&str>, surface: &str) -> bool {
+        jump::cmux_focus(socket, surface)
+    }
+
+    /// The application that owns the terminal the device belongs to: from any process on the device up to a regular application.
+    fn host_of_tty(&mut self, tty: &str) -> Option<String> {
+        let bare = tty.strip_prefix("/dev/").unwrap_or(tty);
+        let listing = jump::run_capture(Path::new("/bin/ps"), &["-t".to_string(), bare.to_string(), "-o".to_string(), "pid=".to_string()], Duration::from_secs(3))?;
+        let window = listing.split_whitespace().filter_map(|p| p.parse::<u32>().ok()).map(find_top_window_for_pid).find(|w| *w != NO_WINDOW)?;
+        self.target = window;
+        running_app(window as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string())
+    }
+}
+
+/// Brings the place of the agent running as `pid` to the front: the exact tab, pane or window of its terminal or editor where the
+/// terminal allows it (see `jump::plan`), otherwise the hosting application. `false` when nothing could be brought forward.
+pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
     let target = find_top_window_for_pid(pid);
-    if target == NO_WINDOW {
-        return false;
-    }
-    let bundle = running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default();
-    match jump_plan(&bundle, cwd, tty) {
-        JumpPlan::Script(script) => {
-            focus_window(target);
-            let _ = Command::new("/usr/bin/osascript").arg("-e").arg(script).status();
-        }
-        JumpPlan::OpenFolder(b) => {
-            if Command::new("/usr/bin/open").args(["-b", &b, cwd]).status().map(|s| !s.success()).unwrap_or(true) {
-                focus_window(target);
-            }
-        }
-        JumpPlan::Activate => focus_window(target),
-    }
-    true
+    let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
+    jump::execute(jump::Os::Mac, term_env, cwd, tty, &bundle, &mut MacHost { target })
 }
 
 fn lrect(r: objc2_foundation::NSRect) -> LRect {
@@ -598,25 +606,5 @@ mod tests {
     #[test]
     fn parent_of_this_process_is_known() {
         assert!(parent_pid(std::process::id()) > 0);
-    }
-}
-
-#[cfg(test)]
-mod jump_tests {
-    use super::*;
-
-    #[test]
-    fn terminals_select_the_tab_by_device_and_editors_open_the_folder() {
-        assert!(matches!(jump_plan("com.apple.Terminal", "/p", "/dev/ttys003"), JumpPlan::Script(s) if s.contains("/dev/ttys003") && s.contains("\"Terminal\"")));
-        assert!(matches!(jump_plan("com.googlecode.iterm2", "", "/dev/ttys010"), JumpPlan::Script(s) if s.contains("iTerm")));
-        assert_eq!(jump_plan("com.microsoft.VSCode", "/Users/a/shop", ""), JumpPlan::OpenFolder("com.microsoft.VSCode".into()));
-        assert_eq!(jump_plan("com.microsoft.VSCode", "", ""), JumpPlan::Activate, "no folder known");
-        assert_eq!(jump_plan("com.mitchellh.ghostty", "/p", "/dev/ttys001"), JumpPlan::Activate);
-    }
-
-    #[test]
-    fn a_device_name_that_could_break_out_of_the_script_is_not_used() {
-        assert_eq!(jump_plan("com.apple.Terminal", "/p", "\" & do shell script \"x\" & \""), JumpPlan::Activate);
-        assert_eq!(jump_plan("com.apple.Terminal", "/p", ""), JumpPlan::Activate);
     }
 }

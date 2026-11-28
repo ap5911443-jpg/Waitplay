@@ -66,6 +66,21 @@ impl Shared {
     }
 }
 
+/// What a running process tells about its session: it is open, and where.
+fn mark_found(s: &mut AgentSessionInfo, f: &crate::discovered::Found) {
+    s.discovered = true;
+    s.pid = Some(f.pid);
+    if !f.tty.is_empty() {
+        s.tty = Some(f.tty.clone());
+    }
+    if s.cwd.is_none() && !f.cwd.is_empty() {
+        s.cwd = Some(f.cwd.clone());
+    }
+    if s.terminal.is_none() && !f.terminal.is_empty() {
+        s.terminal = Some(f.terminal.clone());
+    }
+}
+
 impl Default for SessionManager {
     fn default() -> Self {
         Self::new(SessionManagerOptions::default())
@@ -149,7 +164,81 @@ impl SessionManager {
             }
         }
         let status = machine.handle_event(payload.event, Some(payload.timestamp), Some(&event_data), Some(payload.agent));
+        if matches!(payload.event, AgentEvent::SessionStarted | AgentEvent::TaskStarted) {
+            self.absorb_found_sessions(&machine);
+        }
         (machine.get_session(), status)
+    }
+
+    /// A hook just spoke for a session: the idle placeholder that a look at the processes made for the same agent in the same folder
+    /// is this session, so it goes and the session takes over its place in the list.
+    fn absorb_found_sessions(&self, machine: &AgentStateMachine) {
+        let real = machine.get_session();
+        let all: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
+        let victims = crate::discovered::absorbed_by(&real, &all);
+        if victims.is_empty() {
+            return;
+        }
+        for id in victims {
+            self.reset_session(&id);
+        }
+        machine.patch(|s| s.discovered = true);
+    }
+
+    fn machine(&self, session_id: &str) -> Option<Arc<AgentStateMachine>> {
+        self.shared.sessions().iter().find(|(id, _)| id == session_id).map(|(_, m)| m.clone())
+    }
+
+    /// Puts sessions back as they were saved (see `persistence`). No events, no notifications: nothing happened, the sessions are just there.
+    pub fn restore(&self, list: Vec<AgentSessionInfo>) {
+        for session in list {
+            let id = session.session_id.clone();
+            if self.machine(&id).is_some() {
+                continue;
+            }
+            let machine = AgentStateMachine::from_session(
+                session,
+                StateMachineOptions { agent: None, start_delay_ms: Some(self.shared.default_start_delay_ms), auto_launch: Some(true) },
+            );
+            machine.subscribe(Arc::new(ManagerListener { shared: Arc::downgrade(&self.shared) }));
+            let mut sessions = self.shared.sessions();
+            if sessions.len() >= crate::limits::MAX_SESSIONS {
+                break;
+            }
+            sessions.push((id, machine));
+        }
+    }
+
+    /// Applies a report of the agent processes that are running (see `discovered`). Returns whether the list of sessions changed.
+    pub fn apply_discovered(&self, found: &[crate::discovered::Found]) -> bool {
+        use crate::discovered::{plan, synthetic_id, Action};
+        let before: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
+        for action in plan(&before, found) {
+            match action {
+                Action::Claim { session, found: i } => {
+                    let f = &found[i];
+                    if let Some(machine) = self.machine(&session) {
+                        machine.patch(|s| mark_found(s, f));
+                    }
+                }
+                Action::Create { found: i } => {
+                    let f = &found[i];
+                    let id = if f.session_id.is_empty() { synthetic_id(f.agent, f.pid) } else { f.session_id.clone() };
+                    let machine = self.get_or_create_session(&id, Some(f.agent));
+                    machine.patch(|s| mark_found(s, f));
+                }
+                Action::Release { session } => {
+                    if let Some(machine) = self.machine(&session) {
+                        machine.patch(|s| s.discovered = false);
+                    }
+                }
+                Action::Remove { session } => {
+                    self.reset_session(&session);
+                }
+            }
+        }
+        let after: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
+        before != after
     }
 
     pub fn get_session(&self, session_id: &str) -> Option<AgentSessionInfo> {

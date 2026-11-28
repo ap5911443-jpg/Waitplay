@@ -3,12 +3,16 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", windows, test))]
+mod agent_hooks;
 #[cfg(any(target_os = "macos", windows))]
 mod account_sync;
 #[cfg(any(target_os = "macos", windows))]
 mod account_ui;
 mod cli;
 mod companion;
+#[cfg(any(target_os = "macos", windows, test))]
+mod discovery;
 mod logging;
 #[cfg(any(target_os = "macos", windows))]
 mod logins;
@@ -16,6 +20,8 @@ mod logins;
 mod logo;
 #[cfg(any(target_os = "macos", windows, test))]
 mod island;
+#[cfg(any(target_os = "macos", windows, test))]
+mod jump;
 #[cfg(any(target_os = "macos", windows, test))]
 mod sound;
 #[cfg(any(target_os = "macos", test))]
@@ -26,6 +32,8 @@ mod placement;
 mod profile;
 mod single_instance;
 mod sites;
+#[cfg(any(target_os = "macos", windows, test))]
+mod usage;
 #[cfg(windows)]
 mod win;
 // The older floating widget UI: still the `--dock` side store; the tray app replaced it on Windows and macOS

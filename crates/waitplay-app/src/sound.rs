@@ -287,7 +287,8 @@ mod tests {
 
     #[test]
     fn importing_a_custom_sound_checks_type_and_size_and_replaces_the_old_one() {
-        let base = std::env::temp_dir().join(format!("wp-sound-{}", std::process::id()));
+        // next to the test binary, not in TMPDIR: another test in this process rewrites TMPDIR
+        let base = std::env::current_exe().unwrap().parent().unwrap().join(format!("wp-sound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("sounds");
         std::fs::create_dir_all(&base).unwrap();

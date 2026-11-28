@@ -572,9 +572,9 @@ function paneWidget() {
 }
 
 /* sessions */
-const AGENT_NAMES = { "claude-code": "Claude Code", opencode: "OpenCode", codex: "Codex", omp: "OMP", cline: "Cline", cursor: "Cursor", antigravity: "Antigravity" };
+const AGENT_NAMES = { "claude-code": "Claude Code", opencode: "OpenCode", codex: "Codex", omp: "OMP", cline: "Cline", cursor: "Cursor", antigravity: "Antigravity", gemini: "Gemini CLI", qwen: "Qwen Code", kimi: "Kimi CLI", grok: "Grok Build", hermes: "Hermes Agent", factory: "Factory", codebuddy: "CodeBuddy", zcode: "ZCode", pi: "Pi" };
 const agentName = id => AGENT_NAMES[id] || id;
-const ACT_TEXT = { working: "Working", waiting: "Waiting for you", done: "Completed", failed: "Error" };
+const ACT_TEXT = { working: "Working", waiting: "Waiting for you", done: "Completed", failed: "Error", idle: "Idle" };
 function fmtDur(ms) {
   const s = Math.round(Math.max(0, ms || 0) / 1000);
   if (s < 60) return s + "s";
@@ -653,7 +653,7 @@ function paneSounds() {
     banners(),
     section("Notifications", group(
       switchRow("Show notifications", "Short messages under the island when agents start, finish or fail.", "notifications"),
-      switchRow("Approve from the island", "When Claude Code asks permission, answer Allow or Deny in the island. Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
+      switchRow("Approve from the island", "When Claude Code asks permission, answer Allow or Deny in the island; when it asks a question or wants a plan approved, pick the answer there. Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Stay on screen for"), secs.el))),
     section("Sounds", group(
       switchRow("Mute all sounds", "Nothing plays while this is on. You can also mute from the island.", "soundMuted"),
@@ -743,6 +743,71 @@ function paneInsights() {
 }
 window.wpInsights = d => { INS = d; render(); };
 setInterval(() => { if (current === "insights" && !document.hidden) requestInsights(); }, 10000);
+
+/* usage limits */
+const USAGE_WINDOWS = [["fiveHour", "5-hour window"], ["sevenDay", "7-day window"]];
+function fmtSpan(ms) {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return m + "m";
+  const hh = Math.floor(m / 60);
+  if (hh < 24) return hh + "h " + (m % 60) + "m";
+  return Math.floor(hh / 24) + "d " + (hh % 24) + "h";
+}
+function fmtAgo(ms) {
+  const m = Math.round(Math.max(0, ms) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return m + " min ago";
+  const hh = Math.round(m / 60);
+  return hh < 24 ? hh + " h ago" : Math.round(hh / 24) + " d ago";
+}
+function usageCard(key) {
+  const title = h("div", { class: "rtitle" }), sub = h("div", { class: "rdesc" });
+  const btn = h("button", { class: "btn", type: "button", onclick: () => send({ t: "usageEnable" }) });
+  const bars = USAGE_WINDOWS.map(([k, label]) => {
+    const fill = h("div", { class: "fill" }), hv = h("span", { class: "hv" });
+    return { k, fill, hv, el: h("div", { class: "hbar" }, h("span", { class: "rtitle" }, label), h("div", { class: "track" }, fill), hv) };
+  });
+  const reason = h("div", { class: "rdesc", style: "padding:9px 14px" }), note = h("div", { class: "rdesc", style: "padding:9px 14px" });
+  reg(() => {
+    const u = S.usage && S.usage[key];
+    if (!u) return;
+    setText(title, u.name + (u.plan ? " \u00b7 " + u.plan : ""));
+    const bits = [];
+    if (u.capturedAt) bits.push("Updated " + fmtAgo(Date.now() - u.capturedAt));
+    if (u.cached) bits.push("saved reading");
+    setText(sub, u.available ? bits.join(" \u00b7 ") : "Not available");
+    setText(btn, u.action === "repair" ? "Repair" : "Enable");
+    toggleHidden(btn, !u.action);
+    for (const b of bars) {
+      const w = (u.windows || []).find(x => x.key === b.k) || {};
+      const known = typeof w.used === "number";
+      const shown = known && !w.expired;
+      b.fill.style.width = shown ? Math.max(2, Math.min(100, w.used)) + "%" : "0%";
+      b.fill.style.background = !shown ? "" : w.used >= 90 ? "var(--red)" : w.used >= 70 ? "var(--orange)" : "var(--green)";
+      let text = "Not available";
+      if (known && w.expired) text = "Reset since the last reading";
+      else if (known) text = Math.round(w.used) + "% used" + (w.resetsAt ? " \u00b7 resets in " + fmtSpan(w.resetsAt - Date.now()) : "");
+      else if (u.available) text = "Not reported";
+      setText(b.hv, text);
+      toggleHidden(b.el, false);
+    }
+    setText(reason, u.reason || "");
+    toggleHidden(reason, !u.reason);
+    setText(note, u.note || "");
+    toggleHidden(note, !u.note);
+  });
+  return group(h("div", { class: "row" }, h("div", { class: "grow" }, title, sub), btn), bars.map(b => b.el), reason, note);
+}
+function paneUsage() {
+  const when = h("div", { class: "grow rdesc" });
+  reg(() => setText(when, "Read from files on this " + THIS_PC + ", nothing is sent anywhere." + (S.usage && S.usage.refreshedAt ? " Checked " + fmtAgo(Date.now() - S.usage.refreshedAt) + "." : "")));
+  return h("div", { class: "stack" }, banners(),
+    h("div", { class: "row", style: "padding:0" }, when, h("button", { class: "btn", type: "button", onclick: () => send({ t: "usageRefresh" }) }, "Refresh")),
+    section("Claude Code", usageCard("claude")),
+    section("Codex", usageCard("codex")),
+    h("div", { class: "note" }, "Claude Code reports its limits through its status line, and only for Claude.ai Pro and Max plans. Vibe Play adds its status line only when you have none and never replaces yours. Codex limits come from its local session logs. Numbers are the last ones the agent reported."));
+}
+setInterval(() => { if (current === "usage" && !document.hidden) send({ t: "usageRefresh" }); }, 30000);
 
 /* shortcuts */
 const MODS = ["Control", "Alt", "Shift", "Super"];
@@ -1134,6 +1199,7 @@ const ICONS = {
   keys: ["M2.5 4.5h11a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z", "M4.5 7h.01M8 7h.01M11.5 7h.01M5.5 9.5h5"],
   sound: ["M2.5 6v4h2.5L8.5 13V3L5 6z", "M11 5.5c1 .7 1.5 1.5 1.5 2.5s-.5 1.8-1.5 2.5"],
   insights: ["M3 13V8", "M7 13V4", "M11 13V6.5", "M2 13.5h12"],
+  usage: ["M2.5 11.5a5.5 5.5 0 1 1 11 0", "M8 11.5l2.5-3.5", "M8 11.5h.01"],
   sessions: ["M3 4h10", "M3 8h10", "M3 12h6", "M12 11l1.5 1.5"],
   about: ["M8 7.2v4", "M8 4.8h.01", "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"],
   perm: ["M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z", "M5.8 8l1.5 1.5L10.3 6.5"],
@@ -1150,6 +1216,7 @@ const PANES = [
   ["widget", "Widget", "widget", "--ic-widget", paneWidget],
   ["sounds", "Sounds & Alerts", "sound", "--ic-ent", paneSounds],
   ["insights", "Insights", "insights", "--ic-agents", paneInsights],
+  ["usage", "Usage", "usage", "--ic-agents", paneUsage],
   ["shortcuts", "Shortcuts", "keys", "--ic-keys", paneShortcuts],
   ["permissions", "Permissions", "perm", "--ic-perm", panePermissions],
   ["about", "About", "about", "--ic-about", paneAbout]
@@ -1167,6 +1234,7 @@ function selectPane(id, focus) {
   }
   document.getElementById("scroll").scrollTop = 0;
   if (id === "insights") requestInsights();
+  if (id === "usage") send({ t: "usageRefresh" });
   if (id === "sessions") send({ t: "recent" });
   if (focus) tabEls[id].focus();
 }
@@ -1225,6 +1293,13 @@ if (!window.ipc) {
       platforms: { instagram: true, x: true, youtube: false }, preferredPlatform: "instagram", onFinish: "hide",
       shortcuts: { toggleAutomation: "Control+Alt+KeyW", toggleWidget: "Super+Shift+Digit1" }
     },
+      usage: {
+        claude: { name: "Claude Code", detected: true, available: true, cached: false, plan: null, capturedAt: Date.now() - 240000, note: null, reason: null, action: null, statusLine: "ours",
+          windows: [{ key: "fiveHour", used: 23.5, resetsAt: Date.now() + 8040000, expired: false }, { key: "sevenDay", used: 78, resetsAt: Date.now() + 3 * 86400000, expired: false }] },
+        codex: { name: "Codex", detected: true, available: false, cached: false, plan: null, capturedAt: null, note: null, action: null, statusLine: null,
+          reason: "Codex has not recorded its limits yet. It does after a reply, when signed in with a ChatGPT plan.", windows: [{ key: "fiveHour", used: null, resetsAt: null, expired: false }, { key: "sevenDay", used: null, resetsAt: null, expired: false }] },
+        refreshedAt: Date.now() - 20000
+      },
     runtime: {
       enabled: true, status: "working", bridge: { connected: true },
       sessions: [

@@ -34,6 +34,15 @@ Every integration is a subcommand of one executable, `target/release/waitplay-ho
 | **Cline** | Real-time state watcher | `waitplay-hook cline-watch` |
 | **Cursor** | Editor hook | `waitplay-hook cursor <start\|tool\|stop>` |
 | **Google Antigravity** | Task dispatcher hook | `waitplay-hook antigravity <start\|tool\|stop>` |
+| **Gemini CLI** | Lifecycle hooks in `~/.gemini/settings.json` (connect from Settings → AI Agents) | `waitplay-hook gemini` |
+| **Qwen Code** | Lifecycle hooks in `~/.qwen/settings.json`, approve/deny from the island | `waitplay-hook qwen` |
+| **Kimi CLI** | `[[hooks]]` in `~/.kimi/config.toml` / `~/.kimi-code/config.toml` | `waitplay-hook kimi` |
+| **Grok Build** | `~/.grok/hooks/waitplay.json` | `waitplay-hook grok` |
+| **Hermes Agent** | `hooks:` in `~/.hermes/config.yaml` | `waitplay-hook hermes` |
+| **Factory (Droid)** | Hooks in `~/.factory/settings.json` / `hooks.json` | `waitplay-hook factory` |
+| **CodeBuddy** | Hooks in `~/.codebuddy/settings.json` | `waitplay-hook codebuddy` |
+| **ZCode** | `hooks` in `~/.zcode/cli/config.json` | `waitplay-hook zcode` |
+| **Pi** | Extension `~/.pi/agent/extensions/waitplay.ts` | `waitplay-hook pi` |
 | **OpenCode** | Session watcher | `waitplay-hook opencode-watch` |
 | **Oh-My-Pi (OMP)** | Session-log watcher (+ optional extension `integrations/omp/waitplay.ts`) | `waitplay-hook omp-watch` |
 | **Model Context Protocol** | MCP server over stdio | `waitplay-hook mcp` |

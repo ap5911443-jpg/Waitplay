@@ -5,6 +5,8 @@
 //!   else). Hooks written by the earlier Node-based integration (`waitplay-hook.cjs`) are recognised as Vibe Play's own and replaced.
 //! * OpenCode, Codex, OMP, Cline: a watcher (`waitplay-hook <agent>-watch`) that Vibe Play runs while the agent is present.
 //! * Cursor, Antigravity: IDE hooks the user wires up by hand (instructions shown in Settings).
+//! * Gemini CLI, Qwen Code, Kimi CLI, Grok Build, Hermes Agent, Factory, CodeBuddy, ZCode, Pi: hooks or an extension written into the
+//!   agent's own configuration (`agent_hooks`).
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -17,6 +19,8 @@ pub enum Kind {
     Watcher(&'static str),
     /// The user adds the hook themselves.
     Manual(&'static str),
+    /// Hooks, a config entry or an extension that Vibe Play writes for the agent (see `agent_hooks`).
+    Hooks,
 }
 
 pub struct AgentSpec {
@@ -27,7 +31,7 @@ pub struct AgentSpec {
     pub kind: Kind,
 }
 
-pub const AGENTS: [AgentSpec; 7] = [
+pub const AGENTS: [AgentSpec; 16] = [
     AgentSpec { id: "claude-code", name: "Claude Code", detect: &[".claude"], kind: Kind::ClaudeHooks },
     AgentSpec { id: "opencode", name: "OpenCode", detect: &[".local/share/opencode", ".config/opencode"], kind: Kind::Watcher("opencode-watch") },
     AgentSpec { id: "codex", name: "Codex", detect: &[".codex"], kind: Kind::Watcher("codex-watch") },
@@ -35,6 +39,15 @@ pub const AGENTS: [AgentSpec; 7] = [
     AgentSpec { id: "cline", name: "Cline", detect: &[".cline"], kind: Kind::Watcher("cline-watch") },
     AgentSpec { id: "cursor", name: "Cursor", detect: &["AppData/Roaming/Cursor", ".cursor"], kind: Kind::Manual("cursor") },
     AgentSpec { id: "antigravity", name: "Antigravity", detect: &["AppData/Roaming/Antigravity", ".antigravity"], kind: Kind::Manual("antigravity") },
+    AgentSpec { id: "gemini", name: "Gemini CLI", detect: &[".gemini"], kind: Kind::Hooks },
+    AgentSpec { id: "qwen", name: "Qwen Code", detect: &[".qwen"], kind: Kind::Hooks },
+    AgentSpec { id: "kimi", name: "Kimi CLI", detect: &[".kimi", ".kimi-code"], kind: Kind::Hooks },
+    AgentSpec { id: "grok", name: "Grok Build", detect: &[".grok"], kind: Kind::Hooks },
+    AgentSpec { id: "hermes", name: "Hermes Agent", detect: &[".hermes", "AppData/Local/hermes"], kind: Kind::Hooks },
+    AgentSpec { id: "factory", name: "Factory", detect: &[".factory"], kind: Kind::Hooks },
+    AgentSpec { id: "codebuddy", name: "CodeBuddy", detect: &[".codebuddy"], kind: Kind::Hooks },
+    AgentSpec { id: "zcode", name: "ZCode", detect: &[".zcode"], kind: Kind::Hooks },
+    AgentSpec { id: "pi", name: "Pi", detect: &[".pi"], kind: Kind::Hooks },
 ];
 
 pub fn spec(id: &str) -> Option<&'static AgentSpec> {
@@ -356,6 +369,25 @@ mod tests {
         assert!(is_detected(spec("opencode").unwrap(), &home));
         assert!(!is_detected(spec("claude-code").unwrap(), &home));
         assert_eq!(default_watchers(), ["opencode", "codex", "omp", "cline"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_agents_pane_lists_all_sixteen_agents_and_each_hook_agent_has_an_installer() {
+        assert_eq!(AGENTS.len(), 16);
+        for a in waitplay_core::AgentType::ALL {
+            assert!(spec(a.as_str()).is_some(), "{} has no row in the agents table", a.as_str());
+        }
+        for a in AGENTS.iter().filter(|a| a.kind == Kind::Hooks) {
+            assert!(crate::agent_hooks::handles(a.id), "{} has no installer", a.id);
+        }
+        assert_eq!(AGENTS.iter().filter(|a| a.kind == Kind::Hooks).count(), crate::agent_hooks::IDS.len());
+        let home = scratch("h");
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        std::fs::create_dir_all(home.join("AppData/Local/hermes")).unwrap();
+        assert!(is_detected(spec("gemini").unwrap(), &home));
+        assert!(is_detected(spec("hermes").unwrap(), &home));
+        assert!(!is_detected(spec("qwen").unwrap(), &home));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

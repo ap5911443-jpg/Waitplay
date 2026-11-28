@@ -173,6 +173,55 @@ pub fn tty_of(_pid: u32) -> Option<String> {
     None
 }
 
+/// The terminal identifiers of this process's environment as the `termEnv` JSON object (see `waitplay_core::term_env`), for jumping
+/// back to the exact tab or pane. `ask_focus`: the user has just pressed Enter in this terminal, so Ghostty (which has no per-pane
+/// variable) can be asked which of its terminals has the focus. `None` when nothing identifies the terminal.
+pub fn term_env_value(ask_focus: bool) -> Option<Value> {
+    let mut env = waitplay_core::term_env::capture(|k| std::env::var(k).ok());
+    let in_ghostty = env.get("program").is_some_and(|p| p.to_ascii_lowercase().contains("ghostty"));
+    if ask_focus && in_ghostty && !env.contains_key("tmuxPane") && !env.contains_key("zellijPane") {
+        if let Some(id) = ghostty_focused_terminal().and_then(|id| waitplay_core::term_env::clean("ghosttyTerminal", &id)) {
+            env.insert("ghosttyTerminal".into(), id);
+        }
+    }
+    (!env.is_empty()).then(|| waitplay_core::term_env::to_value(&env))
+}
+
+/// The id of the focused terminal of Ghostty's front window (its AppleScript interface); `None` after one second or on any failure.
+#[cfg(target_os = "macos")]
+fn ghostty_focused_terminal() -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/osascript")
+        .args(["-e", "tell application \"Ghostty\" to return id of focused terminal of selected tab of front window as text"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                child.stdout.take()?.read_to_string(&mut out).ok()?;
+                return status.success().then(|| out.trim().to_string()).filter(|s| !s.is_empty());
+            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ghostty_focused_terminal() -> Option<String> {
+    None
+}
+
 #[cfg(unix)]
 fn parent_pid() -> Option<u32> {
     Some(std::os::unix::process::parent_id())

@@ -59,6 +59,7 @@ pub fn sanitize_session(session: &AgentSessionInfo) -> AgentSessionInfo {
     out.cwd = None; // a path says where the user works
     out.pid = None;
     out.tty = None;
+    out.term_env = None;
     out
 }
 

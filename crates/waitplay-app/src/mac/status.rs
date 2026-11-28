@@ -74,8 +74,12 @@ pub struct SessionRow {
     pub project: String,
     pub pid: u32,
     pub tty: String,
+    /// Terminal identifiers the hook reported (see `waitplay_core::term_env`), already cleaned: what the jump needs for the exact pane.
+    pub term_env: std::collections::BTreeMap<String, String>,
     /// What a working agent is doing right now ("Bash", "Edit"), empty when unknown or not working.
     pub tool: String,
+    /// The session is listed only because it is open (found by looking at the running processes, or restored): it has no task to show.
+    pub found: bool,
 }
 
 /// The last folder of a path, either separator; empty for an empty path.
@@ -104,18 +108,30 @@ pub fn agent_name(id: &str) -> String {
         "cline" => "Cline",
         "cursor" => "Cursor",
         "antigravity" => "Antigravity",
+        "gemini" => "Gemini CLI",
+        "qwen" => "Qwen Code",
+        "kimi" => "Kimi CLI",
+        "grok" => "Grok Build",
+        "hermes" => "Hermes Agent",
+        "factory" => "Factory",
+        "codebuddy" => "CodeBuddy",
+        "zcode" => "ZCode",
+        "pi" => "Pi",
         other => other,
     }
     .to_string()
 }
 
-/// One request waiting for the user's answer (see the bridge's `permissions`).
+/// One request waiting for the user's answer (see the bridge's `permissions`). A question has its text and the options to pick from;
+/// a plain permission has neither.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PermRequest {
     pub id: String,
     pub agent: String,
     pub tool: String,
     pub summary: String,
+    pub question: String,
+    pub options: Vec<String>,
 }
 
 /// The pending requests of `GET /permissions`; empty when the body is anything else.
@@ -128,7 +144,16 @@ pub fn parse_permissions(json: &str) -> Vec<PermRequest> {
             list.iter()
                 .filter_map(|p| {
                     let id = text(p, "id", 80);
-                    (!id.is_empty()).then(|| PermRequest { id, agent: agent_name(&text(p, "agent", 40)), tool: text(p, "tool", 40), summary: text(p, "summary", 300) })
+                    (!id.is_empty()).then(|| {
+                        // options only count on a request of kind "question": the page shows a button for each, so keep them few and short
+                        let options: Vec<String> = if text(p, "kind", 20) == "question" {
+                            p.get("options").and_then(Value::as_array).map(|o| o.iter().filter_map(Value::as_str).map(|s| s.chars().take(80).collect::<String>()).filter(|s| !s.trim().is_empty()).take(6).collect()).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let question = if options.is_empty() { String::new() } else { text(p, "question", 300) };
+                        PermRequest { id, agent: agent_name(&text(p, "agent", 40)), tool: text(p, "tool", 40), summary: text(p, "summary", 300), question, options }
+                    })
                 })
                 .collect()
         })
@@ -157,11 +182,15 @@ pub fn parse_sessions(json: &str, now_ms: i64) -> Option<SessionsView> {
             _ => Activity::Idle,
         };
         let num = |k: &str| s.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).filter(|t| *t > 0);
+        // an open agent that is not doing anything: listed as an idle row, never counted as working or waiting
+        let listed = s.get("discovered").and_then(Value::as_bool).unwrap_or(false);
+        let never_active = num("totalTasksCompleted").is_none() && num("currentTaskStartedAt").is_none() && num("lastTaskDurationMs").is_none();
         let row_act = match status {
             "WORKING" | "GAME_ACTIVE" if age <= FRESH_WORKING_MS => Some(Act::Working),
             "WAITING_FOR_INPUT" if age <= FRESH_WAITING_MS => Some(Act::Waiting),
             "COMPLETED" if age <= FRESH_DONE_MS => Some(Act::Done),
             "FAILED" if age <= FRESH_DONE_MS => Some(Act::Failed),
+            _ if listed && matches!(status, "IDLE" | "COMPLETED" | "FAILED") => Some(Act::Idle),
             _ => None,
         };
         if let Some(act) = row_act {
@@ -173,15 +202,17 @@ pub fn parse_sessions(json: &str, now_ms: i64) -> Option<SessionsView> {
                 name: shown,
                 act,
                 since: if act.active() { num("currentTaskStartedAt").filter(|t| *t <= now_ms) } else { None },
-                duration_ms: if act.active() { None } else { num("lastTaskDurationMs") },
+                duration_ms: if act.active() || act == Act::Idle { None } else { num("lastTaskDurationMs") },
                 terminal: s.get("terminal").and_then(Value::as_str).unwrap_or("").to_string(),
                 prompt: if act == Act::Waiting { s.get("waitingForInputPrompt").and_then(Value::as_str).unwrap_or("").chars().take(120).collect() } else { String::new() },
-                at,
+                at: if act == Act::Idle && never_active { 0 } else { at },
                 cwd: s.get("cwd").and_then(Value::as_str).unwrap_or("").chars().take(400).collect(),
                 project: project_name(s.get("cwd").and_then(Value::as_str).unwrap_or("")),
                 pid: s.get("pid").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
                 tty: s.get("tty").and_then(Value::as_str).unwrap_or("").chars().take(40).collect(),
+                term_env: s.get("termEnv").and_then(Value::as_object).map(waitplay_core::term_env::sanitize).unwrap_or_default(),
                 tool: if act == Act::Working { s.get("tool").and_then(Value::as_str).unwrap_or("").chars().take(30).collect() } else { String::new() },
+                found: listed,
             });
         }
         let terminal = s.get("terminal").and_then(Value::as_str).unwrap_or("").to_string();
@@ -210,7 +241,7 @@ pub fn parse_sessions(json: &str, now_ms: i64) -> Option<SessionsView> {
         }
     }
     agents.sort_by(|a, b| a.name.cmp(&b.name));
-    rows.sort_by(|a, b| (!a.act.active()).cmp(&!b.act.active()).then(b.at.cmp(&a.at)).then(a.id.cmp(&b.id)));
+    rows.sort_by(|a, b| (!a.act.active()).cmp(&!b.act.active()).then((a.act == Act::Idle).cmp(&(b.act == Act::Idle))).then(b.at.cmp(&a.at)).then(a.id.cmp(&b.id)));
     rows.truncate(MAX_ROWS);
     Some(SessionsView { agents, working_sessions, active_sessions, working_since, sessions: rows })
 }
@@ -366,8 +397,21 @@ mod tests {
     #[test]
     fn pending_permission_requests_are_read_with_the_agent_named() {
         let list = parse_permissions(r#"{"permissions":[{"id":"p1-1","sessionId":"s","agent":"claude-code","tool":"Bash","summary":"rm -rf build","createdAt":1},{"agent":"codex"}]}"#);
-        assert_eq!(list, vec![PermRequest { id: "p1-1".into(), agent: "Claude Code".into(), tool: "Bash".into(), summary: "rm -rf build".into() }]);
+        assert_eq!(list, vec![PermRequest { id: "p1-1".into(), agent: "Claude Code".into(), tool: "Bash".into(), summary: "rm -rf build".into(), question: String::new(), options: Vec::new() }]);
         assert!(parse_permissions("nope").is_empty());
+    }
+
+    #[test]
+    fn a_question_comes_with_its_options_and_only_a_question_does() {
+        let list = parse_permissions(
+            r#"{"permissions":[{"id":"q1","agent":"claude-code","tool":"AskUserQuestion","summary":"Which?","kind":"question","question":"Which database?","options":["Postgres","","SQLite",3]},{"id":"p2","agent":"claude-code","tool":"Bash","kind":"permission","options":["x"],"question":"nope"},{"id":"q3","kind":"question","question":"No options?","options":[]}]}"#,
+        );
+        assert_eq!((list[0].question.as_str(), list[0].options.as_slice()), ("Which database?", ["Postgres".to_string(), "SQLite".to_string()].as_slice()));
+        assert!(list[1].options.is_empty() && list[1].question.is_empty(), "a permission shows Allow / Deny, whatever else the body says");
+        assert!(list[2].options.is_empty() && list[2].question.is_empty(), "a question with no option is a plain request");
+        let long = format!(r#"{{"permissions":[{{"id":"q","kind":"question","question":"q","options":["{}","a","b","c","d","e","f","g"]}}]}}"#, "x".repeat(200));
+        let capped = parse_permissions(&long);
+        assert_eq!((capped[0].options.len(), capped[0].options[0].chars().count()), (6, 80));
     }
 
     #[test]
@@ -423,5 +467,40 @@ mod tests {
         assert_eq!(v.sessions[1].name, "Claude Code");
         // two conversations of one agent stay two rows: one finishing never touches the other
         assert_eq!(v.sessions.iter().filter(|r| r.agent_id == "claude-code").count(), 2);
+    }
+
+    #[test]
+    fn open_agents_are_idle_rows_and_never_count_as_working() {
+        let json = format!(
+            r#"{{"sessions":[
+              {{"sessionId":"found-claude-code-10","agent":"claude-code","status":"IDLE","lastEventAt":{n},"discovered":true,"cwd":"C:\\work\\app","terminal":"Windows Terminal"}},
+              {{"sessionId":"found-codex-11","agent":"codex","status":"IDLE","lastEventAt":{n},"discovered":true}},
+              {{"sessionId":"restored","agent":"omp","status":"COMPLETED","lastEventAt":{o},"discovered":true,"totalTasksCompleted":2,"lastTaskDurationMs":50000,"cwd":"/w/api"}},
+              {{"sessionId":"ended","agent":"omp","status":"IDLE","lastEventAt":{o}}},
+              {{"sessionId":"busy","agent":"opencode","status":"WORKING","lastEventAt":{n},"discovered":true}},
+              {{"sessionId":"just-done","agent":"cursor","status":"COMPLETED","lastEventAt":{n},"discovered":true,"totalTasksCompleted":1}}
+            ]}}"#,
+            n = NOW - 1_000,
+            o = NOW - 3_600_000
+        );
+        let v = parse_sessions(&json, NOW).unwrap();
+        let rows: Vec<(&str, Act)> = v.sessions.iter().map(|r| (r.id.as_str(), r.act)).collect();
+        assert_eq!(
+            rows,
+            [("busy", Act::Working), ("just-done", Act::Done), ("restored", Act::Idle), ("found-claude-code-10", Act::Idle), ("found-codex-11", Act::Idle)],
+            "working first, then finished, then idle rows (most recent activity first, never-active last); a session that ended is not listed"
+        );
+        assert_eq!(v.working_sessions, 1, "an open agent is not working");
+        assert_eq!(v.active_sessions, 1, "nor active");
+        let found = v.sessions.iter().find(|r| r.id == "found-claude-code-10").unwrap();
+        assert!(found.found);
+        assert_eq!(found.project, "app");
+        assert_eq!(found.terminal, "Windows Terminal");
+        assert_eq!(found.at, 0, "no activity yet: no 'last activity' to claim");
+        assert_eq!(found.since, None);
+        let restored = v.sessions.iter().find(|r| r.id == "restored").unwrap();
+        assert_eq!(restored.at, NOW - 3_600_000, "a restored session keeps the time of its last activity");
+        assert_eq!(restored.duration_ms, None);
+        assert_eq!(overall(true, true, &SessionsView { agents: v.agents.iter().filter(|a| a.id != "opencode").cloned().collect(), ..SessionsView::default() }, false), Status::Idle);
     }
 }

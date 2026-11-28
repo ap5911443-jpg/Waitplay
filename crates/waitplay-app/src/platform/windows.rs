@@ -282,15 +282,101 @@ pub(crate) fn agent_process_names(lower_agent: &str) -> Option<&'static [&'stati
     }
 }
 
-/// Brings the window that hosts the agent running as `pid` to the front (a terminal's tabs share one window, so this is the window,
-/// not the tab). `false` when no window is found.
-pub fn jump_to_session(pid: u32, _cwd: &str, _tty: &str) -> bool {
-    let w = find_top_window_for_pid(pid);
-    if w == NO_WINDOW {
-        return false;
+/// Full path of a process's executable.
+fn process_image(pid: u32) -> Option<std::path::PathBuf> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
-    focus_window(w);
-    true
+}
+
+/// The topmost visible titled window of any process whose executable is `stem` (lower case, no `.exe`); windows are listed front to
+/// back, so with several Windows Terminal windows it is the one used last.
+fn first_window_of_stem(stem: &str) -> WindowId {
+    let mut found = NO_WINDOW;
+    each_window(|h| {
+        if unsafe { IsWindowVisible(h) }.as_bool() && unsafe { GetWindowTextLengthW(h) } > 0 && process_stem(window_pid(id_of(h))).as_deref() == Some(stem) {
+            found = id_of(h);
+            return false;
+        }
+        true
+    });
+    found
+}
+
+/// The Windows half of a jump (see `jump.rs`). `window` is the window of the application hosting the agent, `NO_WINDOW` when none.
+struct WinHost {
+    window: WindowId,
+}
+
+impl crate::jump::Host for WinHost {
+    fn run(&mut self, cmd: &crate::jump::Cmd) -> Option<String> {
+        let tool = crate::jump::resolve_tool(crate::jump::Os::Windows, cmd.tool)?;
+        crate::jump::run_capture(&tool, &cmd.args, std::time::Duration::from_secs(5))
+    }
+
+    fn applescript(&mut self, _script: &str) -> Option<String> {
+        None
+    }
+
+    /// The editor's own program started with the folder: it hands the folder to the running instance, which focuses the window that
+    /// has it open (or opens one). The program is the one that owns the host window, so it is the editor the user is working in.
+    fn open_folder(&mut self, _host: &str, folder: &str) -> bool {
+        if self.window == NO_WINDOW {
+            return false;
+        }
+        let Some(exe) = process_image(window_pid(self.window)) else { return false };
+        // a batch file would be run by cmd.exe, which reads the folder name as commands
+        if !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return false;
+        }
+        // the editor may take the foreground for the window it focuses
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY) };
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new(exe)
+            .arg(folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .is_ok()
+    }
+
+    fn activate(&mut self, _host: &str) -> bool {
+        if self.window == NO_WINDOW {
+            return false;
+        }
+        focus_window(self.window);
+        true
+    }
+
+    fn cmux(&mut self, _socket: Option<&str>, _surface: &str) -> bool {
+        false
+    }
+
+    fn host_of_tty(&mut self, _tty: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Brings the place of the agent running as `pid` to the front: the window of the terminal (a terminal's tabs share one window, so
+/// the window, not the tab; WezTerm and tmux or Zellij in WSL select their pane), the project's window of a code editor. A session
+/// that runs inside WSL has a Linux process id, which says nothing here: its terminal is found by its executable. `false` when
+/// nothing could be brought forward.
+pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
+    let in_wsl = term_env.contains_key("wslDistro");
+    let mut window = if in_wsl { NO_WINDOW } else { find_top_window_for_pid(pid) };
+    if window == NO_WINDOW && (in_wsl || term_env.contains_key("wtSession")) {
+        window = first_window_of_stem("windowsterminal");
+    }
+    let host = if window == NO_WINDOW { String::new() } else { process_stem(window_pid(window)).unwrap_or_default() };
+    crate::jump::execute(crate::jump::Os::Windows, term_env, cwd, "", &host, &mut WinHost { window })
 }
 
 pub fn find_window_for_agent(agent_name: &str) -> WindowId {

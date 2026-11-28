@@ -118,3 +118,8 @@ pub fn log_dir() -> PathBuf {
     }
     app_support_dir().join("logs")
 }
+
+/// The last rate-limit numbers Claude Code reported to its status line (written by `waitplay-hook statusline`, read by the app).
+pub fn claude_rate_limits_file() -> PathBuf {
+    app_support_dir().join("claude-rate-limits.json")
+}

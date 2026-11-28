@@ -95,29 +95,40 @@ impl AgentStateMachine {
     pub fn new(session_id: &str, options: StateMachineOptions) -> Arc<Self> {
         let agent = options.agent.unwrap_or(AgentType::ClaudeCode);
         let now = now_ms();
+        Self::from_session(
+            AgentSessionInfo {
+                session_id: session_id.to_string(),
+                agent,
+                status: AgentStatus::Idle,
+                started_at: now,
+                last_event_at: now,
+                current_task_started_at: None,
+                last_task_duration_ms: None,
+                total_tasks_completed: 0,
+                waiting_for_input_prompt: None,
+                last_error: None,
+                model: None,
+                tool: None,
+                intent: None,
+                agent_display_name: None,
+                terminal: None,
+                cwd: None,
+                pid: None,
+                tty: None,
+                term_env: None,
+                discovered: false,
+            },
+            options,
+        )
+    }
+
+    /// A machine that starts in the given state (a session restored from disk, or found by looking at the processes). No listener hears
+    /// about it: nothing happened, the session simply is.
+    pub fn from_session(session: AgentSessionInfo, options: StateMachineOptions) -> Arc<Self> {
         Arc::new_cyclic(|me| AgentStateMachine {
             me: me.clone(),
             inner: Mutex::new(Inner {
-                session: AgentSessionInfo {
-                    session_id: session_id.to_string(),
-                    agent,
-                    status: AgentStatus::Idle,
-                    started_at: now,
-                    last_event_at: now,
-                    current_task_started_at: None,
-                    last_task_duration_ms: None,
-                    total_tasks_completed: 0,
-                    waiting_for_input_prompt: None,
-                    last_error: None,
-                    model: None,
-                    tool: None,
-                    intent: None,
-                    agent_display_name: None,
-                    terminal: None,
-                    cwd: None,
-                    pid: None,
-                    tty: None,
-                },
+                session,
                 start_delay_ms: options.start_delay_ms.unwrap_or(DEFAULT_START_DELAY_MS),
                 auto_launch: options.auto_launch.unwrap_or(true),
                 listeners: Vec::new(),
@@ -126,6 +137,11 @@ impl AgentStateMachine {
                 timer_generation: 0,
             }),
         })
+    }
+
+    /// Changes session fields that are not status (process, folder, whether it is listed) without an event or a notification.
+    pub fn patch(&self, change: impl FnOnce(&mut AgentSessionInfo)) {
+        change(&mut self.lock().session);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -243,6 +259,13 @@ impl AgentStateMachine {
             if let Some(tty) = d.get("tty").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))) {
                 g.session.tty = Some(tty.to_string());
             }
+            if let Some(raw) = d.get("termEnv").and_then(Value::as_object) {
+                // merged key by key: a later event that lacks a key (one only the first event of a task reports) must not erase it
+                let clean = waitplay_core::term_env::sanitize(raw);
+                if !clean.is_empty() {
+                    g.session.term_env.get_or_insert_with(Default::default).extend(clean);
+                }
+            }
             if js::truthy(d.get("cwd")) {
                 g.session.cwd = d.get("cwd").map(js::to_js_string).map(|c| c.chars().take(400).collect());
             }
@@ -341,6 +364,7 @@ impl AgentStateMachine {
             AgentEvent::SessionEnded => {
                 let had_active_game = g.session.status == AgentStatus::GameActive;
                 g.clear_launch_timer();
+                g.session.discovered = false;
                 g.set_status(AgentStatus::Idle, out);
                 if had_active_game {
                     out.push(Note::Stop(g.session.clone(), StopReason::Ended));
@@ -450,6 +474,21 @@ mod tests {
         let sm = AgentStateMachine::new("test-session", StateMachineOptions::default());
         assert_eq!(sm.get_status(), AgentStatus::Idle);
         assert_eq!(sm.get_session().session_id, "test-session");
+        sm.destroy();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_identifiers_are_cleaned_and_merged_across_events() {
+        let sm = AgentStateMachine::new("term-env-session", StateMachineOptions::default());
+        let first = map(json!({"termEnv": {"program": "ghostty", "ghosttyTerminal": "AB-12", "tmuxPane": "%1;reboot", "evil": "x"}}));
+        sm.handle_event(AgentEvent::TaskStarted, None, Some(&first), None);
+        let later = map(json!({"termEnv": {"program": "ghostty", "weztermPane": "4"}}));
+        sm.handle_event(AgentEvent::TaskRunning, None, Some(&later), None);
+        let env = sm.get_session().term_env.expect("term env stored");
+        assert_eq!(env.get("ghosttyTerminal").map(String::as_str), Some("AB-12"), "an earlier key survives a later event without it");
+        assert_eq!(env.get("weztermPane").map(String::as_str), Some("4"));
+        assert!(!env.contains_key("tmuxPane") && !env.contains_key("evil"), "{env:?}");
+        assert!(crate::ws::sanitize_session(&sm.get_session()).term_env.is_none(), "never leaves the machine");
         sm.destroy();
     }
 

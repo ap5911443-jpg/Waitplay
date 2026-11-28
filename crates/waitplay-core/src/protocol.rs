@@ -25,10 +25,28 @@ pub enum AgentType {
     Cursor,
     #[serde(rename = "antigravity")]
     Antigravity,
+    #[serde(rename = "gemini")]
+    Gemini,
+    #[serde(rename = "qwen")]
+    Qwen,
+    #[serde(rename = "kimi")]
+    Kimi,
+    #[serde(rename = "grok")]
+    Grok,
+    #[serde(rename = "hermes")]
+    Hermes,
+    #[serde(rename = "factory")]
+    Factory,
+    #[serde(rename = "codebuddy")]
+    Codebuddy,
+    #[serde(rename = "zcode")]
+    Zcode,
+    #[serde(rename = "pi")]
+    Pi,
 }
 
 impl AgentType {
-    pub const ALL: [AgentType; 7] = [
+    pub const ALL: [AgentType; 16] = [
         AgentType::ClaudeCode,
         AgentType::Codex,
         AgentType::Omp,
@@ -36,6 +54,15 @@ impl AgentType {
         AgentType::Cline,
         AgentType::Cursor,
         AgentType::Antigravity,
+        AgentType::Gemini,
+        AgentType::Qwen,
+        AgentType::Kimi,
+        AgentType::Grok,
+        AgentType::Hermes,
+        AgentType::Factory,
+        AgentType::Codebuddy,
+        AgentType::Zcode,
+        AgentType::Pi,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +74,15 @@ impl AgentType {
             AgentType::Cline => "cline",
             AgentType::Cursor => "cursor",
             AgentType::Antigravity => "antigravity",
+            AgentType::Gemini => "gemini",
+            AgentType::Qwen => "qwen",
+            AgentType::Kimi => "kimi",
+            AgentType::Grok => "grok",
+            AgentType::Hermes => "hermes",
+            AgentType::Factory => "factory",
+            AgentType::Codebuddy => "codebuddy",
+            AgentType::Zcode => "zcode",
+            AgentType::Pi => "pi",
         }
     }
 
@@ -161,6 +197,14 @@ pub struct AgentSessionInfo {
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tty: Option<String>,
+    /// Terminal identifiers the hook reported (tmux pane, iTerm2 session, WezTerm pane, ...; see `term_env`): what the jump needs to reach
+    /// the exact tab or pane. Local only, like `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_env: Option<std::collections::BTreeMap<String, String>>,
+    /// The session is an open, idle one found by looking at the running processes (or restored from the last run): it is listed
+    /// even though no hook has fired for it. Cleared when its process is gone or the agent says the session ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discovered: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -303,6 +347,24 @@ pub fn agent_display_name(session_id_or_agent: &str) -> String {
         "Cursor".into()
     } else if lower.contains("antigravity") {
         "Antigravity".into()
+    } else if lower.contains("gemini") {
+        "Gemini CLI".into()
+    } else if lower.contains("qwen") {
+        "Qwen Code".into()
+    } else if lower.contains("kimi") {
+        "Kimi CLI".into()
+    } else if lower.contains("grok") {
+        "Grok Build".into()
+    } else if lower.contains("hermes") {
+        "Hermes Agent".into()
+    } else if lower.contains("factory") {
+        "Factory".into()
+    } else if lower.contains("codebuddy") {
+        "CodeBuddy".into()
+    } else if lower.contains("zcode") {
+        "ZCode".into()
+    } else if lower == "pi" || lower.starts_with("pi-") {
+        "Pi".into()
     } else if lower.contains("codex") || lower.contains("chatgpt") {
         "ChatGPT".into()
     } else {
@@ -336,7 +398,7 @@ mod tests {
         v["agent"] = json!("nope");
         assert_eq!(
             validate_agent_event_payload(&v).unwrap_err(),
-            "Invalid agent \"nope\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity"
+            "Invalid agent \"nope\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity, gemini, qwen, kimi, grok, hermes, factory, codebuddy, zcode, pi"
         );
         let mut v = ok();
         v.as_object_mut().unwrap().remove("agent");
@@ -378,5 +440,30 @@ mod tests {
         let s = serde_json::to_value(AgentStatus::GameActive).unwrap();
         assert_eq!(s, json!("GAME_ACTIVE"));
         assert_eq!(serde_json::to_value(AgentStatus::WaitingForInput).unwrap(), json!("WAITING_FOR_INPUT"));
+    }
+
+    #[test]
+    fn sixteen_agents_round_trip_and_have_names() {
+        assert_eq!(AgentType::ALL.len(), 16);
+        for a in AgentType::ALL {
+            assert_eq!(AgentType::parse(a.as_str()), Some(a));
+            assert_eq!(serde_json::to_value(a).unwrap(), json!(a.as_str()), "wire name of {:?}", a);
+            assert_eq!(serde_json::from_value::<AgentType>(json!(a.as_str())).unwrap(), a);
+        }
+        for (id, name) in [
+            ("gemini-1a2b", "Gemini CLI"),
+            ("qwen", "Qwen Code"),
+            ("kimi-x", "Kimi CLI"),
+            ("grok", "Grok Build"),
+            ("hermes-abc", "Hermes Agent"),
+            ("factory", "Factory"),
+            ("codebuddy", "CodeBuddy"),
+            ("zcode", "ZCode"),
+            ("pi", "Pi"),
+            ("pi-0198a3b4", "Pi"),
+        ] {
+            assert_eq!(agent_display_name(id), name, "{}", id);
+        }
+        assert_eq!(agent_display_name("pipeline"), "pipeline");
     }
 }
