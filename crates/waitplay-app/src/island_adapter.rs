@@ -152,6 +152,8 @@ pub struct Handle {
     pub tty: String,
     pub term_env: BTreeMap<String, String>,
     pub can_reply: bool,
+    /// The session's resolved jump target (the bridge's `jumpTarget`), for `jump_service::jump`.
+    pub jump_target: Option<waitplay_core::session_state::JumpTarget>,
 }
 
 /// The sessions of one look at the bridge.
@@ -229,7 +231,12 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
     let display = opt_text(s, "agentDisplayName", 40).unwrap_or_else(|| tool.display_name().to_string());
     let title = if workspace.is_empty() { display } else { format!("{} \u{b7} {}", display, workspace) };
     let terminal = jump_text(s, "terminalApp").or_else(|| opt_text(s, "terminal", 80));
-    let attachment_key = ["terminalSessionID", "terminalTTY", "tmuxTarget", "warpPaneUUID"].iter().find_map(|k| jump_text(s, k)).or_else(|| opt_text(s, "tty", 40));
+    // `liveAttachmentKey` of the Open Island view of the session: the terminal place it is attached to
+    let attachment_key = serde_json::from_value::<waitplay_core::AgentSessionInfo>(s.clone())
+        .ok()
+        .and_then(|i| waitplay_core::session_bridge::session_from_info(&i))
+        .and_then(|o| waitplay_core::process_monitoring::live_attachment_key(&o))
+        .or_else(|| opt_text(s, "tty", 40));
     let pid = s.get("pid").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
     let tty = text(s, "tty", 40);
     let term_env = s.get("termEnv").and_then(Value::as_object).map(waitplay_core::term_env::sanitize).unwrap_or_default();
@@ -271,8 +278,9 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
         first_seen_at: num(s, "startedAt").unwrap_or(at),
         started_at: num(s, "currentTaskStartedAt").filter(|t| *t > 0 && *t <= now),
         last_task_ms: num(s, "lastTaskDurationMs").filter(|t| *t > 0),
-        // an agent the bridge found by looking at the running processes is open; one that is working or waiting right now is too
-        process_alive: discovered || phase != Phase::Completed,
+        // the bridge's Open Island state says whether process discovery sees the agent; without its word (an agent it does not track)
+        // an agent found by looking at the processes is open, and so is one that is working or waiting right now
+        process_alive: s.get("processAlive").and_then(Value::as_bool).unwrap_or(discovered || phase != Phase::Completed),
         hook_managed: !discovered,
         ended,
         demo: false,
@@ -285,7 +293,8 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
         last_error: opt_text(s, "lastError", 300),
         permission_mode: c("permissionMode", 30),
     };
-    let handle = Handle { agent, pid, cwd: text(s, "cwd", 400), tty, term_env, can_reply };
+    let jump_target = s.get("jumpTarget").and_then(|j| serde_json::from_value(j.clone()).ok());
+    let handle = Handle { agent, pid, cwd: text(s, "cwd", 400), tty, term_env, can_reply, jump_target };
     Some((session, handle, matches!(status.as_str(), "COMPLETED" | "FAILED")))
 }
 

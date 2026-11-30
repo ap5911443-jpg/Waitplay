@@ -647,9 +647,9 @@ impl App {
         if self.ticks == 15 || self.ticks % 3600 == 0 {
             self.check_updates(false);
         }
-        // agents that are already open show up as idle sessions; looked for while the widget or the settings can be seen
+        // the monitor loop (agent processes, desktop apps, terminal probes) reports to the bridge while the widget or the settings can be seen
         if self.settings_win.is_some() || (self.widget.as_ref().is_some_and(|w| w.shown) && !self.fullscreen_busy) {
-            crate::discovery::on_tick(self.ticks);
+            crate::process_monitor::on_tick(self.ticks);
         }
         if self.ticks % REFRESH_EVERY == 0 {
             self.refresh_runtime(false);
@@ -1668,10 +1668,10 @@ impl App {
     /// front. Off the UI thread, since on a Mac it runs a script.
     fn focus_session(&mut self, id: &str) {
         let Some(h) = self.island.handle(id) else { return };
-        let (pid, cwd, tty, term_env, agent) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone(), h.agent.clone());
+        let (pid, cwd, tty, term_env, agent, jump_target) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone(), h.agent.clone(), h.jump_target.clone());
         let id = id.to_string();
         let _ = std::thread::Builder::new().name("wp-jump".into()).spawn(move || {
-            if pid != 0 && platform::jump_to_session(pid, &cwd, &tty, &term_env) {
+            if (pid != 0 || jump_target.is_some()) && platform::jump_to_session(pid, &cwd, &tty, &term_env, jump_target.as_ref()) {
                 return;
             }
             // agents followed by a watcher (OMP, Codex, ...) report no process: bring up the window of that agent's program instead
@@ -1699,10 +1699,10 @@ impl App {
             wp_warn!("reply refused: session {} cannot be typed into", id);
             return;
         };
-        let (pid, cwd, tty, term_env) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone());
+        let (pid, cwd, tty, term_env, jump_target) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone(), h.jump_target.clone());
         let (id, proxy) = (id.to_string(), self.proxy.clone());
         let _ = std::thread::Builder::new().name("wp-send-text".into()).spawn(move || {
-            let ok = platform::send_text_to_session(pid, &cwd, &tty, &term_env, &text);
+            let ok = platform::send_text_to_session(pid, &cwd, &tty, &term_env, jump_target.as_ref(), &text);
             let _ = proxy.send_event(Ev::Reply(id, ok));
         });
     }

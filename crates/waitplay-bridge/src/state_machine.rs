@@ -13,6 +13,12 @@ use waitplay_core::{now_ms, AgentEvent, AgentSessionInfo, AgentStatus, AgentType
 
 pub const DEFAULT_START_DELAY_MS: i64 = 4000;
 
+/// A terminal device a hook or a scan reported ("/dev/ttys003"): short, and nothing a path or a command line could carry beyond the
+/// characters a device name has.
+pub fn valid_tty(tty: &str) -> bool {
+    !tty.is_empty() && tty.len() <= 40 && tty.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StopReason {
     Completed,
@@ -120,6 +126,7 @@ impl AgentStateMachine {
                 remote: false,
                 claude: None,
                 jump_target: None,
+                process_alive: None,
             },
             options,
         )
@@ -264,7 +271,7 @@ impl AgentStateMachine {
             if let Some(pid) = d.get("pid").and_then(Value::as_u64).filter(|p| !g.session.remote && *p > 0 && *p <= u32::MAX as u64) {
                 g.session.pid = Some(pid as u32);
             }
-            if let Some(tty) = d.get("tty").and_then(Value::as_str).filter(|t| !g.session.remote && !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))) {
+            if let Some(tty) = d.get("tty").and_then(Value::as_str).filter(|t| !g.session.remote && valid_tty(t)) {
                 g.session.tty = Some(tty.to_string());
             }
             if let Some(raw) = d.get("termEnv").and_then(Value::as_object).filter(|_| !g.session.remote) {

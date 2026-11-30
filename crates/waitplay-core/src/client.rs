@@ -136,13 +136,14 @@ impl BridgeClient {
             .send_string(&format!("{{\"enabled\":{}}}", enabled));
     }
 
-    /// POST /discovered: the agent processes that are running right now (`{ "processes": [...] }`), so the bridge can list the idle ones.
-    pub fn post_discovered(&self, body: &serde_json::Value) -> Result<(), String> {
+    /// POST /discovered: what the app knows about the machine (`process_report::ProcessReport`), so the bridge can decide which sessions
+    /// are alive, where they run and which agent processes nobody has a session for.
+    pub fn post_process_report(&self, report: &crate::process_report::ProcessReport) -> Result<(), String> {
         Self::agent(Duration::from_millis(1500))
             .post(&self.url("/discovered"))
             .set("Content-Type", "application/json")
             .set("x-bridge-token", &token::find_token())
-            .send_string(&body.to_string())
+            .send_string(&serde_json::to_string(report).map_err(|e| e.to_string())?)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

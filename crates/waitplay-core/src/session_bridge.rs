@@ -1,18 +1,27 @@
 //! The link between Vibe Play's session record (`AgentSessionInfo`, what the bridge lists and the widget shows) and the Open Island
 //! session model (`session_state::AgentSession`, what process monitoring and the terminal probes reason about).
 //!
-//! Both describe the same session: [`session_from_info`] builds the Open Island view of a Vibe Play session, [`apply_jump_target`]
-//! writes a resolved jump target back. No state is kept here.
+//! Both describe the same session: [`session_from_info`] builds the Open Island view of a Vibe Play session, [`info_from_session`]
+//! the Vibe Play record of an Open Island session (a restored, discovered or process-made one), [`apply_jump_target`] writes a
+//! resolved jump target back. No state is kept here.
 
-use crate::claude::workspace_name;
+use crate::claude::{workspace_name, ClaudeMeta};
 use crate::process_monitoring::supported_terminal_app;
 use crate::session_state::{
     AgentSession, AgentTool, ClaudeSessionMetadata, JumpTarget, SessionAttachmentState, SessionOrigin, SessionPhase, SessionState,
 };
 use crate::{AgentSessionInfo, AgentStatus};
 
-/// Prefix of the ids the bridge invents for a process whose session id it cannot know (see `waitplay_bridge::discovered`).
+/// Prefix of the ids the bridge invents for a Claude Code process whose session id it cannot know; the id of such a session is this
+/// prefix and the process identity (`process_monitoring::process_identity_key`), the Open Island `syntheticClaudeSessionPrefix`.
 pub const SYNTHETIC_PREFIX: &str = "found-";
+/// Prefix of the id of a Cursor session made from a `cursor-agent` process (`process_monitoring::cursor_synthetic_session_id`).
+pub const CURSOR_PROCESS_PREFIX: &str = "cursor-process:";
+
+/// A session whose id says it was made from a process: no hook speaks for it, its visibility follows the process.
+pub fn is_synthetic_id(id: &str) -> bool {
+    id.starts_with(SYNTHETIC_PREFIX) || id.starts_with(CURSOR_PROCESS_PREFIX)
+}
 
 /// How a Vibe Play status reads in the Open Island phases: working and playing are running, a question to the user is an answer
 /// the session waits for, everything else (idle, completed, failed) is a finished turn.
@@ -80,7 +89,12 @@ pub fn session_from_info(info: &AgentSessionInfo) -> Option<AgentSession> {
     let tool = AgentTool::from_agent_type(info.agent)?;
     let jump = jump_target_of_info(info);
     let title = format!("{} \u{b7} {}", info.agent_display_name.clone().unwrap_or_else(|| tool.display_name().to_string()), jump.workspace_name);
-    let summary = info.waiting_for_input_prompt.clone().or_else(|| info.intent.clone()).unwrap_or_default();
+    let summary = info
+        .waiting_for_input_prompt
+        .clone()
+        .or_else(|| info.claude.as_ref().and_then(|c| c.summary.clone()))
+        .or_else(|| info.intent.clone())
+        .unwrap_or_default();
     let mut s = AgentSession::new(&info.session_id, &title, tool, phase_of(info.status), &summary, info.last_event_at);
     s.origin = Some(SessionOrigin::Live);
     s.first_seen_at = info.started_at;
@@ -89,7 +103,7 @@ pub fn session_from_info(info: &AgentSessionInfo) -> Option<AgentSession> {
     s.claude_metadata = claude_metadata_of(info);
     s.is_remote = info.remote;
     // a session invented from a process has no hook to end it: its visibility follows the process
-    s.is_hook_managed = !info.session_id.starts_with(SYNTHETIC_PREFIX);
+    s.is_hook_managed = !is_synthetic_id(&info.session_id);
     s.is_process_alive = true;
     SessionState::refresh_codex_app_classification(&mut s);
     Some(s)
@@ -105,6 +119,96 @@ pub fn apply_jump_target(info: &mut AgentSessionInfo, target: &JumpTarget) {
         info.terminal = Some(supported_terminal_app(Some(&target.terminal_app)).unwrap_or(&target.terminal_app).to_string());
     }
     info.jump_target = Some(target.clone());
+}
+
+/// The Vibe Play record of an Open Island session: what the bridge lists for a session it restored from its registry, discovered in
+/// a transcript store, or made from a process. Such a session is idle (nothing found this way is ever working), has no process id
+/// (the process scan attributes it) and carries its prompts, answer and transcript in the `claude` record the widget reads.
+/// `None` for a tool without a Vibe Play agent.
+pub fn info_from_session(s: &AgentSession) -> Option<AgentSessionInfo> {
+    let agent = s.tool.to_agent_type()?;
+    let j = s.jump_target.as_ref();
+    let known = |t: &str| !t.trim().is_empty() && t != "Unknown";
+    let terminal = j.map(|j| j.terminal_app.as_str()).filter(|t| known(t)).map(|t| supported_terminal_app(Some(t)).unwrap_or(t).to_string());
+    let non_empty = |v: &Option<String>| v.clone().filter(|t| !t.trim().is_empty());
+    let mut meta = if let Some(c) = &s.claude_metadata {
+        ClaudeMeta {
+            initial_prompt: non_empty(&c.initial_user_prompt),
+            last_prompt: non_empty(&c.last_user_prompt),
+            last_message: non_empty(&c.last_assistant_message),
+            tool_preview: non_empty(&c.current_tool_input_preview),
+            permission_mode: non_empty(&c.permission_mode),
+            source: non_empty(&c.startup_source),
+            branch: non_empty(&c.worktree_branch),
+            transcript: non_empty(&c.transcript_path),
+            subagents: c.active_subagents.clone(),
+            tasks: c.active_tasks.clone(),
+            ..ClaudeMeta::default()
+        }
+    } else if let Some(c) = &s.codex_metadata {
+        ClaudeMeta {
+            initial_prompt: non_empty(&c.initial_user_prompt),
+            last_prompt: non_empty(&c.last_user_prompt),
+            last_message: non_empty(&c.last_assistant_message),
+            tool_preview: non_empty(&c.current_command_preview),
+            transcript: non_empty(&c.transcript_path),
+            ..ClaudeMeta::default()
+        }
+    } else if let Some(c) = &s.open_code_metadata {
+        ClaudeMeta {
+            initial_prompt: non_empty(&c.initial_user_prompt),
+            last_prompt: non_empty(&c.last_user_prompt),
+            last_message: non_empty(&c.last_assistant_message),
+            tool_preview: non_empty(&c.current_tool_input_preview),
+            ..ClaudeMeta::default()
+        }
+    } else if let Some(c) = &s.cursor_metadata {
+        ClaudeMeta {
+            initial_prompt: non_empty(&c.initial_user_prompt),
+            last_prompt: non_empty(&c.last_user_prompt),
+            last_message: non_empty(&c.last_assistant_message),
+            tool_preview: non_empty(&c.current_command_preview).or_else(|| non_empty(&c.current_tool_input_preview)),
+            transcript: non_empty(&c.transcript_path),
+            ..ClaudeMeta::default()
+        }
+    } else {
+        ClaudeMeta::default()
+    };
+    if !s.summary.trim().is_empty() {
+        meta.summary = Some(s.summary.clone());
+    }
+    let model = s
+        .claude_metadata
+        .as_ref()
+        .and_then(|m| m.model.clone())
+        .or_else(|| s.open_code_metadata.as_ref().and_then(|m| m.model.clone()))
+        .or_else(|| s.cursor_metadata.as_ref().and_then(|m| m.model.clone()));
+    Some(AgentSessionInfo {
+        session_id: s.id.clone(),
+        agent,
+        status: AgentStatus::Idle,
+        started_at: s.first_seen_at,
+        last_event_at: s.updated_at,
+        current_task_started_at: None,
+        last_task_duration_ms: None,
+        total_tasks_completed: 0,
+        waiting_for_input_prompt: None,
+        last_error: None,
+        model,
+        tool: None,
+        intent: None,
+        agent_display_name: None,
+        terminal,
+        cwd: j.and_then(|j| j.working_directory.clone()),
+        pid: None,
+        tty: j.and_then(|j| j.terminal_tty.clone()),
+        term_env: None,
+        discovered: !s.is_hook_managed,
+        remote: s.is_remote,
+        claude: (!meta.is_empty()).then_some(meta),
+        jump_target: s.jump_target.clone(),
+        process_alive: Some(s.is_process_alive && !s.is_session_ended),
+    })
 }
 
 #[cfg(test)]

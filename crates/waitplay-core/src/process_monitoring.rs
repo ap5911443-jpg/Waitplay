@@ -17,12 +17,14 @@ use crate::claude::workspace_name;
 use crate::session_state::{
     AgentSession, AgentTool, CursorSessionMetadata, JumpTarget, Millis, SessionAttachmentState, SessionOrigin, SessionPhase, SessionState,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 // ── snapshots
 
 /// One running agent process found by process discovery (`ActiveAgentProcessDiscovery.ProcessSnapshot`).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProcessSnapshot {
     pub tool: Option<AgentTool>,
     pub session_id: Option<String>,
@@ -54,7 +56,8 @@ impl ProcessSnapshot {
 
 /// Which desktop apps are running (Open Island asks `NSWorkspace.shared.runningApplications` by bundle id; Vibe Play's app asks
 /// the process table on Windows and `NSWorkspace` on macOS and reports the answer along with the process list).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppRunning {
     pub codex_app: bool,
     pub claude_desktop: bool,
@@ -186,6 +189,15 @@ pub fn supported_terminal_app(value: Option<&str>) -> Option<&'static str> {
         "conductor" => "Conductor",
         // Windows hosts (Vibe Play)
         "windows terminal" | "windowsterminal" | "wt" => "Windows Terminal",
+        "alacritty" => "Alacritty",
+        "kitty" => "kitty",
+        "git bash" | "mintty" => "Git Bash",
+        "conemu" => "ConEmu",
+        "tabby" => "Tabby",
+        "hyper" => "Hyper",
+        "powershell" | "pwsh" => "PowerShell",
+        "command prompt" | "cmd" => "Command Prompt",
+        "wsl" => "WSL",
         _ => return None,
     })
 }
@@ -738,13 +750,24 @@ pub fn is_synthetic_claude_session(session: &AgentSession, prefix: &str) -> bool
 // ── synthetic sessions
 
 /// Process identities of Claude processes that a tracked session already represents (`representedClaudeProcessKeys`).
-fn represented_claude_process_keys(sessions: &[AgentSession], active: &[&ProcessSnapshot], prefix: &str) -> HashSet<String> {
+fn represented_claude_process_keys(sessions: &[AgentSession], active: &[&ProcessSnapshot], prefix: &str, session_pids: &SessionPids) -> HashSet<String> {
     let tracked: Vec<&AgentSession> = sessions.iter().filter(|s| s.tool == AgentTool::ClaudeCode && !is_synthetic_claude_session(s, prefix)).collect();
     let mut represented: HashSet<String> = HashSet::new();
     let mut claimed: HashSet<String> = HashSet::new();
 
+    // Vibe Play: the pid the hook reported is the strongest signal
+    for p in active {
+        let Some(pid) = p.pid else { continue };
+        if let Some(m) = tracked.iter().find(|s| !claimed.contains(&s.id) && session_pids.get(&s.id) == Some(&pid)) {
+            represented.insert(process_identity_key(p));
+            claimed.insert(m.id.clone());
+        }
+    }
     for p in active {
         let Some(sid) = &p.session_id else { continue };
+        if represented.contains(&process_identity_key(p)) {
+            continue;
+        }
         if let Some(m) = tracked.iter().find(|s| !claimed.contains(&s.id) && &s.id == sid) {
             represented.insert(process_identity_key(p));
             claimed.insert(m.id.clone());
@@ -802,12 +825,13 @@ fn synthetic_claude_session(process: &ProcessSnapshot, prefix: &str, now: Millis
 }
 
 /// The tracked sessions plus a synthetic session for every Claude process no tracked session represents
-/// (`mergedWithSyntheticClaudeSessions`). Synthetic sessions of earlier polls are dropped and recreated.
-pub fn merged_with_synthetic_claude_sessions(existing: &[AgentSession], active: &[ProcessSnapshot], prefix: &str, now: Millis) -> Vec<AgentSession> {
+/// (`mergedWithSyntheticClaudeSessions`). Synthetic sessions of earlier polls are dropped and recreated. Vibe Play: a process whose
+/// pid is the one a tracked session's hook reported is that session's.
+pub fn merged_with_synthetic_claude_sessions(existing: &[AgentSession], active: &[ProcessSnapshot], prefix: &str, now: Millis, session_pids: &SessionPids) -> Vec<AgentSession> {
     let base: Vec<AgentSession> = existing.iter().filter(|s| !is_synthetic_claude_session(s, prefix)).cloned().collect();
     let claude_processes: Vec<&ProcessSnapshot> = active.iter().filter(|p| p.tool() == Some(AgentTool::ClaudeCode)).collect();
     let tracked: Vec<AgentSession> = base.iter().filter(|s| s.tool == AgentTool::ClaudeCode && !is_synthetic_claude_session(s, prefix)).cloned().collect();
-    let represented = represented_claude_process_keys(&tracked, &claude_processes, prefix);
+    let represented = represented_claude_process_keys(&tracked, &claude_processes, prefix, session_pids);
 
     let mut unrepresented: Vec<&&ProcessSnapshot> = claude_processes.iter().filter(|p| !represented.contains(&process_identity_key(p))).collect();
     unrepresented.sort_by_key(|p| process_identity_key(p));
@@ -1043,7 +1067,7 @@ pub fn reconcile_session_liveness(
     if sanitized != local.sessions() {
         local = SessionState::new(sanitized);
     }
-    let merged_claude = merged_with_synthetic_claude_sessions(&local.sessions(), active, synthetic_claude_prefix, now);
+    let merged_claude = merged_with_synthetic_claude_sessions(&local.sessions(), active, synthetic_claude_prefix, now, session_pids);
     let merged = merged_with_synthetic_cursor_sessions(&merged_claude, active, now);
     if merged != local.sessions() {
         local = SessionState::new(merged);
@@ -1322,7 +1346,7 @@ mod tests {
         let mut stranger = snap(AgentTool::ClaudeCode, None, Some("/b"), Some("/dev/ttys002"));
         stranger.terminal_app = Some("ghostty".into());
         let procs = vec![snap(AgentTool::ClaudeCode, Some("11111111-1111-1111-1111-111111111111"), Some("/a"), Some("/dev/ttys001")), stranger.clone()];
-        let merged = merged_with_synthetic_claude_sessions(&existing, &procs, "claude-process:", NOW);
+        let merged = merged_with_synthetic_claude_sessions(&existing, &procs, "claude-process:", NOW, &SessionPids::new());
         assert_eq!(merged.len(), 2);
         let synthetic = &merged[1];
         assert!(synthetic.id.starts_with("claude-process:"));
@@ -1332,10 +1356,10 @@ mod tests {
         assert_eq!(synthetic.summary, "Claude session detected from Ghostty.");
         assert_eq!(synthetic.title, "Claude \u{b7} b");
         // the next poll replaces, not accumulates
-        let again = merged_with_synthetic_claude_sessions(&merged, &procs, "claude-process:", NOW + 1);
+        let again = merged_with_synthetic_claude_sessions(&merged, &procs, "claude-process:", NOW + 1, &SessionPids::new());
         assert_eq!(again.len(), 2);
         // and when the process is gone the synthetic session goes with it
-        let gone = merged_with_synthetic_claude_sessions(&merged, &procs[..1], "claude-process:", NOW + 2);
+        let gone = merged_with_synthetic_claude_sessions(&merged, &procs[..1], "claude-process:", NOW + 2, &SessionPids::new());
         assert_eq!(gone.len(), 1);
     }
 

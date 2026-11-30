@@ -221,6 +221,10 @@ pub struct AgentSessionInfo {
     /// `session_state::JumpTarget`). Local only, like `cwd`: it never goes over the WebSocket and is never written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump_target: Option<crate::session_state::JumpTarget>,
+    /// Whether process discovery sees the agent's process (`AgentSession.isProcessAlive`); absent for an agent Open Island has no tool
+    /// for and for a session no look at the processes has judged yet. Not free text: it also goes over the WebSocket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_alive: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

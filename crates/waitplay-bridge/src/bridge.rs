@@ -144,9 +144,10 @@ pub async fn run() -> i32 {
         }
     };
     let bridge = start(listener, token, Some(task_completed_hook()));
-    // the session list survives a restart: what was open and idle comes back, nothing comes back as working
+    // the session list survives a restart: the registry and the agents' transcript stores bring back what was open, every session
+    // stale until a look at the processes confirms it, nothing as working
     let store = crate::persistence::default_path();
-    let restored = crate::persistence::restore_into(&bridge.state.sessions, &store);
+    let restored = crate::persistence::restore_into(&bridge.state.sessions, &store, waitplay_core::claude_transcript::default_root().as_deref());
     println!("[Vibe Play Bridge] Sessions restored: {}", restored);
     let saver = crate::persistence::spawn_saver(bridge.state.sessions.clone(), store.clone());
     println!("=======================================================");
@@ -159,7 +160,7 @@ pub async fn run() -> i32 {
     let signal = wait_for_shutdown_signal().await;
     println!("[Vibe Play Bridge] Received {}. Shutting down cleanly...", signal);
     saver.abort();
-    if let Err(e) = crate::persistence::save(&store, &bridge.state.sessions.get_all_sessions()) {
+    if let Err(e) = crate::persistence::save(&store, &bridge.state.sessions.registry_records()) {
         eprintln!("[Vibe Play Bridge] could not save the session list: {}", e);
     }
     bridge.shutdown();

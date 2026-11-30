@@ -365,6 +365,91 @@ impl crate::jump::Host for WinHost {
     }
 }
 
+/// Restores `id` if minimized and brings it to the foreground. Windows only lets the process that owns the foreground window (or one
+/// attached to its input queue) change it, so this thread is attached to the foreground thread's input queue for the call.
+fn raise_window(id: WindowId) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, SW_RESTORE};
+    if !is_window(id) {
+        return false;
+    }
+    // SAFETY: plain window-manager calls on a window handle that was just checked; the attach is undone before returning
+    unsafe {
+        let h = hwnd(id);
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let this = GetCurrentThreadId();
+        let front = GetForegroundWindow();
+        let front_thread = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
+        let attached = front_thread != 0 && front_thread != this && AttachThreadInput(this, front_thread, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if attached {
+            let _ = AttachThreadInput(this, front_thread, false);
+        }
+    }
+    true
+}
+
+/// The window system as `jump_service` sees it. `window` is the window of the application hosting the agent, `NO_WINDOW` when none.
+struct WinJump {
+    window: WindowId,
+}
+
+impl crate::jump_service::WinOps for WinJump {
+    fn host_window(&self) -> WindowId {
+        if is_window(self.window) {
+            self.window
+        } else {
+            NO_WINDOW
+        }
+    }
+
+    fn window_stem(&self, window: WindowId) -> Option<String> {
+        process_stem(window_pid(window))
+    }
+
+    fn find_window(&self, stem: &str, title_contains: Option<&str>) -> WindowId {
+        let needle = title_contains.map(str::to_lowercase);
+        let mut found = NO_WINDOW;
+        each_window(|h| {
+            if unsafe { IsWindowVisible(h) }.as_bool()
+                && unsafe { GetWindowTextLengthW(h) } > 0
+                && process_stem(window_pid(id_of(h))).as_deref() == Some(stem)
+                && needle.as_deref().is_none_or(|n| window_title(h).to_lowercase().contains(n))
+            {
+                found = id_of(h);
+                return false;
+            }
+            true
+        });
+        found
+    }
+
+    fn focus_window(&self, window: WindowId) -> bool {
+        raise_window(window)
+    }
+
+    fn process_running(&self, stem: &str) -> bool {
+        snapshot().iter().any(|p| p.2 == stem)
+    }
+
+    fn open_folder_with_host(&self, folder: &str) -> bool {
+        crate::jump::Host::open_folder(&mut WinHost { window: self.window }, "", folder)
+    }
+
+    fn open_url(&self, url: &str) -> bool {
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let url = HSTRING::from(url);
+        // SAFETY: both strings outlive the call; ShellExecuteW answers a value above 32 when it started the handler
+        let r = unsafe { ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+        r.0 as usize > 32
+    }
+}
+
 /// The window of the application hosting the agent running as `pid` (`NO_WINDOW` when none) and that application's executable name. A
 /// session that runs inside WSL has a Linux process id, which says nothing here: its terminal is found by its executable.
 fn session_host(pid: u32, term_env: &waitplay_core::term_env::TermEnv) -> (WindowId, String) {
@@ -377,11 +462,22 @@ fn session_host(pid: u32, term_env: &waitplay_core::term_env::TermEnv) -> (Windo
     (window, host)
 }
 
-/// Brings the place of the agent running as `pid` to the front: the window of the terminal (a terminal's tabs share one window, so
-/// the window, not the tab; WezTerm and tmux or Zellij in WSL select their pane), the project's window of a code editor. `false` when
-/// nothing could be brought forward.
-pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
+/// Brings the place of the agent running as `pid` to the front. The resolved `jump_target` goes to `jump_service` first (WSL tmux and
+/// Zellij panes, WezTerm panes, an editor's project, the window of the terminal or app that owns the session); a session without one,
+/// or one the service could not place, falls to the plan based chain (see `jump::plan`): the window of the terminal (a terminal's
+/// tabs share one window, so the window, not the tab), the project's window of a code editor. `false` when nothing could be brought
+/// forward.
+pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
     let (window, host) = session_host(pid, term_env);
+    if let Some(t) = jump_target {
+        match crate::jump_service::jump_with(t, term_env.clone(), Box::new(WinJump { window })) {
+            Ok(done) => {
+                crate::wp_info!("jump: {}", done);
+                return true;
+            }
+            Err(e) => crate::wp_warn!("jump: {}", e),
+        }
+    }
     crate::jump::execute(crate::jump::Os::Windows, term_env, cwd, "", &host, &mut WinHost { window })
 }
 
@@ -389,6 +485,7 @@ pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core
 struct WinSend<'a> {
     cwd: &'a str,
     term_env: &'a waitplay_core::term_env::TermEnv,
+    jump_target: Option<&'a waitplay_core::session_state::JumpTarget>,
     window: WindowId,
     host: String,
 }
@@ -409,7 +506,12 @@ impl crate::text_send::Host for WinSend<'_> {
         if self.window == NO_WINDOW || !is_window(self.window) || window_pid(self.window) == current_pid() {
             return false;
         }
-        if !crate::jump::execute(crate::jump::Os::Windows, self.term_env, self.cwd, "", &self.host, &mut WinHost { window: self.window }) {
+        // the same raise as a click on "Jump": the service first (it knows the terminal and its pane), then the plan based chain
+        let raised = self
+            .jump_target
+            .is_some_and(|t| crate::jump_service::jump_with(t, self.term_env.clone(), Box::new(WinJump { window: self.window })).is_ok())
+            || crate::jump::execute(crate::jump::Os::Windows, self.term_env, self.cwd, "", &self.host, &mut WinHost { window: self.window });
+        if !raised {
             return false;
         }
         let target_pid = window_pid(self.window);
@@ -472,9 +574,9 @@ fn type_keys(keys: &[crate::text_send::Key]) -> bool {
 
 /// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: through its multiplexer pane or terminal when
 /// that can name the pane, otherwise by bringing its window forward and typing. `false` when it could not be delivered.
-pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, text: &str) -> bool {
+pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
     let (window, host) = session_host(pid, term_env);
-    let mut h = WinSend { cwd, term_env, window, host: host.clone() };
+    let mut h = WinSend { cwd, term_env, jump_target, window, host: host.clone() };
     crate::text_send::execute(crate::jump::Os::Windows, term_env, "", &host, text, &mut h)
 }
 

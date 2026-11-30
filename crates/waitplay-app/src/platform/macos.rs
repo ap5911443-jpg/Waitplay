@@ -227,9 +227,21 @@ impl jump::Host for MacHost {
     }
 }
 
-/// Brings the place of the agent running as `pid` to the front: the exact tab, pane or window of its terminal or editor where the
-/// terminal allows it (see `jump::plan`), otherwise the hosting application. `false` when nothing could be brought forward.
-pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
+/// Brings the place of the agent running as `pid` to the front. The resolved `jump_target` goes to `jump_service::jump` first (the
+/// port of Open Island's jump: AppleScript for Terminal / iTerm2 / Ghostty, tmux, Zellij, WezTerm, Warp, editors, ...); a session
+/// without a target, or one the service could not place, falls to the plan based chain (see `jump::plan`): the exact tab, pane or
+/// window of its terminal or editor where the terminal allows it, otherwise the hosting application. `false` when nothing could be
+/// brought forward.
+pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
+    if let Some(t) = jump_target {
+        match crate::jump_service::jump(t) {
+            Ok(done) => {
+                crate::wp_info!("jump: {}", done);
+                return true;
+            }
+            Err(e) => crate::wp_warn!("jump: {}", e),
+        }
+    }
     let target = find_top_window_for_pid(pid);
     let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
     jump::execute(jump::Os::Mac, term_env, cwd, tty, &bundle, &mut MacHost { target })
@@ -254,7 +266,7 @@ impl crate::text_send::Host for MacHost {
 /// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: into its tmux pane, or the exact session of
 /// Ghostty, iTerm2 or Terminal through their scripting (the first use asks for the Automation permission). `false` when it could not
 /// be delivered.
-pub fn send_text_to_session(pid: u32, _cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, text: &str) -> bool {
+pub fn send_text_to_session(pid: u32, _cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, _jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
     let target = find_top_window_for_pid(pid);
     let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
     crate::text_send::execute(jump::Os::Mac, term_env, tty, &bundle, text, &mut MacHost { target })

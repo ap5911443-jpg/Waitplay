@@ -43,10 +43,10 @@ pub fn process_tree(root: u32) -> Vec<u32> {
 pub fn find_top_window_for_pid(_pid: u32) -> WindowId {
     NO_WINDOW
 }
-pub fn jump_to_session(_pid: u32, _cwd: &str, _tty: &str, _term_env: &waitplay_core::term_env::TermEnv) -> bool {
+pub fn jump_to_session(_pid: u32, _cwd: &str, _tty: &str, _term_env: &waitplay_core::term_env::TermEnv, _jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
     false
 }
-pub fn send_text_to_session(_pid: u32, _cwd: &str, _tty: &str, _term_env: &waitplay_core::term_env::TermEnv, _text: &str) -> bool {
+pub fn send_text_to_session(_pid: u32, _cwd: &str, _tty: &str, _term_env: &waitplay_core::term_env::TermEnv, _jump_target: Option<&waitplay_core::session_state::JumpTarget>, _text: &str) -> bool {
     false
 }
 pub fn find_window_for_agent(_agent_name: &str) -> WindowId {

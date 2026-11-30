@@ -13,8 +13,6 @@ mod account_ui;
 mod codex_install;
 mod cli;
 mod companion;
-#[cfg(any(target_os = "macos", windows, test))]
-mod discovery;
 #[cfg(any(target_os = "macos", windows))]
 mod hook_health;
 mod logging;
@@ -29,9 +27,19 @@ mod island_adapter;
 #[cfg(any(target_os = "macos", windows, test))]
 mod jump;
 #[cfg(any(target_os = "macos", windows, test))]
+mod jump_resolver;
+#[cfg(any(target_os = "macos", windows, test))]
+mod jump_service;
+#[cfg(any(target_os = "macos", windows, test))]
 mod text_send;
 #[cfg(any(target_os = "macos", windows, test))]
+mod tmux_pane;
+#[cfg(any(target_os = "macos", windows, test))]
 mod sound;
+#[cfg(any(target_os = "macos", windows, test))]
+mod terminal_probe;
+#[cfg(any(target_os = "macos", windows, test))]
+mod foreground_probe;
 #[cfg(any(target_os = "macos", test))]
 mod mac;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -39,11 +47,17 @@ mod pages;
 mod platform;
 #[cfg(any(target_os = "macos", windows, test))]
 mod placement;
+#[cfg(any(target_os = "macos", windows, test))]
+mod process_discovery;
+#[cfg(any(target_os = "macos", windows, test))]
+mod process_monitor;
 mod profile;
 mod single_instance;
 mod sites;
 #[cfg(any(target_os = "macos", windows, test))]
 mod usage;
+#[cfg(any(target_os = "macos", windows, test))]
+mod warp_sqlite;
 #[cfg(any(target_os = "macos", windows))]
 mod updater;
 #[cfg(windows)]

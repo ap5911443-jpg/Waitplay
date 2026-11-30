@@ -1,9 +1,16 @@
-//! Tracks one state machine per session id (port of `SessionManager`).
+//! Tracks one state machine per session id (port of `SessionManager`), and the Open Island session state that decides which of them
+//! are still there (see `liveness`).
 
 use crate::claude_book::{ClaudeBook, Gate};
+use crate::liveness::{Applied, Liveness, Patch};
 use crate::state_machine::{AgentStateMachine, StateMachineListener, StateMachineOptions, DEFAULT_START_DELAY_MS};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use waitplay_core::process_report::ProcessReport;
+use waitplay_core::session_bridge::{apply_jump_target, info_from_session};
+use waitplay_core::session_registry::TrackedSessionRecord;
+use waitplay_core::session_state::AgentSession;
 use waitplay_core::{now_ms, AgentEvent, AgentEventPayload, AgentSessionInfo, AgentStatus, AgentType};
 
 pub type SessionCallback = Arc<dyn Fn(&AgentSessionInfo) + Send + Sync>;
@@ -30,6 +37,7 @@ struct Shared {
 pub struct SessionManager {
     shared: Arc<Shared>,
     claude: ClaudeBook,
+    liveness: Liveness,
 }
 
 /// Listener attached to each machine; holds the manager weakly so dropping the manager never leaks machines.
@@ -68,18 +76,28 @@ impl Shared {
     }
 }
 
-/// What a running process tells about its session: it is open, and where.
-fn mark_found(s: &mut AgentSessionInfo, f: &crate::discovered::Found) {
-    s.discovered = true;
-    s.pid = Some(f.pid);
-    if !f.tty.is_empty() {
-        s.tty = Some(f.tty.clone());
+/// What a look at the processes says about a session: whether its process is alive, where its terminal is, and (when the scan knows
+/// it) which process it is. A hook's own pid is kept while that process still runs.
+fn patch_session(s: &mut AgentSessionInfo, patch: &Patch, live_pids: &HashSet<u32>) {
+    if let Some(target) = &patch.jump_target {
+        apply_jump_target(s, target);
     }
-    if s.cwd.is_none() && !f.cwd.is_empty() {
-        s.cwd = Some(f.cwd.clone());
+    s.process_alive = Some(patch.process_alive);
+    s.discovered = patch.discovered;
+    let Some(p) = &patch.process else { return };
+    if let Some(pid) = p.pid {
+        if s.pid.is_none_or(|old| !live_pids.contains(&old)) {
+            s.pid = Some(pid);
+        }
     }
-    if s.terminal.is_none() && !f.terminal.is_empty() {
-        s.terminal = Some(f.terminal.clone());
+    if s.tty.is_none() {
+        s.tty = p.terminal_tty.clone().filter(|t| crate::state_machine::valid_tty(t));
+    }
+    if s.cwd.is_none() {
+        s.cwd = p.working_directory.clone().map(|c| c.chars().take(400).collect());
+    }
+    if s.terminal.is_none() {
+        s.terminal = p.terminal_app.clone().filter(|t| !t.trim().is_empty()).map(|t| t.chars().take(40).collect());
     }
 }
 
@@ -93,6 +111,7 @@ impl SessionManager {
     pub fn new(options: SessionManagerOptions) -> Self {
         SessionManager {
             claude: ClaudeBook::default(),
+            liveness: Liveness::default(),
             shared: Arc::new(Shared {
                 sessions: Mutex::new(Vec::new()),
                 default_start_delay_ms: options.default_start_delay_ms.unwrap_or(DEFAULT_START_DELAY_MS),
@@ -132,22 +151,11 @@ impl SessionManager {
         );
         machine.subscribe(Arc::new(ManagerListener { shared: Arc::downgrade(&self.shared) }));
         // Bounded memory: past MAX_SESSIONS the least recently active session goes (idle ones before working ones)
-        let evicted = if sessions.len() >= crate::limits::MAX_SESSIONS {
-            let idx = sessions
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, m))| {
-                    let s = m.get_session();
-                    (matches!(s.status, AgentStatus::Working | AgentStatus::GameActive), s.last_event_at)
-                })
-                .map(|(i, _)| i);
-            idx.map(|i| sessions.remove(i).1)
-        } else {
-            None
-        };
+        let evicted = if sessions.len() >= crate::limits::MAX_SESSIONS { Self::least_recently_active(&sessions).map(|i| sessions.remove(i).1) } else { None };
         sessions.push((session_id.to_string(), machine.clone()));
         drop(sessions);
         if let Some(old) = evicted {
+            self.liveness.forget(&old.get_session().session_id);
             old.destroy();
         }
         machine
@@ -174,6 +182,7 @@ impl SessionManager {
                 Gate::Skip => return (machine.get_session(), machine.get_status()),
                 Gate::MetaOnly => {
                     self.absorb_claude(&machine, &payload.session_id, payload.event, &mut event_data, now);
+                    self.liveness.observe(&machine.get_session(), AgentEvent::Heartbeat);
                     return (machine.get_session(), machine.get_status());
                 }
                 Gate::Go => claude_meta = payload.event != AgentEvent::Heartbeat,
@@ -186,8 +195,9 @@ impl SessionManager {
         if payload.agent != AgentType::ClaudeCode && payload.event != AgentEvent::Heartbeat && event_data.contains_key("claudeHook") {
             self.absorb_hook_meta(&machine, payload.event, &event_data, now_ms());
         }
+        self.liveness.observe(&machine.get_session(), payload.event);
         if matches!(payload.event, AgentEvent::SessionStarted | AgentEvent::TaskStarted) {
-            self.absorb_found_sessions(&machine);
+            self.retire_placeholders(&machine.get_session());
         }
         (machine.get_session(), status)
     }
@@ -208,82 +218,114 @@ impl SessionManager {
         machine.patch(|s| s.claude = (!meta.is_empty()).then_some(meta));
     }
 
-    /// A hook just spoke for a session: the idle placeholder that a look at the processes made for the same agent in the same folder
-    /// is this session, so it goes and the session takes over its place in the list.
-    fn absorb_found_sessions(&self, machine: &AgentStateMachine) {
-        let real = machine.get_session();
-        // a remote (SSH) session has no process on this machine: it neither absorbs the placeholder of a local process nor is it listed as
-        // "found" (Open Island's `markProcessLiveness` skips `isRemote` the same way)
-        if real.remote {
+    /// A hook just spoke for a session: the placeholder that a look at the processes made for the same agent in the same folder is
+    /// this session, so it goes and the session takes over its place in the list (the Open Island matching of processes to sessions,
+    /// run on the latest report without counting it as another look). A remote (SSH) session has no process on this machine.
+    fn retire_placeholders(&self, session: &AgentSessionInfo) {
+        if session.remote {
             return;
         }
-        let all: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
-        let victims = crate::discovered::absorbed_by(&real, &all);
-        if victims.is_empty() {
-            return;
-        }
-        for id in victims {
-            self.reset_session(&id);
-        }
-        machine.patch(|s| s.discovered = true);
+        let applied = self.liveness.retire_placeholders(&self.all_infos(), now_ms());
+        self.apply(applied);
     }
 
     fn machine(&self, session_id: &str) -> Option<Arc<AgentStateMachine>> {
         self.shared.sessions().iter().find(|(id, _)| id == session_id).map(|(_, m)| m.clone())
     }
 
-    /// Puts sessions back as they were saved (see `persistence`). No events, no notifications: nothing happened, the sessions are just there.
-    pub fn restore(&self, list: Vec<AgentSessionInfo>) {
+    /// Puts sessions back from the registry (see `persistence`). No events, no notifications: nothing happened, the sessions are just
+    /// there. Each one is stale until a look at the processes finds its process. How many came back.
+    pub fn restore(&self, list: Vec<AgentSession>) -> usize {
+        let mut kept = Vec::new();
         for session in list {
-            let id = session.session_id.clone();
-            if self.machine(&id).is_some() {
+            let Some(info) = info_from_session(&session) else { continue };
+            if self.machine(&info.session_id).is_some() {
                 continue;
             }
-            let machine = AgentStateMachine::from_session(
-                session,
-                StateMachineOptions { agent: None, start_delay_ms: Some(self.shared.default_start_delay_ms), auto_launch: Some(true) },
-            );
-            machine.subscribe(Arc::new(ManagerListener { shared: Arc::downgrade(&self.shared) }));
-            let mut sessions = self.shared.sessions();
-            if sessions.len() >= crate::limits::MAX_SESSIONS {
-                break;
+            if self.insert_machine(info, false) {
+                kept.push(session);
             }
-            sessions.push((id, machine));
+        }
+        let restored = kept.len();
+        self.liveness.restore(kept);
+        restored
+    }
+
+    /// A machine that starts in the state of `info`; `evict` makes room by dropping the least recently active session when the list is
+    /// full (a restore stops at the cap instead). Whether the machine was added.
+    fn insert_machine(&self, info: AgentSessionInfo, evict: bool) -> bool {
+        let id = info.session_id.clone();
+        let machine = AgentStateMachine::from_session(
+            info,
+            StateMachineOptions { agent: None, start_delay_ms: Some(self.shared.default_start_delay_ms), auto_launch: Some(true) },
+        );
+        machine.subscribe(Arc::new(ManagerListener { shared: Arc::downgrade(&self.shared) }));
+        let mut sessions = self.shared.sessions();
+        if sessions.iter().any(|(i, _)| *i == id) {
+            return false;
+        }
+        let mut evicted = None;
+        if sessions.len() >= crate::limits::MAX_SESSIONS {
+            if !evict {
+                return false;
+            }
+            evicted = Self::least_recently_active(&sessions).map(|i| sessions.remove(i).1);
+        }
+        sessions.push((id, machine));
+        drop(sessions);
+        if let Some(old) = evicted {
+            self.liveness.forget(&old.get_session().session_id);
+            old.destroy();
+        }
+        true
+    }
+
+    /// The index of the session that goes first when the list is full: idle ones before working ones, the longest quiet first.
+    fn least_recently_active(sessions: &[(String, Arc<AgentStateMachine>)]) -> Option<usize> {
+        sessions
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (_, m))| {
+                let s = m.get_session();
+                (matches!(s.status, AgentStatus::Working | AgentStatus::GameActive), s.last_event_at)
+            })
+            .map(|(i, _)| i)
+    }
+
+    fn all_infos(&self) -> Vec<AgentSessionInfo> {
+        self.machines().iter().map(|m| m.get_session()).collect()
+    }
+
+    /// What the Open Island state decided about the sessions, applied to their machines: sessions it dropped go, sessions it made
+    /// (a process nobody speaks for) get a machine, every session learns whether its process is alive, where its terminal is, and
+    /// which process it is.
+    fn apply(&self, applied: Applied) {
+        for id in &applied.removed {
+            self.reset_session(id);
+        }
+        for patch in &applied.patches {
+            if let Some(machine) = self.machine(&patch.id) {
+                machine.patch(|s| patch_session(s, patch, &applied.live_pids));
+            }
+        }
+        for (info, process) in applied.created {
+            let id = info.session_id.clone();
+            if self.insert_machine(info, true) {
+                if let Some(machine) = self.machine(&id) {
+                    let patch = Patch { id: id.clone(), jump_target: None, process_alive: true, discovered: true, process };
+                    machine.patch(|s| patch_session(s, &patch, &applied.live_pids));
+                }
+            }
         }
     }
 
-    /// Applies a report of the agent processes that are running (see `discovered`). Returns whether the list of sessions changed.
-    pub fn apply_discovered(&self, found: &[crate::discovered::Found]) -> bool {
-        use crate::discovered::{plan, synthetic_id, Action};
-        let before: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
-        // remote sessions are invisible to the process look: it could claim one that merely shares a folder name, and would then end it with the process
-        let local: Vec<AgentSessionInfo> = before.iter().filter(|s| !s.remote).cloned().collect();
-        for action in plan(&local, found) {
-            match action {
-                Action::Claim { session, found: i } => {
-                    let f = &found[i];
-                    if let Some(machine) = self.machine(&session) {
-                        machine.patch(|s| mark_found(s, f));
-                    }
-                }
-                Action::Create { found: i } => {
-                    let f = &found[i];
-                    let id = if f.session_id.is_empty() { synthetic_id(f.agent, f.pid) } else { f.session_id.clone() };
-                    let machine = self.get_or_create_session(&id, Some(f.agent));
-                    machine.patch(|s| mark_found(s, f));
-                }
-                Action::Release { session } => {
-                    if let Some(machine) = self.machine(&session) {
-                        machine.patch(|s| s.discovered = false);
-                    }
-                }
-                Action::Remove { session } => {
-                    self.reset_session(&session);
-                }
-            }
-        }
-        let after: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
-        before != after
+    /// The app's look at the machine (see `waitplay_core::process_report`): the Open Island reconciliation of the sessions with the
+    /// agent processes, the terminals they run in and the desktop apps. Returns whether the list of sessions changed.
+    pub fn apply_report(&self, report: &ProcessReport) -> bool {
+        let before = self.all_infos();
+        let applied = self.liveness.apply_report(report, &before, now_ms());
+        self.apply(applied);
+        self.all_infos() != before
     }
 
     pub fn get_session(&self, session_id: &str) -> Option<AgentSessionInfo> {
@@ -294,7 +336,8 @@ impl SessionManager {
         self.shared.sessions().iter().map(|(_, m)| m.clone()).collect()
     }
 
-    /// Applies the 20s watchdog (a silent WORKING/GAME_ACTIVE session is completed) and lists every session.
+    /// Applies the 20s watchdog (a silent WORKING/GAME_ACTIVE session is completed) and lists the sessions the island shows: every
+    /// session its Open Island state keeps visible (a restored one is listed once its process is seen, an ended one is not).
     pub fn get_all_sessions(&self) -> Vec<AgentSessionInfo> {
         let now = now_ms();
         let machines = self.machines();
@@ -304,7 +347,7 @@ impl SessionManager {
                 machine.handle_event(AgentEvent::TaskCompleted, Some(now), None, None);
             }
         }
-        machines.iter().map(|m| m.get_session()).collect()
+        machines.iter().map(|m| m.get_session()).filter(|s| self.liveness.is_visible(&s.session_id)).collect()
     }
 
     pub fn reset_session(&self, session_id: &str) -> bool {
@@ -316,6 +359,7 @@ impl SessionManager {
             Some((_, machine)) => {
                 machine.destroy();
                 self.claude.forget(session_id);
+                self.liveness.forget(session_id);
                 true
             }
             None => false,
@@ -324,14 +368,21 @@ impl SessionManager {
 
     pub fn clear_all(&self) {
         self.claude.clear();
+        self.liveness.clear();
         let drained: Vec<_> = std::mem::take(&mut *self.shared.sessions());
         for (_, machine) in drained {
             machine.destroy();
         }
     }
 
+    /// What the registry file holds: the sessions the Open Island state tracks (see `liveness::Liveness::persistable`).
+    pub fn registry_records(&self) -> Vec<TrackedSessionRecord> {
+        self.liveness.persistable(now_ms())
+    }
+
+    /// How many sessions the island lists.
     pub fn get_active_count(&self) -> usize {
-        self.shared.sessions().len()
+        self.machines().iter().filter(|m| self.liveness.is_visible(&m.get_session().session_id)).count()
     }
 }
 

@@ -299,7 +299,7 @@ pub fn tmux_cmd(wsl: Option<&str>, socket: Option<&str>, args: &[&str]) -> Cmd {
     Cmd { tool: if wsl.is_some() { Tool::Wsl } else { Tool::Tmux }, args: a }
 }
 
-fn zellij_cmd(wsl: Option<&str>, session: Option<&str>, args: &[&str]) -> Cmd {
+pub fn zellij_cmd(wsl: Option<&str>, session: Option<&str>, args: &[&str]) -> Cmd {
     let mut a: Vec<String> = Vec::new();
     if let Some(d) = wsl {
         a.extend(argv(&["-d", d, "--exec", "zellij"]));
@@ -407,7 +407,7 @@ fn pick_client(listing: &str, session: &str) -> Option<(String, String)> {
 }
 
 /// The tab position (0-based) of pane `pane` in the output of `zellij action list-panes --json --tab`.
-fn zellij_tab_of(json: &str, pane: u32) -> Option<u32> {
+pub fn zellij_tab_of(json: &str, pane: u32) -> Option<u32> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     v.as_array()?
         .iter()

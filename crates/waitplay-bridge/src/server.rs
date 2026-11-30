@@ -25,6 +25,9 @@ use tokio_tungstenite::WebSocketStream;
 use waitplay_core::protocol::MAX_PAYLOAD_BYTES;
 use waitplay_core::{now_ms, state, BridgeHealth};
 
+/// The body ceiling of `POST /discovered`: a report carries every agent process and every resolved jump target.
+const MAX_REPORT_BYTES: usize = 256 * 1024;
+
 pub type HealthFn = Box<dyn Fn() -> BridgeHealth + Send + Sync>;
 
 /// Everything a request handler needs (the arguments of the original `createExpressApp`).
@@ -163,8 +166,8 @@ async fn handle(state: Arc<BridgeState>, remote: SocketAddr, mut req: Request<In
         return with_headers(resp, &cors);
     }
 
-    // 3. JSON body (32 KB ceiling).
-    let json_body = match read_json_body(&parts.headers, body).await {
+    // 3. JSON body (32 KB ceiling; 256 KB for the app's process report).
+    let json_body = match read_json_body(&parts.headers, body, if parts.uri.path() == "/discovered" { MAX_REPORT_BYTES } else { MAX_PAYLOAD_BYTES }).await {
         Ok(v) => v,
         // The oversized body is not read, so the connection cannot be reused for another request.
         Err(BodyError::TooLarge) => {
@@ -195,17 +198,17 @@ fn parsed_content_length(headers: &hyper::HeaderMap) -> Option<u64> {
 }
 
 /// Mirrors `express.json({ limit: "32kb" })`: only `application/json` bodies are read; empty or absent bodies become
-/// `{}`; strict mode accepts only objects and arrays.
-async fn read_json_body(headers: &hyper::HeaderMap, body: Incoming) -> Result<Value, BodyError> {
+/// `{}`; strict mode accepts only objects and arrays. `limit` is the ceiling of the route.
+async fn read_json_body(headers: &hyper::HeaderMap, body: Incoming, limit: usize) -> Result<Value, BodyError> {
     let empty = || Value::Object(Map::new());
     let has_body = headers.contains_key(header::TRANSFER_ENCODING) || parsed_content_length(headers).is_some();
     if !has_body || !is_json_content_type(headers) {
         return Ok(empty());
     }
-    if parsed_content_length(headers).is_some_and(|len| len > MAX_PAYLOAD_BYTES as u64) {
+    if parsed_content_length(headers).is_some_and(|len| len > limit as u64) {
         return Err(BodyError::TooLarge);
     }
-    let bytes = match Limited::new(body, MAX_PAYLOAD_BYTES).collect().await {
+    let bytes = match Limited::new(body, limit).collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) => {
             return Err(if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
@@ -406,15 +409,19 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             if !state.limits.events.allow() {
                 return too_many("Too many requests per second. Slow down.");
             }
-            // the app's look at the running processes: agents that are open but silent show up as idle sessions
-            let found = crate::discovered::parse(&body);
-            let changed = state.sessions.apply_discovered(&found);
+            // the app's look at the machine: the agent processes, the desktop apps, the places the terminals resolved; the Open Island
+            // reconciliation decides which sessions are alive, where they run, and which processes nobody speaks for
+            let report = match serde_json::from_value::<waitplay_core::process_report::ProcessReport>(body) {
+                Ok(r) => r.bounded(),
+                Err(e) => return error_json(400, "Bad Request", &format!("Not a process report: {}", e)),
+            };
+            let changed = state.sessions.apply_report(&report);
             if changed {
                 if let Some(ws) = &state.ws {
                     ws.broadcast(&waitplay_core::BridgeClientMessage::SessionList { sessions: state.sessions.get_all_sessions() });
                 }
             }
-            json_response(200, &json!({ "status": "ok", "found": found.len(), "changed": changed }))
+            json_response(200, &json!({ "status": "ok", "found": report.processes.len(), "changed": changed }))
         }
         (["events"], _, true) => {
             auth!("POST /events");
