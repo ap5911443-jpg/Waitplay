@@ -32,7 +32,7 @@ pub struct AgentSpec {
     pub kind: Kind,
 }
 
-pub const AGENTS: [AgentSpec; 16] = [
+pub const AGENTS: [AgentSpec; 17] = [
     AgentSpec { id: "claude-code", name: "Claude Code", detect: &[".claude"], kind: Kind::ClaudeHooks },
     AgentSpec { id: "opencode", name: "OpenCode", detect: &[".local/share/opencode", ".config/opencode"], kind: Kind::Watcher("opencode-watch") },
     AgentSpec { id: "codex", name: "Codex", detect: &[".codex"], kind: Kind::CodexHooks("codex-watch") },
@@ -49,6 +49,7 @@ pub const AGENTS: [AgentSpec; 16] = [
     AgentSpec { id: "codebuddy", name: "CodeBuddy", detect: &[".codebuddy"], kind: Kind::Hooks },
     AgentSpec { id: "zcode", name: "ZCode", detect: &[".zcode"], kind: Kind::Hooks },
     AgentSpec { id: "pi", name: "Pi", detect: &[".pi"], kind: Kind::Hooks },
+    AgentSpec { id: "qoder", name: "Qoder", detect: &[".qoder"], kind: Kind::Hooks },
 ];
 
 pub fn spec(id: &str) -> Option<&'static AgentSpec> {
@@ -81,9 +82,9 @@ pub fn default_watchers() -> Vec<String> {
 /// (hook event, `waitplay-hook claude-code` argument, tool matcher): every hook event Claude Code has (shared with Windows).
 const CLAUDE_EVENTS: [(&str, &str, Option<&str>); 14] = waitplay_core::claude::INSTALL_EVENTS;
 
-/// Claude Code's `settings.json`: in `CLAUDE_CONFIG_DIR` when that is set, else in `~/.claude`.
+/// Claude Code's `settings.json`: in the folder chosen in Settings, else `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 pub fn claude_settings_path(home: &Path) -> PathBuf {
-    waitplay_core::paths::claude_config_dir_in(home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref()).join("settings.json")
+    waitplay_core::paths::claude_config_dir_effective(home).join("settings.json")
 }
 
 fn shell_quote(p: &Path) -> String {
@@ -335,8 +336,8 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_pane_lists_all_sixteen_agents_and_each_hook_agent_has_an_installer() {
-        assert_eq!(AGENTS.len(), 16);
+    fn the_agents_pane_lists_every_agent_and_each_hook_agent_has_an_installer() {
+        assert_eq!(AGENTS.len(), waitplay_core::AgentType::ALL.len());
         for a in waitplay_core::AgentType::ALL {
             assert!(spec(a.as_str()).is_some(), "{} has no row in the agents table", a.as_str());
         }

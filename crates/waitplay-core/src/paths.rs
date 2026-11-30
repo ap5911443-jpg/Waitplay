@@ -146,10 +146,15 @@ pub fn claude_config_dir_in(home: &Path, claude_config_dir_env: Option<&std::ffi
     home.join(".claude")
 }
 
-/// Where Claude Code keeps its settings, hooks and transcripts on this machine (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// The Claude configuration folder in force: the one the user chose in Settings, else `CLAUDE_CONFIG_DIR`, else `<home>/.claude`
+/// (Open Island's `ClaudeConfigDirectory.resolved`: user setting > environment > default).
+pub fn claude_config_dir_effective(home: &Path) -> PathBuf {
+    crate::settings::claude_config_dir_setting().unwrap_or_else(|| claude_config_dir_in(home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref()))
+}
+
+/// Where Claude Code keeps its settings, hooks and transcripts on this machine (see [`claude_config_dir_effective`]).
 pub fn claude_config_dir() -> Option<PathBuf> {
-    let home = home_dir()?;
-    Some(claude_config_dir_in(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref()))
+    Some(claude_config_dir_effective(&home_dir()?))
 }
 
 /// Codex's folder under `home`: `codex_home_env` (the value of `CODEX_HOME`, `~` allowed) when it is set and not empty, else

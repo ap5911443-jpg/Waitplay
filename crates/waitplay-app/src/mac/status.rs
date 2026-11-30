@@ -171,6 +171,7 @@ pub fn agent_name(id: &str) -> String {
         "codebuddy" => "CodeBuddy",
         "zcode" => "ZCode",
         "pi" => "Pi",
+        "qoder" => "Qoder",
         other => other,
     }
     .to_string()

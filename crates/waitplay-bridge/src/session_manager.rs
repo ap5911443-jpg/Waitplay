@@ -183,6 +183,9 @@ impl SessionManager {
         if claude_meta {
             self.absorb_claude(&machine, &payload.session_id, payload.event, &mut event_data, now_ms());
         }
+        if payload.agent != AgentType::ClaudeCode && payload.event != AgentEvent::Heartbeat && event_data.contains_key("claudeHook") {
+            self.absorb_hook_meta(&machine, payload.event, &event_data, now_ms());
+        }
         if matches!(payload.event, AgentEvent::SessionStarted | AgentEvent::TaskStarted) {
             self.absorb_found_sessions(&machine);
         }
@@ -196,10 +199,24 @@ impl SessionManager {
         machine.patch(|s| s.claude = (!meta.is_empty()).then_some(meta));
     }
 
+    /// The same record for the other agents whose hooks speak the generic keys (`claudeHook`, `prompt`, `lastMessage`, `summary`,
+    /// `toolPreview`, `transcript`, `subagent`; Gemini, Grok, Hermes, the Claude Code forks, Cursor, ...). There is no transcript cursor
+    /// to read subagent ends from, so a subagent that never reports its stop is dropped by `ClaudeMeta`'s own timeout.
+    fn absorb_hook_meta(&self, machine: &AgentStateMachine, event: AgentEvent, data: &serde_json::Map<String, serde_json::Value>, now: i64) {
+        let mut meta = machine.get_session().claude.unwrap_or_default();
+        meta.absorb(event, data, now);
+        machine.patch(|s| s.claude = (!meta.is_empty()).then_some(meta));
+    }
+
     /// A hook just spoke for a session: the idle placeholder that a look at the processes made for the same agent in the same folder
     /// is this session, so it goes and the session takes over its place in the list.
     fn absorb_found_sessions(&self, machine: &AgentStateMachine) {
         let real = machine.get_session();
+        // a remote (SSH) session has no process on this machine: it neither absorbs the placeholder of a local process nor is it listed as
+        // "found" (Open Island's `markProcessLiveness` skips `isRemote` the same way)
+        if real.remote {
+            return;
+        }
         let all: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
         let victims = crate::discovered::absorbed_by(&real, &all);
         if victims.is_empty() {
@@ -239,7 +256,9 @@ impl SessionManager {
     pub fn apply_discovered(&self, found: &[crate::discovered::Found]) -> bool {
         use crate::discovered::{plan, synthetic_id, Action};
         let before: Vec<AgentSessionInfo> = self.machines().iter().map(|m| m.get_session()).collect();
-        for action in plan(&before, found) {
+        // remote sessions are invisible to the process look: it could claim one that merely shares a folder name, and would then end it with the process
+        let local: Vec<AgentSessionInfo> = before.iter().filter(|s| !s.remote).cloned().collect();
+        for action in plan(&local, found) {
             match action {
                 Action::Claim { session, found: i } => {
                     let f = &found[i];

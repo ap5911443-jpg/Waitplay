@@ -43,10 +43,12 @@ pub enum AgentType {
     Zcode,
     #[serde(rename = "pi")]
     Pi,
+    #[serde(rename = "qoder")]
+    Qoder,
 }
 
 impl AgentType {
-    pub const ALL: [AgentType; 16] = [
+    pub const ALL: [AgentType; 17] = [
         AgentType::ClaudeCode,
         AgentType::Codex,
         AgentType::Omp,
@@ -63,6 +65,7 @@ impl AgentType {
         AgentType::Codebuddy,
         AgentType::Zcode,
         AgentType::Pi,
+        AgentType::Qoder,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +86,7 @@ impl AgentType {
             AgentType::Codebuddy => "codebuddy",
             AgentType::Zcode => "zcode",
             AgentType::Pi => "pi",
+            AgentType::Qoder => "qoder",
         }
     }
 
@@ -205,10 +209,18 @@ pub struct AgentSessionInfo {
     /// even though no hook has fired for it. Cleared when its process is gone or the agent says the session ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discovered: bool,
+    /// The agent runs on another machine (an SSH session reported through `/remote/hook`; see `remote`): it has no local process, so
+    /// the process-liveness checks never drop it, and it cannot be jumped to. Not free text, so it also goes over the WebSocket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
     /// What the bridge knows about a Claude Code session beyond its status (prompt, last answer, subagents, tasks, branch; see
     /// `claude::ClaudeMeta`). Local only, like `cwd`: it never leaves the machine and is never written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<crate::claude::ClaudeMeta>,
+    /// The place the session runs in as the terminal probes resolved it (terminal app, pane title, tmux target, Warp pane, ...; see
+    /// `session_state::JumpTarget`). Local only, like `cwd`: it never goes over the WebSocket and is never written to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump_target: Option<crate::session_state::JumpTarget>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -369,6 +381,8 @@ pub fn agent_display_name(session_id_or_agent: &str) -> String {
         "ZCode".into()
     } else if lower == "pi" || lower.starts_with("pi-") {
         "Pi".into()
+    } else if lower.contains("qoder") {
+        "Qoder".into()
     } else if lower.contains("codex") || lower.contains("chatgpt") {
         "ChatGPT".into()
     } else {
@@ -402,7 +416,7 @@ mod tests {
         v["agent"] = json!("nope");
         assert_eq!(
             validate_agent_event_payload(&v).unwrap_err(),
-            "Invalid agent \"nope\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity, gemini, qwen, kimi, grok, hermes, factory, codebuddy, zcode, pi"
+            "Invalid agent \"nope\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity, gemini, qwen, kimi, grok, hermes, factory, codebuddy, zcode, pi, qoder"
         );
         let mut v = ok();
         v.as_object_mut().unwrap().remove("agent");
@@ -447,8 +461,8 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_agents_round_trip_and_have_names() {
-        assert_eq!(AgentType::ALL.len(), 16);
+    fn every_agent_round_trips_and_has_a_name() {
+        assert_eq!(AgentType::ALL.len(), 17);
         for a in AgentType::ALL {
             assert_eq!(AgentType::parse(a.as_str()), Some(a));
             assert_eq!(serde_json::to_value(a).unwrap(), json!(a.as_str()), "wire name of {:?}", a);
@@ -465,6 +479,7 @@ mod tests {
             ("zcode", "ZCode"),
             ("pi", "Pi"),
             ("pi-0198a3b4", "Pi"),
+            ("qoder-ab12", "Qoder"),
         ] {
             assert_eq!(agent_display_name(id), name, "{}", id);
         }

@@ -41,6 +41,7 @@ fn for_disk(s: &AgentSessionInfo) -> AgentSessionInfo {
     out.pid = None;
     out.tty = None;
     out.claude = None; // prompts and answers stay out of the file; a Claude session's transcript tells them again after a restart
+    out.jump_target = None; // resolved again by the terminal probes after a restart
     out
 }
 

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 pub const SITE_KEYS: [&str; 3] = ["instagram", "x", "youtube"];
 pub const DEFAULT_TOGGLE_AUTOMATION: &str = "Control+Alt+KeyW";
 pub const DEFAULT_TOGGLE_WIDGET: &str = "Control+Alt+KeyH";
+pub const DEFAULT_OPEN_SETTINGS: &str = "Control+Alt+Comma";
 
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? } default $default:ident) => {
@@ -84,6 +85,7 @@ impl Platforms {
 pub struct Shortcuts {
     pub toggle_automation: String,
     pub toggle_widget: String,
+    pub open_settings: String,
 }
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
@@ -141,6 +143,13 @@ pub struct Settings {
     /// Which events may show a notification (on top of the master switch `notifications`), and whether Codex's rate limits are shown in Usage.
     pub notification_events: NotificationEvents,
     pub show_codex_usage: bool,
+    /// What the island shows and how it behaves (see `island_prefs`): one set of choices per display profile and the behaviour switches.
+    pub island: crate::island_prefs::IslandPrefs,
+    /// The folder the user chose for Claude Code's configuration (Open Island's `claude.configDirectory`): it wins over `CLAUDE_CONFIG_DIR`
+    /// and `~/.claude`. Empty means none was chosen. Internal: the app sets it when the user picks a folder.
+    pub claude_config_dir: String,
+    /// Phone notifications: the relay on the local network that lets a phone answer permission requests (see `waitplay-bridge::watch`).
+    pub watch_relay: bool,
 }
 
 /// Built-in sounds (synthesized by the app, so nothing to license): `classic` is the system alert sound on a Mac.
@@ -155,6 +164,8 @@ pub struct SoundEvents {
     pub all_done: bool,
     pub error: bool,
     pub opened: bool,
+    /// A permission request or a question appeared: Open Island's notification sound for an actionable card.
+    pub waiting: bool,
 }
 
 /// Which kinds of island notification are allowed. `done` covers one agent finishing and every agent having finished.
@@ -171,6 +182,24 @@ pub struct NotificationEvents {
 /// `custom.<ext>` with a supported extension: the only file name `sound_custom_file` may hold.
 pub fn valid_custom_sound_file(s: &str) -> bool {
     s.is_empty() || s.strip_prefix("custom.").is_some_and(|e| CUSTOM_SOUND_EXTENSIONS.contains(&e))
+}
+
+/// The folder the user may choose for Claude Code's configuration: empty (none chosen) or an absolute path of reasonable length.
+pub fn valid_config_dir(s: &str) -> bool {
+    s.is_empty() || (s.chars().count() <= 400 && !s.chars().any(char::is_control) && std::path::Path::new(s).is_absolute())
+}
+
+/// The Claude configuration folder the user chose in Settings (Open Island's `ClaudeConfigDirectory.customDirectory`), read straight
+/// from the settings file because the hook programs and the watchers have no `Settings` in memory. `None` when none was chosen.
+pub fn claude_config_dir_setting() -> Option<PathBuf> {
+    claude_config_dir_setting_in(&Settings::path())
+}
+
+pub fn claude_config_dir_setting_in(path: &std::path::Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let dir = v.get("claudeConfigDir")?.as_str().filter(|s| !s.is_empty() && valid_config_dir(s))?;
+    Some(PathBuf::from(dir))
 }
 
 impl Default for Settings {
@@ -190,7 +219,7 @@ impl Default for Settings {
             platforms: Platforms { instagram: true, x: true, youtube: true },
             preferred_platform: "instagram".into(),
             on_finish: OnFinish::Hide,
-            shortcuts: Shortcuts { toggle_automation: DEFAULT_TOGGLE_AUTOMATION.into(), toggle_widget: DEFAULT_TOGGLE_WIDGET.into() },
+            shortcuts: Shortcuts { toggle_automation: DEFAULT_TOGGLE_AUTOMATION.into(), toggle_widget: DEFAULT_TOGGLE_WIDGET.into(), open_settings: DEFAULT_OPEN_SETTINGS.into() },
             watchers: Vec::new(),
             notifications: true,
             notification_secs: 5,
@@ -199,7 +228,7 @@ impl Default for Settings {
             sound_volume: 70,
             sound_name: "gentle".into(),
             sound_custom_file: String::new(),
-            sound_events: SoundEvents { started: false, completed: true, all_done: false, error: false, opened: false },
+            sound_events: SoundEvents { started: false, completed: true, all_done: false, error: false, opened: false, waiting: true },
             mascot: true,
             mascot_intensity: MascotIntensity::Subtle,
             mascot_idle: true,
@@ -212,6 +241,9 @@ impl Default for Settings {
             haptic_feedback: false,
             notification_events: NotificationEvents { started: true, waiting: true, done: true, error: true, ready: true },
             show_codex_usage: true,
+            island: crate::island_prefs::IslandPrefs::default(),
+            claude_config_dir: String::new(),
+            watch_relay: false,
         }
     }
 }
@@ -288,6 +320,16 @@ impl Settings {
         boolean!("suppressFrontmostNotifications", self.suppress_frontmost_notifications);
         boolean!("hapticFeedback", self.haptic_feedback);
         boolean!("showCodexUsage", self.show_codex_usage);
+        boolean!("watchRelay", self.watch_relay);
+        if let Some(v) = obj.get("island") {
+            rejected.extend(self.island.apply_patch(v));
+        }
+        if let Some(v) = obj.get("claudeConfigDir") {
+            match v.as_str().filter(|s| valid_config_dir(s)) {
+                Some(d) => self.claude_config_dir = d.to_string(),
+                None => rejected.push("claudeConfigDir".into()),
+            }
+        }
         if let Some(v) = obj.get("notificationEvents") {
             match v.as_object() {
                 Some(m) => {
@@ -340,6 +382,7 @@ impl Settings {
                             "allDone" => Some(&mut self.sound_events.all_done),
                             "error" => Some(&mut self.sound_events.error),
                             "opened" => Some(&mut self.sound_events.opened),
+                            "waiting" => Some(&mut self.sound_events.waiting),
                             _ => None,
                         };
                         match (slot, val.as_bool()) {
@@ -414,6 +457,7 @@ impl Settings {
                         let text = val.as_str().filter(|s| valid_shortcut_text(s));
                         match (k.as_str(), text) {
                             ("toggleAutomation", Some(t)) => self.shortcuts.toggle_automation = t.to_string(),
+                            ("openSettings", Some(t)) => self.shortcuts.open_settings = t.to_string(),
                             ("toggleWidget", Some(t)) => self.shortcuts.toggle_widget = t.to_string(),
                             _ => rejected.push(format!("shortcuts.{}", k)),
                         }
@@ -674,5 +718,54 @@ mod hook_update_tests {
         let mut back = Settings::default();
         assert!(back.apply_patch(&s.to_json()).is_empty());
         assert_eq!(back, s);
+    }
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_claude_folder_is_absolute_or_empty() {
+        let abs = if cfg!(windows) { "C:\\Users\\me\\claude-work" } else { "/home/me/claude-work" };
+        let mut s = Settings::default();
+        assert!(s.apply_patch(&json!({ "claudeConfigDir": abs })).is_empty());
+        assert_eq!(s.claude_config_dir, abs);
+        assert_eq!(s.apply_patch(&json!({ "claudeConfigDir": "relative/dir" })), ["claudeConfigDir"]);
+        assert_eq!(s.apply_patch(&json!({ "claudeConfigDir": "bad\nname" })), ["claudeConfigDir"]);
+        assert_eq!(s.claude_config_dir, abs, "a rejected folder changes nothing");
+        assert!(s.apply_patch(&json!({ "claudeConfigDir": "" })).is_empty(), "empty resets to the default");
+        assert!(s.claude_config_dir.is_empty());
+    }
+
+    #[test]
+    fn the_setting_file_is_read_without_the_rest_of_the_settings() {
+        let dir = std::env::temp_dir().join(format!("wp-claude-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        assert_eq!(claude_config_dir_setting_in(&p), None, "no file");
+        let abs = if cfg!(windows) { "C:\\work\\.claude" } else { "/work/.claude" };
+        std::fs::write(&p, format!("{{\"claudeConfigDir\":{}}}", serde_json::to_string(abs).unwrap())).unwrap();
+        assert_eq!(claude_config_dir_setting_in(&p), Some(PathBuf::from(abs)));
+        std::fs::write(&p, r#"{"claudeConfigDir":"relative"}"#).unwrap();
+        assert_eq!(claude_config_dir_setting_in(&p), None, "an invalid folder is ignored");
+        std::fs::write(&p, r#"{"claudeConfigDir":""}"#).unwrap();
+        assert_eq!(claude_config_dir_setting_in(&p), None, "empty means none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_phone_relay_and_the_settings_shortcut_have_safe_defaults() {
+        let s = Settings::default();
+        assert!(!s.watch_relay, "the relay listens on the local network: never on by default");
+        assert_eq!(s.shortcuts.open_settings, DEFAULT_OPEN_SETTINGS);
+        let mut t = Settings::default();
+        assert!(t.apply_patch(&json!({ "watchRelay": true, "shortcuts": { "openSettings": "Super+Shift+KeyS" } })).is_empty());
+        assert!(t.watch_relay);
+        assert_eq!(t.shortcuts.open_settings, "Super+Shift+KeyS");
+        assert_eq!(t.apply_patch(&json!({ "shortcuts": { "openSettings": "Ctrl+" } })), ["shortcuts.openSettings"]);
+        assert_eq!(t.apply_patch(&json!({ "watchRelay": "on" })), ["watchRelay"]);
     }
 }

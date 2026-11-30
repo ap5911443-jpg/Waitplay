@@ -117,7 +117,9 @@ impl AgentStateMachine {
                 tty: None,
                 term_env: None,
                 discovered: false,
+                remote: false,
                 claude: None,
+                jump_target: None,
             },
             options,
         )
@@ -254,13 +256,18 @@ impl AgentStateMachine {
             if js::truthy(d.get("terminal")) {
                 g.session.terminal = d.get("terminal").map(js::to_js_string);
             }
-            if let Some(pid) = d.get("pid").and_then(Value::as_u64).filter(|p| *p > 0 && *p <= u32::MAX as u64) {
+            // a session an SSH host reported (`/remote/hook`): once remote, always remote; no local process, tty or terminal pane is its
+            // own (the hook that relayed it ran on this machine, so whatever it saw about its parent is not the agent)
+            if d.get("remote").and_then(Value::as_bool) == Some(true) {
+                g.session.remote = true;
+            }
+            if let Some(pid) = d.get("pid").and_then(Value::as_u64).filter(|p| !g.session.remote && *p > 0 && *p <= u32::MAX as u64) {
                 g.session.pid = Some(pid as u32);
             }
-            if let Some(tty) = d.get("tty").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))) {
+            if let Some(tty) = d.get("tty").and_then(Value::as_str).filter(|t| !g.session.remote && !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))) {
                 g.session.tty = Some(tty.to_string());
             }
-            if let Some(raw) = d.get("termEnv").and_then(Value::as_object) {
+            if let Some(raw) = d.get("termEnv").and_then(Value::as_object).filter(|_| !g.session.remote) {
                 // merged key by key: a later event that lacks a key (one only the first event of a task reports) must not erase it
                 let clean = waitplay_core::term_env::sanitize(raw);
                 if !clean.is_empty() {

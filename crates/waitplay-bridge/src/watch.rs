@@ -1,0 +1,1656 @@
+// Portions ported from Open Island (https://github.com/Octane0411/open-vibe-island), Copyright (C) Octane0411 and contributors, GPL-3.0.
+//! Phone / watch notification relay (port of Open Island's `WatchHTTPEndpoint` and `WatchNotificationRelay`).
+//!
+//! A small HTTP endpoint, off by default, that a phone on the same network opens to get a push (Server-Sent Events) when an agent
+//! needs a permission or answers a question or finishes a task, and to answer from the phone:
+//!
+//! - `GET /` the phone page (no token: it only holds the pair screen)
+//! - `POST /pair` `{"code":"1234"}` -> `{"token":"..."}` (4-digit code, valid two minutes, regenerated after each pairing)
+//! - `GET /events` SSE stream (`Authorization: Bearer <token>`)
+//! - `POST /resolution` `{"requestID":"...","action":"Allow"}` (the option label for a question)
+//! - `GET /status` `{"connected":bool,"activeSessionCount":n}`
+//!
+//! The listener is reachable from the LAN while it runs, which Open Island's was too, so this port adds what an exposed listener
+//! needs: a throttle on wrong pairing codes, header (16 KB) and body (4 KB) ceilings, read timeouts, a cap on connections and on
+//! event streams, and a bounded queue per stream (a phone that stops reading is dropped, like a stuck WebSocket client in `ws.rs`).
+//!
+//! The pure parts (`PairingState`, the SSE encoder, `Relay`) take the time as an argument and do no I/O, so they are unit tested
+//! without a socket. `WatchService` joins them with the bridge's permission queue through [`Hooks`]; the process-wide instance and
+//! its start / stop live at the end of this file and are driven by `handle_control` (`/watch` on the main router).
+
+use crate::limits::WS_CLIENT_QUEUE;
+use crate::permissions::{PermissionEvent, Permissions, Request as PermissionRequest};
+use crate::security::tokens_equal;
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Response};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc::{channel, Receiver, Sender};
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use waitplay_core::client::Choice;
+use waitplay_core::protocol::agent_display_name;
+use waitplay_core::AgentSessionInfo;
+
+/// First port tried when `WAITPLAY_WATCH_PORT` is not set.
+pub const DEFAULT_PORT: u16 = 3151;
+/// Ports tried in a row when the first is taken.
+pub const PORT_TRIES: u16 = 8;
+pub const PAIRING_CODE_LENGTH: usize = 4;
+/// A code is valid this long (strictly: it is expired once older than this).
+pub const PAIRING_CODE_EXPIRY: Duration = Duration::from_secs(120);
+/// Wrong codes tolerated within [`WRONG_ATTEMPT_WINDOW`]; the next one regenerates the code and locks pairing.
+pub const MAX_WRONG_ATTEMPTS: u32 = 5;
+pub const WRONG_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+pub const PAIRING_LOCKOUT: Duration = Duration::from_secs(30);
+/// Paired phones kept; pairing a further one forgets the oldest.
+pub const MAX_PAIRED_TOKENS: usize = 16;
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+pub const MAX_BODY_BYTES: usize = 4 * 1024;
+pub const MAX_CONNECTIONS: usize = 64;
+pub const MAX_SSE_CLIENTS: usize = 8;
+/// Pending requests the relay remembers (the bridge itself holds at most 16).
+const MAX_TRACKED: usize = 64;
+pub const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection that is not an event stream is closed after this long, however slowly its peer reads or writes.
+pub const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
+/// The summary of a permission request, as long as it may get on a phone.
+pub const MAX_SUMMARY_CHARS: usize = 200;
+
+const PAGE: &str = include_str!("../assets/watch.html");
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// SSE event types (WatchSSEEvent and the payload structs)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WatchPermissionEvent {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "agentTool")]
+    pub agent_tool: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(rename = "workingDirectory", skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    #[serde(rename = "primaryAction")]
+    pub primary_action: String,
+    #[serde(rename = "secondaryAction")]
+    pub secondary_action: String,
+    #[serde(rename = "requestID")]
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WatchQuestionEvent {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "agentTool")]
+    pub agent_tool: String,
+    pub title: String,
+    pub options: Vec<String>,
+    #[serde(rename = "requestID")]
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WatchCompletionEvent {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "agentTool")]
+    pub agent_tool: String,
+    pub summary: String,
+}
+
+/// Sent when an actionable request has been resolved on the computer (or by another phone).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WatchResolvedEvent {
+    #[serde(rename = "requestID")]
+    pub request_id: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WatchSseEvent {
+    PermissionRequested(WatchPermissionEvent),
+    QuestionAsked(WatchQuestionEvent),
+    SessionCompleted(WatchCompletionEvent),
+    ActionableStateResolved(WatchResolvedEvent),
+}
+
+impl WatchSseEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            WatchSseEvent::PermissionRequested(_) => "permissionRequested",
+            WatchSseEvent::QuestionAsked(_) => "questionAsked",
+            WatchSseEvent::SessionCompleted(_) => "sessionCompleted",
+            WatchSseEvent::ActionableStateResolved(_) => "actionableStateResolved",
+        }
+    }
+
+    /// `event: <name>\ndata: <json>\n\n` (`sseString()`); the JSON is one line, so a field can never end the frame early.
+    pub fn sse_string(&self) -> String {
+        let data = match self {
+            WatchSseEvent::PermissionRequested(e) => serde_json::to_string(e),
+            WatchSseEvent::QuestionAsked(e) => serde_json::to_string(e),
+            WatchSseEvent::SessionCompleted(e) => serde_json::to_string(e),
+            WatchSseEvent::ActionableStateResolved(e) => serde_json::to_string(e),
+        }
+        .unwrap_or_else(|_| "{}".to_string());
+        format!("event: {}\ndata: {}\n\n", self.name(), data)
+    }
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct ResolutionRequest {
+    #[serde(rename = "requestID")]
+    request_id: String,
+    action: String,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Pairing
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// What `POST /pair` answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PairOutcome {
+    /// 200 with the new token.
+    Paired(String),
+    /// 403.
+    WrongCode,
+    /// 410; the code was regenerated.
+    Expired,
+    /// 429: too many wrong codes; pairing is refused for this many more seconds.
+    Locked { retry_after_secs: u64 },
+}
+
+impl PairOutcome {
+    pub fn status(&self) -> u16 {
+        match self {
+            PairOutcome::Paired(_) => 200,
+            PairOutcome::WrongCode => 403,
+            PairOutcome::Expired => 410,
+            PairOutcome::Locked { .. } => 429,
+        }
+    }
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("operating system random number generator unavailable");
+    bytes
+}
+
+/// `PAIRING_CODE_LENGTH` random digits, each uniform (bytes above 249 are skipped so `% 10` has no bias).
+fn random_code() -> String {
+    let mut code = String::with_capacity(PAIRING_CODE_LENGTH);
+    while code.len() < PAIRING_CODE_LENGTH {
+        for b in random_bytes::<8>() {
+            if b < 250 && code.len() < PAIRING_CODE_LENGTH {
+                code.push((b'0' + b % 10) as char);
+            }
+        }
+    }
+    code
+}
+
+/// A random 32-hex-digit token (128 bits).
+fn random_token() -> String {
+    random_bytes::<16>().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// The pairing code, the paired tokens and the guess throttle. Time is always passed in.
+pub struct PairingState {
+    code: String,
+    generated_at: Instant,
+    tokens: Vec<String>,
+    wrong_attempts: u32,
+    window_started: Instant,
+    locked_until: Option<Instant>,
+}
+
+impl PairingState {
+    pub fn new(now: Instant) -> PairingState {
+        PairingState { code: random_code(), generated_at: now, tokens: Vec::new(), wrong_attempts: 0, window_started: now, locked_until: None }
+    }
+
+    /// A state with a known code (tests).
+    pub fn with_code(code: &str, now: Instant) -> PairingState {
+        PairingState { code: code.to_string(), ..PairingState::new(now) }
+    }
+
+    fn new_code(&mut self, now: Instant) {
+        // a fresh code is never the one it replaces
+        loop {
+            let code = random_code();
+            if code != self.code {
+                self.code = code;
+                break;
+            }
+        }
+        self.generated_at = now;
+    }
+
+    /// Forces a new code (`regeneratePairingCode`); also ends a lockout, since only the owner of the computer can ask for it.
+    pub fn regenerate(&mut self, now: Instant) {
+        self.new_code(now);
+        self.wrong_attempts = 0;
+        self.locked_until = None;
+    }
+
+    pub fn is_expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.generated_at) > PAIRING_CODE_EXPIRY
+    }
+
+    /// The current code, regenerated first when it expired (`currentCode()`).
+    pub fn current_code(&mut self, now: Instant) -> &str {
+        if self.is_expired(now) {
+            self.new_code(now);
+        }
+        &self.code
+    }
+
+    /// Seconds the current code stays valid (0 when expired).
+    pub fn expires_in_secs(&self, now: Instant) -> u64 {
+        PAIRING_CODE_EXPIRY.saturating_sub(now.saturating_duration_since(self.generated_at)).as_secs()
+    }
+
+    /// Forgets every token (`revokeAllTokens`); returns how many there were.
+    pub fn revoke_all(&mut self) -> usize {
+        let n = self.tokens.len();
+        self.tokens.clear();
+        n
+    }
+
+    pub fn token_count(&self) -> usize {
+        self.tokens.len()
+    }
+
+    /// Whether `token` was issued by [`PairingState::pair`]. Every stored token is compared, whatever the outcome.
+    pub fn authenticate(&self, token: &str) -> bool {
+        let mut ok = false;
+        for t in &self.tokens {
+            ok |= tokens_equal(t, token);
+        }
+        ok
+    }
+
+    /// `handlePair` after the body was parsed: lockout, then expiry (410, regenerates), then the comparison. A success issues a token
+    /// and regenerates the code; a wrong code counts towards the throttle.
+    pub fn pair(&mut self, code: &str, now: Instant) -> PairOutcome {
+        if let Some(until) = self.locked_until {
+            if now < until {
+                return PairOutcome::Locked { retry_after_secs: until.saturating_duration_since(now).as_secs() + 1 };
+            }
+            self.locked_until = None;
+        }
+        if self.is_expired(now) {
+            self.new_code(now);
+            return PairOutcome::Expired;
+        }
+        if !tokens_equal(code, &self.code) {
+            if now.saturating_duration_since(self.window_started) > WRONG_ATTEMPT_WINDOW {
+                self.window_started = now;
+                self.wrong_attempts = 0;
+            }
+            self.wrong_attempts += 1;
+            if self.wrong_attempts >= MAX_WRONG_ATTEMPTS {
+                self.new_code(now);
+                self.wrong_attempts = 0;
+                self.locked_until = Some(now + PAIRING_LOCKOUT);
+            }
+            return PairOutcome::WrongCode;
+        }
+        let token = random_token();
+        if self.tokens.len() >= MAX_PAIRED_TOKENS {
+            self.tokens.remove(0);
+        }
+        self.tokens.push(token.clone());
+        self.new_code(now);
+        self.wrong_attempts = 0;
+        PairOutcome::Paired(token)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Relay (WatchNotificationRelay)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingRequestKind {
+    Permission,
+    Question,
+}
+
+/// What a phone's answer means for the request it names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolution {
+    pub session_id: String,
+    pub kind: PendingRequestKind,
+    /// A permission: the action was "allow" (any case); anything else is a denial.
+    pub approved: bool,
+    /// A question: the action is the answer (the option's label).
+    pub answer: Option<String>,
+}
+
+/// `requestID -> (sessionID, kind)` for the requests a phone may still answer, in the order they were announced, and the SSE events
+/// each bridge event turns into. No I/O: the caller pushes what the `notify_*` methods return.
+#[derive(Default)]
+pub struct Relay {
+    pending: Vec<(String, String, PendingRequestKind)>,
+}
+
+impl Relay {
+    pub fn new() -> Relay {
+        Relay::default()
+    }
+
+    fn track_pending_request(&mut self, request_id: &str, session_id: &str, kind: PendingRequestKind) {
+        self.pending.retain(|(id, _, _)| id != request_id);
+        if self.pending.len() >= MAX_TRACKED {
+            self.pending.remove(0);
+        }
+        self.pending.push((request_id.to_string(), session_id.to_string(), kind));
+    }
+
+    /// `lookupPendingRequest`: takes the request out of the table.
+    fn lookup_pending_request(&mut self, request_id: &str) -> Option<(String, PendingRequestKind)> {
+        let i = self.pending.iter().position(|(id, _, _)| id == request_id)?;
+        let (_, session, kind) = self.pending.remove(i);
+        Some((session, kind))
+    }
+
+    /// `removeAllPendingRequests(forSession:)`: every request of the session, in announcement order. A session can have several at
+    /// once (subagents ask in parallel); clearing only the first would leave stale cards on the phone.
+    pub fn remove_all_pending(&mut self, session_id: &str) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.pending.retain(|(id, session, _)| {
+            if session == session_id {
+                removed.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
+    /// How many requests are tracked, all or one session's (`pendingRequestCountForTests`).
+    pub fn pending_count(&self, session_id: Option<&str>) -> usize {
+        match session_id {
+            None => self.pending.len(),
+            Some(s) => self.pending.iter().filter(|(_, session, _)| session == s).count(),
+        }
+    }
+
+    pub fn is_tracked(&self, request_id: &str) -> bool {
+        self.pending.iter().any(|(id, _, _)| id == request_id)
+    }
+
+    /// `.permissionRequested`: remembers the request and returns the push.
+    pub fn notify_permission_requested(&mut self, event: WatchPermissionEvent) -> WatchSseEvent {
+        self.track_pending_request(&event.request_id, &event.session_id, PendingRequestKind::Permission);
+        WatchSseEvent::PermissionRequested(event)
+    }
+
+    /// `.questionAsked`.
+    pub fn notify_question_asked(&mut self, event: WatchQuestionEvent) -> WatchSseEvent {
+        self.track_pending_request(&event.request_id, &event.session_id, PendingRequestKind::Question);
+        WatchSseEvent::QuestionAsked(event)
+    }
+
+    /// `.sessionCompleted`.
+    pub fn notify_session_completed(&self, event: WatchCompletionEvent) -> WatchSseEvent {
+        WatchSseEvent::SessionCompleted(event)
+    }
+
+    /// `.actionableStateResolved`: clears every pending request of the session and returns one push for each.
+    pub fn notify_actionable_state_resolved(&mut self, session_id: &str) -> Vec<WatchSseEvent> {
+        self.remove_all_pending(session_id)
+            .into_iter()
+            .map(|request_id| WatchSseEvent::ActionableStateResolved(WatchResolvedEvent { request_id, session_id: session_id.to_string() }))
+            .collect()
+    }
+
+    /// One request was resolved (the bridge names the request, not only its session). Always returns the push: a phone that never
+    /// saw the request ignores it, one that did drops its card.
+    pub fn notify_request_resolved(&mut self, request_id: &str, session_id: &str) -> WatchSseEvent {
+        self.lookup_pending_request(request_id);
+        WatchSseEvent::ActionableStateResolved(WatchResolvedEvent { request_id: request_id.to_string(), session_id: session_id.to_string() })
+    }
+
+    /// `setupResolutionHandler`: what a phone's `action` means for `request_id`; the request leaves the table. `None` for an unknown
+    /// request.
+    pub fn resolve(&mut self, request_id: &str, action: &str) -> Option<Resolution> {
+        self.resolve_with(request_id, action, |_| None)
+    }
+
+    /// [`Relay::resolve`] with the original's `sessionLookup` fallback for a request the table does not know.
+    pub fn resolve_with(&mut self, request_id: &str, action: &str, lookup: impl FnOnce(&str) -> Option<(String, PendingRequestKind)>) -> Option<Resolution> {
+        let (session_id, kind) = self.lookup_pending_request(request_id).or_else(|| lookup(request_id))?;
+        Some(match kind {
+            PendingRequestKind::Permission => Resolution { session_id, kind, approved: action.to_lowercase() == "allow", answer: None },
+            PendingRequestKind::Question => Resolution { session_id, kind, approved: false, answer: Some(action.to_string()) },
+        })
+    }
+
+    /// Puts a request back after the bridge refused the answer, so the phone can answer again.
+    pub fn restore(&mut self, request_id: &str, resolution: &Resolution) {
+        self.track_pending_request(request_id, &resolution.session_id, resolution.kind);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Service: pairing + relay + event streams, joined to the bridge through Hooks
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// What the service needs from the bridge.
+#[derive(Clone)]
+pub struct Hooks {
+    /// `Permissions::decide_with`.
+    pub decide: Arc<dyn Fn(&str, &str, &Choice) -> bool + Send + Sync>,
+    /// The requests waiting right now (`Permissions::peek`), so a phone that connects late still sees them.
+    pub pending: Arc<dyn Fn() -> Vec<PermissionRequest> + Send + Sync>,
+    /// The agent's working directory of a session, when known.
+    pub working_directory: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    /// `/status`'s `activeSessionCount`.
+    pub active_sessions: Arc<dyn Fn() -> usize + Send + Sync>,
+}
+
+impl Hooks {
+    /// Hooks over a permission queue alone (no session information).
+    pub fn for_permissions(permissions: Arc<Permissions>) -> Hooks {
+        let decide = permissions.clone();
+        Hooks {
+            decide: Arc::new(move |id, behavior, choice| decide.decide_with(id, behavior, choice)),
+            pending: Arc::new(move || permissions.peek()),
+            working_directory: Arc::new(|_| None),
+            active_sessions: Arc::new(|| 0),
+        }
+    }
+}
+
+/// What a phone's resolution turned into.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResolutionOutcome {
+    Accepted,
+    /// No such pending request (already answered, expired or never announced): 404.
+    Unknown,
+    /// The request exists but the answer does not fit it (a question's answer must be one of its options): 409.
+    Rejected,
+}
+
+struct Client {
+    tx: Sender<Bytes>,
+}
+
+struct Inner {
+    pairing: PairingState,
+    relay: Relay,
+    clients: HashMap<u64, Client>,
+    next_client: u64,
+}
+
+pub struct WatchService {
+    inner: Mutex<Inner>,
+    hooks: Hooks,
+    keepalive: Duration,
+}
+
+/// What a request becomes on the phone.
+enum RequestEvent {
+    Permission(WatchPermissionEvent),
+    Question(WatchQuestionEvent),
+}
+
+/// The last component of a path, for the phone: it says which project without telling where on the disk the user keeps it.
+fn folder_name(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.chars().take(80).collect())
+    }
+}
+
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('\u{2026}');
+        out
+    }
+}
+
+/// `Task completed in 3m 12s`; just `Task completed` when the duration is unknown.
+pub fn completion_summary(duration_ms: Option<i64>) -> String {
+    let Some(ms) = duration_ms.filter(|ms| *ms >= 0) else { return "Task completed".to_string() };
+    let secs = ms / 1000;
+    let text = if secs < 60 {
+        format!("{}s", secs)
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    };
+    format!("Task completed in {}", text)
+}
+
+impl WatchService {
+    pub fn new(hooks: Hooks) -> Arc<WatchService> {
+        Arc::new(WatchService {
+            inner: Mutex::new(Inner { pairing: PairingState::new(Instant::now()), relay: Relay::new(), clients: HashMap::new(), next_client: 0 }),
+            hooks,
+            keepalive: SSE_KEEPALIVE,
+        })
+    }
+
+    /// [`WatchService::new`] with a different keep-alive interval (tests).
+    pub fn with_keepalive(hooks: Hooks, keepalive: Duration) -> Arc<WatchService> {
+        let svc = WatchService::new(hooks);
+        match Arc::try_unwrap(svc) {
+            Ok(mut s) => {
+                s.keepalive = keepalive;
+                Arc::new(s)
+            }
+            Err(shared) => shared,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // pairing
+
+    pub fn pair(&self, code: &str) -> PairOutcome {
+        self.lock().pairing.pair(code, Instant::now())
+    }
+
+    pub fn is_authorized(&self, token: &str) -> bool {
+        self.lock().pairing.authenticate(token)
+    }
+
+    /// The code to show and the seconds it is still valid.
+    pub fn current_code(&self) -> (String, u64) {
+        let now = Instant::now();
+        let mut g = self.lock();
+        let code = g.pairing.current_code(now).to_string();
+        (code, g.pairing.expires_in_secs(now))
+    }
+
+    pub fn regenerate_code(&self) {
+        self.lock().pairing.regenerate(Instant::now());
+    }
+
+    /// Forgets every token and disconnects every event stream.
+    pub fn revoke_all(&self) {
+        let mut g = self.lock();
+        g.pairing.revoke_all();
+        g.clients.clear();
+    }
+
+    pub fn paired_count(&self) -> usize {
+        self.lock().pairing.token_count()
+    }
+
+    pub fn client_count(&self) -> usize {
+        self.lock().clients.len()
+    }
+
+    /// Ends every event stream (the listener was stopped); the tokens stay.
+    pub fn disconnect_all(&self) {
+        self.lock().clients.clear();
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        (self.hooks.active_sessions)()
+    }
+
+    // pushes
+
+    fn push_locked(g: &mut Inner, event: &WatchSseEvent) {
+        let frame = Bytes::from(event.sse_string());
+        // a client whose queue is full (it stopped reading) or gone is dropped, never buffered for
+        g.clients.retain(|_, c| c.tx.try_send(frame.clone()).is_ok());
+    }
+
+    /// `pushEvent`: to every connected phone.
+    pub fn push_event(&self, event: &WatchSseEvent) {
+        let mut g = self.lock();
+        Self::push_locked(&mut g, event);
+    }
+
+    fn build_request_event(&self, r: &PermissionRequest) -> RequestEvent {
+        let agent_tool = agent_display_name(if r.agent.is_empty() { &r.session_id } else { &r.agent });
+        if r.kind == "question" {
+            let title = if !r.question.is_empty() { r.question.clone() } else { r.questions.first().map(|q| q.question.clone()).unwrap_or_else(|| "Question".to_string()) };
+            return RequestEvent::Question(WatchQuestionEvent {
+                session_id: r.session_id.clone(),
+                agent_tool,
+                title: clip_chars(&title, MAX_SUMMARY_CHARS),
+                // only a single-choice question can be answered by naming one option; the others show an empty list
+                options: r.options.clone(),
+                request_id: r.id.clone(),
+            });
+        }
+        RequestEvent::Permission(WatchPermissionEvent {
+            session_id: r.session_id.clone(),
+            agent_tool,
+            title: if r.tool.is_empty() { "Permission request".to_string() } else { r.tool.clone() },
+            summary: clip_chars(&r.summary, MAX_SUMMARY_CHARS),
+            working_directory: (self.hooks.working_directory)(&r.session_id).as_deref().and_then(folder_name),
+            primary_action: "Allow".to_string(),
+            secondary_action: "Deny".to_string(),
+            request_id: r.id.clone(),
+        })
+    }
+
+    fn announce_locked(g: &mut Inner, event: RequestEvent) -> WatchSseEvent {
+        match event {
+            RequestEvent::Permission(e) => g.relay.notify_permission_requested(e),
+            RequestEvent::Question(e) => g.relay.notify_question_asked(e),
+        }
+    }
+
+    /// A request was created (the bridge's `PermissionEvent::Created`): pushes `permissionRequested` / `questionAsked`.
+    pub fn on_request_created(&self, r: &PermissionRequest) {
+        if self.client_count() == 0 {
+            return;
+        }
+        let event = self.build_request_event(r);
+        let mut g = self.lock();
+        let sse = Self::announce_locked(&mut g, event);
+        Self::push_locked(&mut g, &sse);
+    }
+
+    /// A request stopped waiting, however: pushes `actionableStateResolved` and forgets it.
+    pub fn on_request_resolved(&self, request_id: &str, session_id: &str) {
+        let mut g = self.lock();
+        let sse = g.relay.notify_request_resolved(request_id, session_id);
+        Self::push_locked(&mut g, &sse);
+    }
+
+    /// A session completed: pushes `sessionCompleted`.
+    pub fn on_session_completed(&self, session: &AgentSessionInfo) {
+        if self.client_count() == 0 {
+            return;
+        }
+        let agent_tool = session.agent_display_name.clone().unwrap_or_else(|| agent_display_name(session.agent.as_str()));
+        let mut g = self.lock();
+        let sse = g.relay.notify_session_completed(WatchCompletionEvent {
+            session_id: session.session_id.clone(),
+            agent_tool,
+            summary: completion_summary(session.last_task_duration_ms),
+        });
+        Self::push_locked(&mut g, &sse);
+    }
+
+    /// Opens an event stream, or `None` at [`MAX_SSE_CLIENTS`]. The stream starts with `: connected` and the requests waiting now.
+    pub fn open_stream(self: &Arc<Self>) -> Option<SseBody> {
+        if self.client_count() >= MAX_SSE_CLIENTS {
+            return None;
+        }
+        // asked before locking: the bridge may report expired requests to this service while it answers
+        let waiting: Vec<RequestEvent> = (self.hooks.pending)().iter().map(|r| self.build_request_event(r)).collect();
+        let mut g = self.lock();
+        if g.clients.len() >= MAX_SSE_CLIENTS {
+            return None;
+        }
+        let (tx, rx) = channel(WS_CLIENT_QUEUE);
+        let _ = tx.try_send(Bytes::from_static(b": connected\n\n"));
+        for event in waiting {
+            let sse = Self::announce_locked(&mut g, event);
+            let _ = tx.try_send(Bytes::from(sse.sse_string()));
+        }
+        let id = g.next_client;
+        g.next_client += 1;
+        g.clients.insert(id, Client { tx });
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + self.keepalive, self.keepalive);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Some(SseBody { rx, tick, service: Arc::downgrade(self), id })
+    }
+
+    fn close_stream(&self, id: u64) {
+        self.lock().clients.remove(&id);
+    }
+
+    /// `POST /resolution`: applies the phone's answer to the bridge's pending request.
+    pub fn resolve(&self, request_id: &str, action: &str) -> ResolutionOutcome {
+        let hooks = &self.hooks;
+        let resolution = {
+            let mut g = self.lock();
+            let lookup = |id: &str| (hooks.pending)().into_iter().find(|r| r.id == id).map(|r| (r.session_id, if r.kind == "question" { PendingRequestKind::Question } else { PendingRequestKind::Permission }));
+            // the fallback runs only for a request the table does not know; it must not run under our lock because the bridge may report
+            // back to this service while it answers
+            match g.relay.resolve(request_id, action) {
+                Some(r) => Some(r),
+                None => {
+                    drop(g);
+                    let found = lookup(request_id);
+                    self.lock().relay.resolve_with(request_id, action, |_| found)
+                }
+            }
+        };
+        let Some(resolution) = resolution else { return ResolutionOutcome::Unknown };
+        let accepted = match resolution.kind {
+            PendingRequestKind::Permission => (hooks.decide)(request_id, if resolution.approved { "allow" } else { "deny" }, &Choice::default()),
+            PendingRequestKind::Question => (hooks.decide)(request_id, "allow", &Choice { answer: resolution.answer.clone(), ..Default::default() }),
+        };
+        if accepted {
+            ResolutionOutcome::Accepted
+        } else {
+            // either it is gone (the bridge already told every phone) or the answer did not fit; only the latter can be answered again
+            if (hooks.pending)().iter().any(|r| r.id == request_id) {
+                self.lock().relay.restore(request_id, &resolution);
+                ResolutionOutcome::Rejected
+            } else {
+                ResolutionOutcome::Unknown
+            }
+        }
+    }
+
+    pub fn status_json(&self) -> Value {
+        json!({ "connected": self.client_count() > 0, "activeSessionCount": self.active_session_count() })
+    }
+}
+
+/// Joins a permission queue to a service: its life events become pushes.
+pub fn subscribe_permissions(service: &Arc<WatchService>, permissions: &Permissions) {
+    let service = service.clone();
+    permissions.subscribe(Arc::new(move |event: &PermissionEvent| match event {
+        PermissionEvent::Created(r) => service.on_request_created(r),
+        PermissionEvent::Resolved { id, session_id } => service.on_request_resolved(id, session_id),
+    }));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Event stream body
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The body of `GET /events`: queued frames as they come, `: keep-alive` comments in between. Dropping it (the phone left, the
+/// service dropped the client for a full queue, the listener stopped) unregisters the client.
+pub struct SseBody {
+    rx: Receiver<Bytes>,
+    tick: tokio::time::Interval,
+    service: Weak<WatchService>,
+    id: u64,
+}
+
+impl Body for SseBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(bytes)) => return Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Pending => {}
+        }
+        match self.tick.poll_tick(cx) {
+            Poll::Ready(_) => Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b": keep-alive\n\n"))))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for SseBody {
+    fn drop(&mut self) {
+        if let Some(service) = self.service.upgrade() {
+            service.close_stream(self.id);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+type Resp = Response<BoxBody<Bytes, Infallible>>;
+
+fn respond(status: u16, content_type: &'static str, body: impl Into<Bytes>) -> Resp {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(body.into()).boxed())
+        .expect("static response parts are valid")
+}
+
+fn json_resp(status: u16, body: &Value) -> Resp {
+    respond(status, "application/json", serde_json::to_vec(body).unwrap_or_default())
+}
+
+fn error_resp(status: u16, message: &str) -> Resp {
+    json_resp(status, &json!({ "error": message }))
+}
+
+fn page_resp() -> Resp {
+    let mut resp = respond(200, "text/html; charset=utf-8", PAGE);
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+/// The token of `Authorization: Bearer <token>`.
+fn bearer(headers: &hyper::HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_at_checked(7)?;
+    scheme.eq_ignore_ascii_case("Bearer ").then_some(token.trim())
+}
+
+fn authorized(svc: &WatchService, headers: &hyper::HeaderMap) -> bool {
+    bearer(headers).is_some_and(|t| svc.is_authorized(t))
+}
+
+/// The request body, at most [`MAX_BODY_BYTES`], read within [`BODY_READ_TIMEOUT`].
+async fn read_body(headers: &hyper::HeaderMap, body: Incoming) -> Result<Bytes, Resp> {
+    let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|n| n > MAX_BODY_BYTES as u64) {
+        return Err(error_resp(413, "request too large"));
+    }
+    match tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, MAX_BODY_BYTES).collect()).await {
+        Ok(Ok(collected)) => Ok(collected.to_bytes()),
+        Ok(Err(e)) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => Err(error_resp(413, "request too large")),
+        Ok(Err(_)) => Err(error_resp(400, "invalid body")),
+        Err(_) => Err(error_resp(408, "request timed out")),
+    }
+}
+
+async fn handle(svc: Arc<WatchService>, streaming: Arc<AtomicBool>, req: Request<Incoming>) -> Resp {
+    let (parts, body) = req.into_parts();
+    match (&parts.method, parts.uri.path()) {
+        (&Method::GET, "/") => page_resp(),
+        (&Method::POST, "/pair") => {
+            let bytes = match read_body(&parts.headers, body).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            let Ok(request) = serde_json::from_slice::<PairRequest>(&bytes) else { return error_resp(400, "invalid body") };
+            match svc.pair(&request.code) {
+                PairOutcome::Paired(token) => json_resp(200, &json!({ "token": token })),
+                PairOutcome::WrongCode => error_resp(403, "invalid pairing code"),
+                PairOutcome::Expired => error_resp(410, "pairing code expired"),
+                PairOutcome::Locked { retry_after_secs } => {
+                    let mut resp = json_resp(429, &json!({ "error": "too many attempts", "retryAfter": retry_after_secs }));
+                    if let Ok(v) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                        resp.headers_mut().insert(header::RETRY_AFTER, v);
+                    }
+                    resp
+                }
+            }
+        }
+        (&Method::GET, "/events") => {
+            if !authorized(&svc, &parts.headers) {
+                return error_resp(401, "unauthorized");
+            }
+            let Some(stream) = svc.open_stream() else { return error_resp(503, "too many event streams") };
+            streaming.store(true, Ordering::Relaxed);
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::CACHE_CONTROL, "no-cache")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header("X-Accel-Buffering", "no")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(stream.boxed())
+                .expect("static response parts are valid")
+        }
+        (&Method::POST, "/resolution") => {
+            if !authorized(&svc, &parts.headers) {
+                return error_resp(401, "unauthorized");
+            }
+            let bytes = match read_body(&parts.headers, body).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            let Ok(request) = serde_json::from_slice::<ResolutionRequest>(&bytes) else { return error_resp(400, "invalid body") };
+            match svc.resolve(&request.request_id, &request.action) {
+                ResolutionOutcome::Accepted => json_resp(200, &json!({ "status": "accepted" })),
+                ResolutionOutcome::Unknown => error_resp(404, "unknown request"),
+                ResolutionOutcome::Rejected => error_resp(409, "answer not accepted"),
+            }
+        }
+        (&Method::GET, "/status") => {
+            if !authorized(&svc, &parts.headers) {
+                return error_resp(401, "unauthorized");
+            }
+            json_resp(200, &svc.status_json())
+        }
+        _ => error_resp(404, "not found"),
+    }
+}
+
+/// Serves one connection: HTTP/1.1, no keep-alive (every response closes, like the original), headers read within
+/// [`HEADER_READ_TIMEOUT`] and at most [`MAX_HEADER_BYTES`] long; a connection that is not an event stream ends after
+/// [`CONNECTION_DEADLINE`] whatever its peer does.
+pub async fn serve_connection<I>(io: I, svc: Arc<WatchService>)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let streaming = Arc::new(AtomicBool::new(false));
+    let flag = streaming.clone();
+    let service = hyper::service::service_fn(move |req| {
+        let (svc, flag) = (svc.clone(), flag.clone());
+        async move { Ok::<_, Infallible>(handle(svc, flag, req).await) }
+    });
+    let conn = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .max_buf_size(MAX_HEADER_BYTES)
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(io), service);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {}
+        _ = tokio::time::sleep(CONNECTION_DEADLINE) => {
+            if streaming.load(Ordering::Relaxed) {
+                let _ = conn.await;
+            }
+        }
+    }
+}
+
+/// Accept loop; at [`MAX_CONNECTIONS`] a new connection is closed at once. Runs until aborted.
+pub async fn serve(listener: TcpListener, svc: Arc<WatchService>) {
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let (stream, _remote) = match listener.accept().await {
+            Ok(x) => x,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+        let _ = stream.set_nodelay(true);
+        let svc = svc.clone();
+        tokio::spawn(async move {
+            serve_connection(stream, svc).await;
+            drop(permit);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// LAN addresses and binding
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The private IPv4 addresses this computer is reachable on. Bonjour is Apple-specific, so the phone page is opened by address: for a
+/// few private destinations the operating system is asked which local address it would send from (a UDP `connect` sends nothing).
+pub fn lan_addresses() -> Vec<Ipv4Addr> {
+    let mut found: Vec<Ipv4Addr> = Vec::new();
+    for target in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80", "8.8.8.8:80"] {
+        let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { continue };
+        if socket.connect(target).is_err() {
+            continue;
+        }
+        if let Ok(SocketAddr::V4(local)) = socket.local_addr() {
+            let ip = *local.ip();
+            if ip.is_private() && !found.contains(&ip) {
+                found.push(ip);
+            }
+        }
+    }
+    found
+}
+
+pub fn lan_urls(port: u16) -> Vec<String> {
+    lan_addresses().iter().map(|ip| format!("http://{}:{}", ip, port)).collect()
+}
+
+/// `WAITPLAY_WATCH_PORT`, else [`DEFAULT_PORT`].
+pub fn configured_port() -> u16 {
+    std::env::var("WAITPLAY_WATCH_PORT").ok().and_then(|v| v.trim().parse::<u16>().ok()).unwrap_or(DEFAULT_PORT)
+}
+
+/// Binds `0.0.0.0` on `first_port`, or on the next ports ([`PORT_TRIES`] in all) when it is taken; `skip` (the bridge's own
+/// loopback port) is never used. `first_port` 0 asks the system for a free port. Returns the listener and the port used.
+pub fn bind_lan(first_port: u16, skip: u16) -> std::io::Result<(std::net::TcpListener, u16)> {
+    let mut last = std::io::Error::new(std::io::ErrorKind::AddrInUse, "no free port");
+    for offset in 0..PORT_TRIES {
+        let Some(port) = first_port.checked_add(offset) else { break };
+        if port != 0 && port == skip {
+            continue;
+        }
+        match std::net::TcpListener::bind((IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)) {
+            Ok(listener) => {
+                listener.set_nonblocking(true)?;
+                let used = listener.local_addr()?.port();
+                return Ok((listener, used));
+            }
+            Err(e) => last = e,
+        }
+        if first_port == 0 {
+            break;
+        }
+    }
+    Err(last)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Process-wide instance and the control API (`/watch` on the main router)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+struct Running {
+    task: JoinHandle<()>,
+    port: u16,
+}
+
+#[derive(Default)]
+struct Global {
+    service: Option<Arc<WatchService>>,
+    running: Option<Running>,
+    last_error: Option<String>,
+}
+
+fn global() -> MutexGuard<'static, Global> {
+    static GLOBAL: OnceLock<Mutex<Global>> = OnceLock::new();
+    GLOBAL.get_or_init(|| Mutex::new(Global::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Joins the process-wide relay to a running bridge: permission requests and answers go through its queue. The relay still listens
+/// on nothing until `POST /watch {"enabled":true}`. Called once by `bridge::start_with_limits`.
+pub fn attach(state: &Arc<crate::server::BridgeState>) {
+    let weak = Arc::downgrade(state);
+    let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak);
+    let hooks = Hooks {
+        decide: Arc::new(move |id, behavior, choice| w1.upgrade().is_some_and(|s| s.permissions.decide_with(id, behavior, choice))),
+        pending: Arc::new(move || w2.upgrade().map(|s| s.permissions.peek()).unwrap_or_default()),
+        working_directory: Arc::new(move |session| w3.upgrade().and_then(|s| s.sessions.get_session(session)).and_then(|s| s.cwd)),
+        active_sessions: Arc::new(move || w4.upgrade().map(|s| s.sessions.get_active_count()).unwrap_or(0)),
+    };
+    let service = WatchService::new(hooks);
+    subscribe_permissions(&service, &state.permissions);
+    let mut g = global();
+    if let Some(running) = g.running.take() {
+        running.task.abort();
+    }
+    if let Some(old) = g.service.replace(service) {
+        old.disconnect_all();
+    }
+}
+
+/// A session completed: pushes it to the connected phones (a no-op while nothing is connected).
+pub fn notify_session_completed(session: &AgentSessionInfo) {
+    let service = global().service.clone();
+    if let Some(service) = service {
+        service.on_session_completed(session);
+    }
+}
+
+fn start_global(g: &mut Global) -> Result<(), String> {
+    if g.running.is_some() {
+        return Ok(());
+    }
+    let service = g.service.clone().ok_or_else(|| "the phone relay is not attached to a bridge".to_string())?;
+    let (std_listener, port) = bind_lan(configured_port(), waitplay_core::paths::bridge_port()).map_err(|e| format!("could not listen for phones: {}", e))?;
+    let listener = TcpListener::from_std(std_listener).map_err(|e| format!("could not listen for phones: {}", e))?;
+    // a fresh listener starts with a fresh code
+    service.regenerate_code();
+    g.running = Some(Running { task: tokio::spawn(serve(listener, service)), port });
+    Ok(())
+}
+
+fn stop_global(g: &mut Global) {
+    if let Some(running) = g.running.take() {
+        running.task.abort();
+    }
+    if let Some(service) = &g.service {
+        service.disconnect_all();
+    }
+}
+
+/// The `/watch` payload for the settings window.
+fn control_status(g: &Global) -> Value {
+    let running = g.running.as_ref().map(|r| r.port);
+    let (code, expires, devices, paired) = match (&g.service, running) {
+        (Some(s), Some(_)) => {
+            let (code, expires) = s.current_code();
+            (json!(code), expires, s.client_count(), s.paired_count())
+        }
+        (Some(s), None) => (Value::Null, 0, 0, s.paired_count()),
+        (None, _) => (Value::Null, 0, 0, 0),
+    };
+    let mut v = json!({
+        "enabled": running.is_some(),
+        "running": running.is_some(),
+        "port": running,
+        "urls": running.map(lan_urls).unwrap_or_default(),
+        "code": code,
+        "codeExpiresInSecs": expires,
+        "devices": devices,
+        "pairedTokens": paired,
+    });
+    if let Some(e) = &g.last_error {
+        v["error"] = json!(e);
+    }
+    v
+}
+
+fn control_error(status: u16, error: &str, message: &str) -> (u16, Value) {
+    (status, json!({ "error": error, "message": message }))
+}
+
+/// `GET /watch`, `POST /watch {"enabled":bool}`, `POST /watch/code`, `POST /watch/revoke`; `segs` are the lower-cased path segments
+/// after `watch`. The caller has checked the bridge token. Runs inside the bridge's Tokio runtime.
+pub fn handle_control(method: &Method, segs: &[&str], body: &Value) -> (u16, Value) {
+    let mut g = global();
+    match (segs, method) {
+        ([], &Method::GET) => (200, control_status(&g)),
+        ([], &Method::POST) => {
+            let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+                return control_error(400, "Bad Request", "enabled must be true or false");
+            };
+            g.last_error = None;
+            if enabled {
+                if let Err(e) = start_global(&mut g) {
+                    g.last_error = Some(e);
+                }
+            } else {
+                stop_global(&mut g);
+            }
+            (200, control_status(&g))
+        }
+        (["code"], &Method::POST) => {
+            match &g.service {
+                Some(s) => s.regenerate_code(),
+                None => return control_error(503, "Unavailable", "the phone relay is not attached to a bridge"),
+            }
+            (200, control_status(&g))
+        }
+        (["revoke"], &Method::POST) => {
+            match &g.service {
+                Some(s) => s.revoke_all(),
+                None => return control_error(503, "Unavailable", "the phone relay is not attached to a bridge"),
+            }
+            (200, control_status(&g))
+        }
+        _ => control_error(404, "NotFound", "no such watch route"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{NewRequest, Decision};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn perm_event(session: &str, id: &str) -> WatchPermissionEvent {
+        WatchPermissionEvent {
+            session_id: session.to_string(),
+            agent_tool: "Claude Code".to_string(),
+            title: format!("Edit {}", id),
+            summary: "Sub".to_string(),
+            working_directory: None,
+            primary_action: "Allow".to_string(),
+            secondary_action: "Deny".to_string(),
+            request_id: id.to_string(),
+        }
+    }
+
+    // pairing
+
+    #[test]
+    fn pairing_codes_are_four_digits_and_tokens_32_hex() {
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            let s = PairingState::new(t0);
+            assert_eq!(s.code.len(), PAIRING_CODE_LENGTH);
+            assert!(s.code.bytes().all(|b| b.is_ascii_digit()));
+        }
+        let mut s = PairingState::with_code("1234", t0);
+        let PairOutcome::Paired(token) = s.pair("1234", t0) else { panic!("should pair") };
+        assert_eq!(token.len(), 32);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn a_successful_pair_issues_a_token_and_regenerates_the_code() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        let PairOutcome::Paired(token) = s.pair("1234", t0 + secs(5)) else { panic!("should pair") };
+        assert_eq!(PairOutcome::Paired(token.clone()).status(), 200);
+        assert!(s.authenticate(&token));
+        assert!(!s.authenticate("0".repeat(32).as_str()));
+        assert!(!s.authenticate(""));
+        assert_ne!(s.code, "1234", "the code that was just used is gone");
+        assert_eq!(s.pair("1234", t0 + secs(6)), PairOutcome::WrongCode);
+    }
+
+    #[test]
+    fn a_wrong_code_is_403_and_an_expired_one_410_and_regenerates() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        assert_eq!(s.pair("9999", t0 + secs(1)), PairOutcome::WrongCode);
+        assert_eq!(PairOutcome::WrongCode.status(), 403);
+        // exactly at the expiry the code still works; one second later it does not
+        let mut at_limit = PairingState::with_code("1234", t0);
+        assert!(matches!(at_limit.pair("1234", t0 + PAIRING_CODE_EXPIRY), PairOutcome::Paired(_)));
+        assert_eq!(s.pair("1234", t0 + PAIRING_CODE_EXPIRY + secs(1)), PairOutcome::Expired);
+        assert_eq!(PairOutcome::Expired.status(), 410);
+        assert_ne!(s.code, "1234", "an expired code is replaced");
+        assert_eq!(s.generated_at, t0 + PAIRING_CODE_EXPIRY + secs(1));
+        assert_eq!(s.pair("1234", t0 + PAIRING_CODE_EXPIRY + secs(2)), PairOutcome::WrongCode);
+    }
+
+    #[test]
+    fn current_code_regenerates_when_expired_and_reports_the_time_left() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        assert_eq!(s.current_code(t0 + secs(100)), "1234");
+        assert_eq!(s.expires_in_secs(t0 + secs(100)), 20);
+        assert_ne!(s.current_code(t0 + secs(121)), "1234");
+        assert_eq!(s.expires_in_secs(t0 + secs(121)), 120);
+    }
+
+    #[test]
+    fn five_wrong_codes_regenerate_the_code_and_lock_pairing_for_thirty_seconds() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        for i in 0..MAX_WRONG_ATTEMPTS {
+            assert_eq!(s.pair("0000", t0 + secs(i as u64)), PairOutcome::WrongCode, "attempt {}", i);
+        }
+        let new_code = s.code.clone();
+        assert_ne!(new_code, "1234");
+        // even the right code is refused during the lockout
+        let locked = s.pair(&new_code, t0 + secs(10));
+        assert!(matches!(locked, PairOutcome::Locked { retry_after_secs } if retry_after_secs >= 20 && retry_after_secs <= 30), "{:?}", locked);
+        assert_eq!(locked.status(), 429);
+        // 30 s after the fifth attempt (at t0+4) the right code works again
+        assert!(matches!(s.pair(&new_code, t0 + secs(4) + PAIRING_LOCKOUT), PairOutcome::Paired(_)));
+    }
+
+    #[test]
+    fn old_wrong_attempts_do_not_add_up_across_windows() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        for i in 0..(MAX_WRONG_ATTEMPTS - 1) {
+            s.pair("0000", t0 + secs(i as u64));
+        }
+        // the window ended: the count starts over, no lockout
+        assert_eq!(s.pair("0000", t0 + WRONG_ATTEMPT_WINDOW + secs(10)), PairOutcome::WrongCode);
+        assert!(matches!(s.pair("1234", t0 + WRONG_ATTEMPT_WINDOW + secs(11)), PairOutcome::Paired(_)));
+    }
+
+    #[test]
+    fn regenerating_by_hand_ends_a_lockout_and_revoking_forgets_every_token() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        for _ in 0..MAX_WRONG_ATTEMPTS {
+            s.pair("0000", t0);
+        }
+        assert!(matches!(s.pair("1234", t0 + secs(1)), PairOutcome::Locked { .. }));
+        s.regenerate(t0 + secs(2));
+        let code = s.code.clone();
+        let PairOutcome::Paired(token) = s.pair(&code, t0 + secs(3)) else { panic!("lockout should be over") };
+        assert_eq!(s.token_count(), 1);
+        assert_eq!(s.revoke_all(), 1);
+        assert!(!s.authenticate(&token));
+    }
+
+    #[test]
+    fn only_the_newest_sixteen_tokens_stay_valid() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        let mut tokens = Vec::new();
+        for i in 0..(MAX_PAIRED_TOKENS + 1) {
+            let code = s.code.clone();
+            let PairOutcome::Paired(t) = s.pair(&code, t0 + secs(i as u64)) else { panic!("should pair") };
+            tokens.push(t);
+        }
+        assert!(!s.authenticate(&tokens[0]));
+        assert!(s.authenticate(&tokens[1]) && s.authenticate(&tokens[MAX_PAIRED_TOKENS]));
+    }
+
+    // encoder
+
+    #[test]
+    fn events_encode_as_event_and_data_lines_with_the_original_field_names() {
+        let permission = WatchSseEvent::PermissionRequested(WatchPermissionEvent {
+            session_id: "s1".into(),
+            agent_tool: "Claude Code".into(),
+            title: "Bash".into(),
+            summary: "rm -rf \"x\"\nsecond line".into(),
+            working_directory: Some("app".into()),
+            primary_action: "Allow".into(),
+            secondary_action: "Deny".into(),
+            request_id: "r1".into(),
+        });
+        assert_eq!(
+            permission.sse_string(),
+            "event: permissionRequested\ndata: {\"sessionID\":\"s1\",\"agentTool\":\"Claude Code\",\"title\":\"Bash\",\"summary\":\"rm -rf \\\"x\\\"\\nsecond line\",\"workingDirectory\":\"app\",\"primaryAction\":\"Allow\",\"secondaryAction\":\"Deny\",\"requestID\":\"r1\"}\n\n"
+        );
+        let mut no_dir = perm_event("s", "r");
+        no_dir.working_directory = None;
+        assert!(!WatchSseEvent::PermissionRequested(no_dir).sse_string().contains("workingDirectory"), "a nil optional is left out");
+        let question = WatchSseEvent::QuestionAsked(WatchQuestionEvent { session_id: "s1".into(), agent_tool: "Codex".into(), title: "Which?".into(), options: vec!["A".into(), "B".into()], request_id: "r2".into() });
+        assert_eq!(question.sse_string(), "event: questionAsked\ndata: {\"sessionID\":\"s1\",\"agentTool\":\"Codex\",\"title\":\"Which?\",\"options\":[\"A\",\"B\"],\"requestID\":\"r2\"}\n\n");
+        let done = WatchSseEvent::SessionCompleted(WatchCompletionEvent { session_id: "s1".into(), agent_tool: "Codex".into(), summary: "Task completed in 3m 12s".into() });
+        assert_eq!(done.sse_string(), "event: sessionCompleted\ndata: {\"sessionID\":\"s1\",\"agentTool\":\"Codex\",\"summary\":\"Task completed in 3m 12s\"}\n\n");
+        let resolved = WatchSseEvent::ActionableStateResolved(WatchResolvedEvent { request_id: "r1".into(), session_id: "s1".into() });
+        assert_eq!(resolved.sse_string(), "event: actionableStateResolved\ndata: {\"requestID\":\"r1\",\"sessionID\":\"s1\"}\n\n");
+    }
+
+    #[test]
+    fn completion_text_reads_like_a_stopwatch() {
+        assert_eq!(completion_summary(Some(45_000)), "Task completed in 45s");
+        assert_eq!(completion_summary(Some(192_000)), "Task completed in 3m 12s");
+        assert_eq!(completion_summary(Some(3_900_000)), "Task completed in 1h 5m");
+        assert_eq!(completion_summary(None), "Task completed");
+        assert_eq!(completion_summary(Some(-5)), "Task completed");
+    }
+
+    // relay (WatchNotificationRelayTests)
+
+    #[test]
+    fn resolving_actionable_state_clears_all_pending_requests_for_session() {
+        let mut relay = Relay::new();
+        // two distinct permissions for the same session: subagents asking in parallel
+        relay.notify_permission_requested(perm_event("session-multi", "req-a"));
+        relay.notify_permission_requested(perm_event("session-multi", "req-b"));
+        assert_eq!(relay.pending_count(Some("session-multi")), 2);
+
+        let pushes = relay.notify_actionable_state_resolved("session-multi");
+        assert_eq!(
+            pushes.iter().map(|e| e.sse_string()).collect::<Vec<_>>(),
+            vec![
+                "event: actionableStateResolved\ndata: {\"requestID\":\"req-a\",\"sessionID\":\"session-multi\"}\n\n".to_string(),
+                "event: actionableStateResolved\ndata: {\"requestID\":\"req-b\",\"sessionID\":\"session-multi\"}\n\n".to_string(),
+            ],
+            "one push per cleared request, in announcement order"
+        );
+        assert_eq!(relay.pending_count(Some("session-multi")), 0);
+        assert_eq!(relay.pending_count(None), 0);
+    }
+
+    #[test]
+    fn resolving_one_session_leaves_other_sessions_untouched() {
+        let mut relay = Relay::new();
+        relay.notify_permission_requested(perm_event("session-A", "req-A"));
+        relay.notify_permission_requested(perm_event("session-B", "req-B"));
+        assert_eq!(relay.pending_count(None), 2);
+
+        assert_eq!(relay.remove_all_pending("session-A"), vec!["req-A".to_string()]);
+        assert_eq!(relay.pending_count(Some("session-A")), 0);
+        assert_eq!(relay.pending_count(Some("session-B")), 1);
+        assert!(relay.notify_actionable_state_resolved("session-A").is_empty(), "nothing left to clear: no push");
+    }
+
+    #[test]
+    fn a_resolution_maps_the_action_onto_the_pending_request_once() {
+        let mut relay = Relay::new();
+        relay.notify_permission_requested(perm_event("s1", "p1"));
+        relay.notify_permission_requested(perm_event("s1", "p2"));
+        relay.notify_question_asked(WatchQuestionEvent { session_id: "s2".into(), agent_tool: "x".into(), title: "q".into(), options: vec!["Yes".into()], request_id: "q1".into() });
+
+        let allow = relay.resolve("p1", "ALLOW").unwrap();
+        assert_eq!((allow.session_id.as_str(), allow.kind, allow.approved, allow.answer.clone()), ("s1", PendingRequestKind::Permission, true, None));
+        assert!(relay.resolve("p1", "allow").is_none(), "answered once");
+        let deny = relay.resolve("p2", "whatever").unwrap();
+        assert!(!deny.approved, "anything but allow is a denial");
+        let answer = relay.resolve("q1", "Yes").unwrap();
+        assert_eq!((answer.kind, answer.answer.as_deref(), answer.approved), (PendingRequestKind::Question, Some("Yes"), false));
+        assert!(relay.resolve("nope", "allow").is_none());
+        // the session lookup fallback of the original
+        let found = relay.resolve_with("late", "allow", |id| (id == "late").then(|| ("s9".to_string(), PendingRequestKind::Permission))).unwrap();
+        assert_eq!(found.session_id, "s9");
+    }
+
+    // service
+
+    fn service_with_permissions() -> (Arc<WatchService>, Arc<Permissions>) {
+        let permissions = Arc::new(Permissions::default());
+        let svc = WatchService::new(Hooks::for_permissions(permissions.clone()));
+        subscribe_permissions(&svc, &permissions);
+        (svc, permissions)
+    }
+
+    fn new_request<'a>(session: &'a str, kind: &'a str) -> NewRequest<'a> {
+        NewRequest {
+            session_id: session,
+            agent: "claude",
+            tool: "Bash",
+            summary: "cargo build",
+            kind,
+            question: if kind == "question" { "Which branch?" } else { "" },
+            options: if kind == "question" { vec!["main".into(), "dev".into()] } else { Vec::new() },
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_is_dropped_instead_of_buffered_for() {
+        let (svc, _) = service_with_permissions();
+        let _stream = svc.open_stream().expect("room for a client");
+        assert_eq!(svc.client_count(), 1);
+        let event = WatchSseEvent::SessionCompleted(WatchCompletionEvent { session_id: "s".into(), agent_tool: "a".into(), summary: "x".into() });
+        // the queue holds WS_CLIENT_QUEUE frames (one is already "connected"); the client never reads
+        for _ in 0..WS_CLIENT_QUEUE {
+            svc.push_event(&event);
+        }
+        assert_eq!(svc.client_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn event_streams_are_capped_and_close_with_their_body() {
+        let (svc, _) = service_with_permissions();
+        let streams: Vec<SseBody> = (0..MAX_SSE_CLIENTS).map(|_| svc.open_stream().expect("room")).collect();
+        assert!(svc.open_stream().is_none(), "one over the cap");
+        drop(streams);
+        assert_eq!(svc.client_count(), 0, "dropping a stream unregisters it");
+        assert!(svc.open_stream().is_some());
+    }
+
+    #[tokio::test]
+    async fn revoking_disconnects_streams_and_forgets_tokens() {
+        let (svc, _) = service_with_permissions();
+        let code = svc.current_code().0;
+        let PairOutcome::Paired(token) = svc.pair(&code) else { panic!("should pair") };
+        let _stream = svc.open_stream().unwrap();
+        assert!(svc.is_authorized(&token) && svc.client_count() == 1 && svc.paired_count() == 1);
+        svc.revoke_all();
+        assert!(!svc.is_authorized(&token) && svc.client_count() == 0 && svc.paired_count() == 0);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_connects_late_is_told_about_the_waiting_request_and_can_answer_it() {
+        let (svc, permissions) = service_with_permissions();
+        let id = permissions.create(new_request("s1", "permission")).unwrap();
+        let mut stream = svc.open_stream().unwrap();
+        let first = stream.rx.recv().await.unwrap();
+        assert_eq!(&first[..], b": connected\n\n");
+        let second = String::from_utf8(stream.rx.recv().await.unwrap().to_vec()).unwrap();
+        assert!(second.starts_with("event: permissionRequested\ndata: {") && second.contains(&format!("\"requestID\":\"{}\"", id)), "{}", second);
+        // not tracked before: the table has it now
+        assert_eq!(svc.resolve(&id, "allow"), ResolutionOutcome::Accepted);
+        assert_eq!(permissions.take_decision(&id), Decision::Decided("allow".into(), Choice::default()));
+        // the bridge reported the decision; the phone is told its card is done
+        let resolved = String::from_utf8(stream.rx.recv().await.unwrap().to_vec()).unwrap();
+        assert!(resolved.starts_with("event: actionableStateResolved\n"), "{}", resolved);
+    }
+
+    #[tokio::test]
+    async fn a_question_takes_an_option_and_a_wrong_answer_leaves_it_pending() {
+        let (svc, permissions) = service_with_permissions();
+        let mut stream = svc.open_stream().unwrap();
+        let _ = stream.rx.recv().await;
+        let id = permissions.create(new_request("s1", "question")).unwrap();
+        let frame = String::from_utf8(stream.rx.recv().await.unwrap().to_vec()).unwrap();
+        assert!(frame.starts_with("event: questionAsked\n") && frame.contains("\"options\":[\"main\",\"dev\"]") && frame.contains("\"title\":\"Which branch?\""), "{}", frame);
+        assert_eq!(svc.resolve(&id, "feature-x"), ResolutionOutcome::Rejected);
+        assert_eq!(svc.resolve(&id, "dev"), ResolutionOutcome::Accepted);
+        match permissions.take_decision(&id) {
+            Decision::Decided(d, choice) => assert_eq!((d.as_str(), choice.answer.as_deref()), ("allow", Some("dev"))),
+            other => panic!("{:?}", other),
+        }
+        assert_eq!(svc.resolve(&id, "dev"), ResolutionOutcome::Unknown, "answered once");
+    }
+
+    #[tokio::test]
+    async fn ending_a_session_on_the_computer_clears_every_card_of_it() {
+        let (svc, permissions) = service_with_permissions();
+        let mut stream = svc.open_stream().unwrap();
+        let _ = stream.rx.recv().await;
+        let a = permissions.create(new_request("s1", "permission")).unwrap();
+        let b = permissions.create(new_request("s1", "permission")).unwrap();
+        let other = permissions.create(new_request("s2", "permission")).unwrap();
+        for _ in 0..3 {
+            let _ = stream.rx.recv().await;
+        }
+        permissions.cancel_session("s1");
+        let mut cleared = Vec::new();
+        for _ in 0..2 {
+            let frame = String::from_utf8(stream.rx.recv().await.unwrap().to_vec()).unwrap();
+            assert!(frame.starts_with("event: actionableStateResolved\n"));
+            cleared.push(frame);
+        }
+        assert!(cleared.iter().any(|f| f.contains(&a)) && cleared.iter().any(|f| f.contains(&b)) && !cleared.iter().any(|f| f.contains(&other)));
+        assert_eq!(svc.lock().relay.pending_count(Some("s1")), 0);
+        assert_eq!(svc.lock().relay.pending_count(Some("s2")), 1);
+    }
+
+    #[tokio::test]
+    async fn a_long_summary_is_capped_for_the_phone() {
+        let (svc, permissions) = service_with_permissions();
+        let mut stream = svc.open_stream().unwrap();
+        let _ = stream.rx.recv().await;
+        let long = "x".repeat(299);
+        permissions.create(NewRequest { summary: &long, ..new_request("s1", "permission") }).unwrap();
+        let frame = String::from_utf8(stream.rx.recv().await.unwrap().to_vec()).unwrap();
+        let data: Value = serde_json::from_str(frame.lines().nth(1).unwrap().strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(data["summary"].as_str().unwrap().chars().count(), MAX_SUMMARY_CHARS);
+        assert_eq!(data["agentTool"], "Claude Code");
+    }
+
+    #[test]
+    fn the_phone_sees_the_folder_not_the_path() {
+        assert_eq!(folder_name("C:\\Users\\me\\work\\app\\").as_deref(), Some("app"));
+        assert_eq!(folder_name("/home/me/work/app").as_deref(), Some("app"));
+        assert_eq!(folder_name("/"), None);
+    }
+
+    // HTTP over loopback
+
+    async fn start_server(svc: &Arc<WatchService>) -> u16 {
+        let (std_listener, port) = bind_lan(0, 0).unwrap();
+        tokio::spawn(serve(TcpListener::from_std(std_listener).unwrap(), svc.clone()));
+        port
+    }
+
+    async fn exchange(port: u16, raw: &str) -> (u16, String, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(raw.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf).await;
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        let status = text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        (status, head.to_string(), body.to_string())
+    }
+
+    fn post(path: &str, token: Option<&str>, body: &str) -> String {
+        let auth = token.map(|t| format!("Authorization: Bearer {}\r\n", t)).unwrap_or_default();
+        format!("POST {} HTTP/1.1\r\nHost: x\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", path, auth, body.len(), body)
+    }
+
+    fn get(path: &str, token: Option<&str>) -> String {
+        let auth = token.map(|t| format!("Authorization: Bearer {}\r\n", t)).unwrap_or_default();
+        format!("GET {} HTTP/1.1\r\nHost: x\r\n{}\r\n", path, auth)
+    }
+
+    async fn read_until(stream: &mut TcpStream, buf: &mut Vec<u8>, needle: &str) {
+        let deadline = tokio::time::Instant::now() + secs(5);
+        while !String::from_utf8_lossy(buf).contains(needle) {
+            let mut chunk = [0u8; 2048];
+            let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await.expect("timed out waiting for the stream").unwrap();
+            assert!(n > 0, "stream ended before {:?}; got {:?}", needle, String::from_utf8_lossy(buf));
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_events_and_resolution_over_a_loopback_socket() {
+        let (svc, permissions) = service_with_permissions();
+        let port = start_server(&svc).await;
+
+        // the phone page and the 401s
+        let (status, head, body) = exchange(port, &get("/", None)).await;
+        assert_eq!(status, 200);
+        assert!(head.to_lowercase().contains("content-security-policy") && body.contains("<!DOCTYPE html>"));
+        for raw in [get("/events", None), get("/status", None), post("/resolution", None, "{}"), get("/events", Some("bogus"))] {
+            assert_eq!(exchange(port, &raw).await.0, 401, "{}", raw);
+        }
+        assert_eq!(exchange(port, &get("/nope", None)).await.0, 404);
+        assert_eq!(exchange(port, &get("/pair", None)).await.0, 404, "only POST pairs");
+
+        // pairing: invalid body, wrong code, right code
+        assert_eq!(exchange(port, &post("/pair", None, "not json")).await.0, 400);
+        let code = svc.current_code().0;
+        let wrong = if code == "0000" { "1111" } else { "0000" };
+        assert_eq!(exchange(port, &post("/pair", None, &format!("{{\"code\":\"{}\"}}", wrong))).await.0, 403);
+        let (status, _, body) = exchange(port, &post("/pair", None, &format!("{{\"code\":\"{}\"}}", code))).await;
+        assert_eq!(status, 200);
+        let token = serde_json::from_str::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
+        assert_eq!(token.len(), 32);
+        assert_eq!(exchange(port, &post("/pair", None, &format!("{{\"code\":\"{}\"}}", code))).await.0, 403, "the code is single use");
+
+        // status
+        let (status, _, body) = exchange(port, &get("/status", Some(&token))).await;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "connected": false, "activeSessionCount": 0 }));
+
+        // the event stream
+        let mut events = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        events.write_all(get("/events", Some(&token)).as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        read_until(&mut events, &mut buf, ": connected\n\n").await;
+        let head = String::from_utf8_lossy(&buf).to_lowercase();
+        assert!(head.starts_with("http/1.1 200") && head.contains("content-type: text/event-stream") && head.contains("access-control-allow-origin: *"), "{}", head);
+        assert_eq!(svc.client_count(), 1);
+
+        let id = permissions.create(new_request("sess-1", "permission")).unwrap();
+        read_until(&mut events, &mut buf, "\n\n\n").await.to_owned();
+    }
+}

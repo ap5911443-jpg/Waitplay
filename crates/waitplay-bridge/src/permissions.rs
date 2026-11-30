@@ -10,7 +10,7 @@
 //! after a few seconds instead of staying on the island until it expires (Open Island's "Hook process disconnected").
 
 use serde::Serialize;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use waitplay_core::client::Choice;
 use waitplay_core::now_ms;
@@ -114,9 +114,23 @@ struct Inner {
     counter: u64,
 }
 
+/// What an observer (the phone relay) is told about the life of a request. `Resolved` covers every way a request stops waiting: the
+/// user decided, the agent went on, the turn or session ended, it expired or its hook is gone.
+#[derive(Clone, Debug)]
+pub enum PermissionEvent {
+    Created(Request),
+    Resolved { id: String, session_id: String },
+}
+
+pub type PermissionObserver = Arc<dyn Fn(&PermissionEvent) + Send + Sync>;
+
+/// `(id, session_id)` of an undecided request that stopped waiting.
+type Gone = (String, String);
+
 #[derive(Default)]
 pub struct Permissions {
     inner: Mutex<Inner>,
+    observers: Mutex<Vec<PermissionObserver>>,
 }
 
 fn clip(s: &str) -> String {
@@ -163,8 +177,53 @@ impl Permissions {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn expire(inner: &mut Inner, now: i64, at: Instant) {
-        inner.items.retain(|r| now - r.created_at <= TTL_MS && r.alive(at));
+    /// Drops what expired; returns the undecided requests among it (a decided one was announced when it was decided).
+    fn expire(inner: &mut Inner, now: i64, at: Instant) -> Vec<Gone> {
+        Self::take_where(&mut inner.items, |r| !(now - r.created_at <= TTL_MS && r.alive(at)))
+    }
+
+    /// Removes the requests `gone` selects; returns the undecided ones among them.
+    fn take_where(items: &mut Vec<Request>, gone: impl Fn(&Request) -> bool) -> Vec<Gone> {
+        let mut out = Vec::new();
+        items.retain(|r| {
+            if !gone(r) {
+                return true;
+            }
+            if r.decision.is_none() {
+                out.push((r.id.clone(), r.session_id.clone()));
+            }
+            false
+        });
+        out
+    }
+
+    /// Registers an observer of [`PermissionEvent`]s. It is called after the internal lock is released, on the thread that caused the
+    /// event, and must not block.
+    pub fn subscribe(&self, observer: PermissionObserver) {
+        self.observers.lock().unwrap_or_else(|e| e.into_inner()).push(observer);
+    }
+
+    fn emit(&self, event: &PermissionEvent) {
+        let observers: Vec<PermissionObserver> = self.observers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for observer in observers {
+            observer(event);
+        }
+    }
+
+    fn emit_gone(&self, gone: Vec<Gone>) {
+        for (id, session_id) in gone {
+            self.emit(&PermissionEvent::Resolved { id, session_id });
+        }
+    }
+
+    /// The requests still waiting, like [`Permissions::pending`] but without counting as a widget asking: for observers.
+    pub fn peek(&self) -> Vec<Request> {
+        let mut g = self.lock();
+        let gone = Self::expire(&mut g, now_ms(), Instant::now());
+        let out = g.items.iter().filter(|r| r.decision.is_none()).cloned().collect();
+        drop(g);
+        self.emit_gone(gone);
+        out
     }
 
     /// Whether a widget asked for the list a moment ago.
@@ -177,8 +236,10 @@ impl Permissions {
         let now = now_ms();
         let at = Instant::now();
         let mut g = self.lock();
-        Self::expire(&mut g, now, at);
+        let gone = Self::expire(&mut g, now, at);
         if g.items.len() >= MAX_PENDING {
+            drop(g);
+            self.emit_gone(gone);
             return None;
         }
         // old single-question shape (`kind` + `question` + `options`) and the structured one (`questions`) are both accepted
@@ -215,6 +276,12 @@ impl Permissions {
             decision: None,
             chosen: Choice::default(),
         });
+        let created = g.items.last().cloned();
+        drop(g);
+        self.emit_gone(gone);
+        if let Some(r) = created {
+            self.emit(&PermissionEvent::Created(r));
+        }
         Some(id)
     }
 
@@ -226,16 +293,19 @@ impl Permissions {
     fn pending_at(&self, at: Instant) -> Vec<Request> {
         let mut g = self.lock();
         g.responder_seen = Some(at);
-        Self::expire(&mut g, now_ms(), at);
-        g.items.iter().filter(|r| r.decision.is_none()).cloned().collect()
+        let gone = Self::expire(&mut g, now_ms(), at);
+        let out = g.items.iter().filter(|r| r.decision.is_none()).cloned().collect();
+        drop(g);
+        self.emit_gone(gone);
+        out
     }
 
     /// A hook's poll. A decision is handed out once and the request is removed with it.
     pub fn take_decision(&self, id: &str) -> Decision {
         let at = Instant::now();
         let mut g = self.lock();
-        Self::expire(&mut g, now_ms(), at);
-        match g.items.iter().position(|r| r.id == id) {
+        let gone = Self::expire(&mut g, now_ms(), at);
+        let decision = match g.items.iter().position(|r| r.id == id) {
             None => Decision::Gone,
             Some(i) => {
                 g.items[i].last_poll = Some(at);
@@ -248,7 +318,10 @@ impl Permissions {
                     }
                 }
             }
-        }
+        };
+        drop(g);
+        self.emit_gone(gone);
+        decision
     }
 
     /// The user's choice with only an answer (a question's option). See [`Permissions::decide_with`].
@@ -302,26 +375,31 @@ impl Permissions {
         }
         r.decision = Some(behavior.to_string());
         r.chosen = chosen;
+        let event = PermissionEvent::Resolved { id: r.id.clone(), session_id: r.session_id.clone() };
+        drop(g);
+        self.emit(&event);
         true
     }
 
     /// The agent went on with that tool, so the question was answered somewhere else (in its own terminal): drop it.
     pub fn cancel_tool(&self, session_id: &str, tool: &str) {
-        self.lock().items.retain(|r| !(r.session_id == session_id && r.tool == tool && r.decision.is_none()));
+        let gone = Self::take_where(&mut self.lock().items, |r| r.session_id == session_id && r.tool == tool);
+        self.emit_gone(gone);
     }
 
     /// The agent went on with exactly this tool call (same tool, same input): drop the request that was about it. Requests that were
     /// made without an identity are matched by tool name like [`Permissions::cancel_tool`] does.
     pub fn cancel_call(&self, session_id: &str, tool: &str, corr: &str) {
-        self.lock().items.retain(|r| {
-            let same = r.session_id == session_id && r.decision.is_none() && if r.corr.is_empty() || corr.is_empty() { r.tool == tool } else { r.corr == corr };
-            !same
+        let gone = Self::take_where(&mut self.lock().items, |r| {
+            r.session_id == session_id && if r.corr.is_empty() || corr.is_empty() { r.tool == tool } else { r.corr == corr }
         });
+        self.emit_gone(gone);
     }
 
     /// The turn or the session is over: nothing of it can still be waiting.
     pub fn cancel_session(&self, session_id: &str) {
-        self.lock().items.retain(|r| r.session_id != session_id);
+        let gone = Self::take_where(&mut self.lock().items, |r| r.session_id == session_id);
+        self.emit_gone(gone);
     }
 }
 

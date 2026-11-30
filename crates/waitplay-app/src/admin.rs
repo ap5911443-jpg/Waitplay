@@ -1,0 +1,538 @@
+// Portions ported from Open Island (https://github.com/Octane0411/open-vibe-island), Copyright (C) Octane0411 and contributors, GPL-3.0.
+//! The administration actions of the settings window that are not one agent's installer, shared by the Windows and the macOS app:
+//! install / remove every agent's hooks at once (Open Island's "Install all"), revealing an agent's configuration file, choosing the
+//! folder Claude Code keeps its configuration in (`updateClaudeConfigDirectory`), the diagnostics export (the harness artifacts of
+//! `HarnessArtifactRecorder`, made for support), the harness itself (see `harness`), the SSH remote setup and the phone relay.
+//!
+//! The apps implement [`Host`] (what they can do) and pass it in; this module owns the decisions. Slow work (a folder dialog, `ssh`,
+//! the bridge) runs on a worker thread and reports back through a queue of [`Event`]s that the app drains on its tick, so the UI
+//! thread never waits.
+
+#[cfg(target_os = "macos")]
+use crate::mac::integrations as integ;
+#[cfg(windows)]
+use crate::win::integrations as integ;
+
+use crate::harness::{self, Harness, Step};
+use crate::{wp_info, wp_warn};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use waitplay_core::settings::Settings;
+
+/// What the app lets the administration do.
+pub trait Host {
+    fn home(&self) -> PathBuf;
+    fn settings(&self) -> &Settings;
+    /// The settings page's whole state (`settings` and `runtime`), also what the diagnostics are made of.
+    fn state_json(&self) -> Value;
+    fn agents_json(&self) -> Value;
+    /// The same path as a `set` message from the page: validated, saved, applied.
+    fn apply_patch(&mut self, patch: &Value);
+    fn install_integration(&mut self, id: &str, install: bool);
+    fn refresh_health(&mut self);
+    fn problem(&mut self, id: &str, severity: &str, message: &str, hint: &str);
+    fn clear_problem(&mut self, id: &str);
+    /// Push the settings page's state again.
+    fn repaint(&mut self);
+    /// Show a file (or its folder) in the file manager.
+    fn reveal(&mut self, path: &Path);
+    /// The position and size of the app's windows, for the harness report.
+    fn windows_json(&self) -> Value;
+    /// Run a script in the widget page (`"widget"`) or the settings page (`"settings"`); false when that window is not open.
+    fn eval(&mut self, window: &str, script: &str) -> bool;
+    fn quit(&mut self);
+}
+
+/// What a worker thread asks the app to do when it is done.
+#[derive(Debug)]
+pub enum Event {
+    Patch(Value),
+    Problem { id: String, severity: String, message: String, hint: String },
+    ClearProblem(String),
+    Refresh,
+}
+
+#[derive(Default)]
+struct Shared {
+    events: Vec<Event>,
+    /// The note under the Claude folder row: what changed, and what was left behind.
+    claude_note: String,
+    /// The last diagnostics folder written, or the error.
+    diag_last: Option<String>,
+    diag_error: Option<String>,
+    diag_busy: bool,
+    /// How many of the sessions the bridge lists come from a remote (SSH) host.
+    remote_sessions: usize,
+}
+
+pub struct Admin {
+    shared: Arc<Mutex<Shared>>,
+    harness: Option<Harness>,
+    /// How many pages the harness asked for their text and has not yet heard from.
+    harness_pages: usize,
+}
+
+impl Admin {
+    pub fn new() -> Admin {
+        Admin { shared: Arc::new(Mutex::new(Shared::default())), harness: Harness::from_env(), harness_pages: 0 }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn push(shared: &Arc<Mutex<Shared>>, e: Event) {
+        shared.lock().unwrap_or_else(|p| p.into_inner()).events.push(e);
+    }
+
+    // ── harness ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// What the environment asked of this run (see `harness`), when it asked for anything.
+    pub fn harness_config(&self) -> Option<&harness::Config> {
+        self.harness.as_ref().map(|h| &h.config)
+    }
+
+    pub fn milestone(&mut self, name: &str, message: Option<&str>) {
+        if let Some(h) = self.harness.as_mut() {
+            h.monitor.record_milestone(name, message);
+        }
+    }
+
+    pub fn log_line(&mut self, message: &str) {
+        if let Some(h) = self.harness.as_mut() {
+            h.monitor.record_log(message);
+        }
+    }
+
+    /// A page reported its text (`harnessDom`).
+    pub fn on_harness_dom(&mut self, report: Value) {
+        if let Some(h) = self.harness.as_mut() {
+            h.on_dom(report);
+        }
+    }
+
+    // ── sessions ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// The bridge's session list (`GET /sessions`), to count the sessions that run on a remote host.
+    pub fn note_sessions(&mut self, body: Option<&str>) {
+        let n = body.and_then(|b| serde_json::from_str::<Value>(b).ok()).map_or(0, |v| count_remote(&v));
+        self.lock().remote_sessions = n;
+    }
+
+    // ── tick ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// Called by the app every second: runs what the worker threads asked for and the harness timers.
+    pub fn tick(&mut self, host: &mut dyn Host) {
+        let events: Vec<Event> = std::mem::take(&mut self.lock().events);
+        let any = !events.is_empty();
+        for e in events {
+            match e {
+                Event::Patch(p) => host.apply_patch(&p),
+                Event::Problem { id, severity, message, hint } => host.problem(&id, &severity, &message, &hint),
+                Event::ClearProblem(id) => host.clear_problem(&id),
+                Event::Refresh => host.refresh_health(),
+            }
+        }
+        if any {
+            host.repaint();
+        }
+        self.tick_harness(host);
+    }
+
+    fn tick_harness(&mut self, host: &mut dyn Host) {
+        let Some(h) = self.harness.as_mut() else { return };
+        let now = Instant::now();
+        match h.tick(now) {
+            Step::Capture => {
+                self.harness_pages = ["widget", "settings"].into_iter().filter(|w| host.eval(w, &harness::dom_script(w))).count();
+            }
+            Step::Exit => host.quit(),
+            Step::Nothing => {}
+        }
+        if h.ready_to_finish(self.harness_pages, now) {
+            let state = redact(host.state_json());
+            match h.finish_capture(&state, host.windows_json()) {
+                Ok(p) => wp_info!("harness report written to {}", p.display()),
+                Err(e) => wp_warn!("harness report failed: {}", e),
+            }
+        }
+    }
+
+    // ── what the page shows ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// The `admin` object of the settings page's `runtime`.
+    pub fn runtime_json(&self, host: &dyn Host) -> Value {
+        let s = self.lock();
+        let agents = host.agents_json();
+        let home = host.home();
+        let env = std::env::var_os("CLAUDE_CONFIG_DIR");
+        json!({
+            "bulk": { "installable": bulk_ids(&agents, true).len(), "removable": bulk_ids(&agents, false).len() },
+            "claudeDir": claude_dir_json(&host.settings().claude_config_dir, &home, env.as_deref(), &s.claude_note),
+            "diagnostics": { "busy": s.diag_busy, "last": s.diag_last, "error": s.diag_error },
+            "remoteSessions": s.remote_sessions,
+        })
+    }
+
+    // ── messages from the page ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /// Handles a message of the settings page; false when it is not one of this module's.
+    pub fn ipc(&mut self, host: &mut dyn Host, t: &str, v: &Value) -> bool {
+        let str_of = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        match t {
+            "installAll" | "removeAll" => {
+                let install = t == "installAll";
+                let ids = bulk_ids(&host.agents_json(), install);
+                wp_info!("{} {} agent(s) at once", if install { "connecting" } else { "disconnecting" }, ids.len());
+                for id in ids {
+                    host.install_integration(&id, install);
+                }
+            }
+            "revealConfig" => {
+                let id = str_of("agent");
+                match config_location(&id, &host.home()) {
+                    Some(p) => host.reveal(&p),
+                    None => wp_warn!("no configuration file to show for {:?}", id),
+                }
+            }
+            "chooseClaudeDir" => self.choose_claude_dir(host),
+            "resetClaudeDir" => self.set_claude_dir(host, ""),
+            "exportDiagnostics" => self.export_diagnostics(host),
+            "revealDiagnostics" => {
+                let last = self.lock().diag_last.clone();
+                if let Some(p) = last {
+                    host.reveal(&PathBuf::from(p).join("report.json"));
+                }
+            }
+            "harnessDom" => self.on_harness_dom(v.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    // ── the Claude configuration folder ─────────────────────────────────────────────────────────────────────────────────
+
+    fn choose_claude_dir(&mut self, host: &mut dyn Host) {
+        let shared = self.shared.clone();
+        let started = std::thread::Builder::new().name("wp-choose-folder".into()).spawn(move || {
+            if let Some(dir) = choose_folder("Choose Claude Code's configuration folder") {
+                Admin::push(&shared, Event::Patch(json!({ "claudeConfigDir": dir.to_string_lossy() })));
+                Admin::push(&shared, Event::Refresh);
+            }
+        });
+        if started.is_err() {
+            host.problem("claude-dir", "error", "The folder dialog could not be opened.", "");
+        }
+    }
+
+    /// Chooses (or, with an empty path, resets) the folder: Open Island's `updateClaudeConfigDirectory`. Hooks in the old folder stay
+    /// where they are; the note says so.
+    fn set_claude_dir(&mut self, host: &mut dyn Host, dir: &str) {
+        let (home, hook_exe) = (host.home(), waitplay_core::paths::sibling_exe("waitplay-hook"));
+        let env = std::env::var_os("CLAUDE_CONFIG_DIR");
+        let old = effective_claude_dir(&host.settings().claude_config_dir, &home, env.as_deref());
+        let old_had_hooks = matches!(integ::claude_state(&old.join("settings.json"), &hook_exe), integ::ClaudeState::Configured);
+        host.apply_patch(&json!({ "claudeConfigDir": dir }));
+        let new = effective_claude_dir(&host.settings().claude_config_dir, &home, env.as_deref());
+        self.lock().claude_note = dir_change_note(&old, &new, old_had_hooks);
+        host.refresh_health();
+        host.repaint();
+    }
+
+    /// The app applied a folder chosen by the dialog: write the note (the page asked through `Event::Patch`, which does not know the old one).
+    pub fn note_claude_dir_change(&mut self, old: &Path, new: &Path, old_had_hooks: bool) {
+        self.lock().claude_note = dir_change_note(old, new, old_had_hooks);
+    }
+
+    // ── diagnostics ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    fn export_diagnostics(&mut self, host: &mut dyn Host) {
+        if self.lock().diag_busy {
+            return;
+        }
+        let state = redact(host.state_json());
+        let root = waitplay_core::paths::app_support_dir().join("diagnostics");
+        self.lock().diag_busy = true;
+        let shared = self.shared.clone();
+        let started = std::thread::Builder::new().name("wp-diagnostics".into()).spawn(move || {
+            let result = write_diagnostics(&root, &state, &crate::logging::log_path());
+            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+            s.diag_busy = false;
+            match result {
+                Ok(dir) => {
+                    wp_info!("diagnostics written to {}", dir.display());
+                    s.diag_last = Some(dir.display().to_string());
+                    s.diag_error = None;
+                    s.events.push(Event::ClearProblem("diagnostics".into()));
+                }
+                Err(e) => {
+                    wp_warn!("diagnostics: {}", e);
+                    s.diag_error = Some(e.clone());
+                    s.events.push(Event::Problem { id: "diagnostics".into(), severity: "error".into(), message: "The diagnostics could not be saved.".into(), hint: e });
+                }
+            }
+        });
+        if started.is_err() {
+            self.lock().diag_busy = false;
+            host.problem("diagnostics", "error", "The diagnostics could not be saved.", "No worker thread could be started.");
+        }
+    }
+}
+
+// ── pure parts ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// How many sessions of a `{ sessions: [...] }` answer have `remote: true`.
+pub fn count_remote(v: &Value) -> usize {
+    v.get("sessions").and_then(Value::as_array).map_or(0, |a| a.iter().filter(|s| s.get("remote").and_then(Value::as_bool) == Some(true)).count())
+}
+
+/// The agents "Install all" / "Remove all" act on, from the agents the page shows: Install all connects every agent that is on this
+/// computer, can be connected by Vibe Play and is not connected yet (Open Island: every hook that is not installed); Remove all
+/// disconnects every connected one. Agents that are set up by hand are never touched.
+pub fn bulk_ids(agents: &Value, install: bool) -> Vec<String> {
+    agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| {
+            let i = &a["integration"];
+            let configured = i["state"] == "configured";
+            i["canInstall"].as_bool() == Some(true) && if install { a["detected"].as_bool() == Some(true) && !configured } else { configured }
+        })
+        .filter_map(|a| a["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The file "reveal the configuration" shows for an agent (Open Island's `revealInFinder(configLocationURL)`): its settings file or
+/// the file the hooks were written to. `None` for an agent that has none (a watcher, or one set up by hand).
+pub fn config_location(id: &str, home: &Path) -> Option<PathBuf> {
+    if id == "claude-code" {
+        return Some(integ::claude_settings_path(home));
+    }
+    if id == "codex" {
+        let dir = crate::codex_install::codex_dir(home);
+        let hooks = crate::codex_install::hooks_path(&dir);
+        return Some(if hooks.exists() { hooks } else { crate::codex_install::config_path(&dir) });
+    }
+    if crate::agent_hooks::handles(id) {
+        let places = crate::agent_hooks::locations(id, home);
+        return places.iter().find(|p| p.exists()).or_else(|| places.first()).cloned();
+    }
+    None
+}
+
+/// The Claude configuration folder in force: the folder chosen in Settings, else `CLAUDE_CONFIG_DIR`, else `<home>/.claude`.
+pub fn effective_claude_dir(chosen: &str, home: &Path, env: Option<&std::ffi::OsStr>) -> PathBuf {
+    if !chosen.is_empty() {
+        return PathBuf::from(chosen);
+    }
+    waitplay_core::paths::claude_config_dir_in(home, env)
+}
+
+fn claude_dir_json(chosen: &str, home: &Path, env: Option<&std::ffi::OsStr>, note: &str) -> Value {
+    json!({
+        "path": effective_claude_dir(chosen, home, env).display().to_string(),
+        "custom": !chosen.is_empty(),
+        "note": note,
+    })
+}
+
+/// Open Island's status message after `updateClaudeConfigDirectory`.
+pub fn dir_change_note(old: &Path, new: &Path, old_had_hooks: bool) -> String {
+    if old_had_hooks && old != new {
+        format!("Claude config folder changed to {}. Hooks in {} were not removed; remove them there if you no longer need them.", new.display(), old.display())
+    } else {
+        format!("Claude config folder set to {}.", new.display())
+    }
+}
+
+/// A folder dialog (PowerShell on Windows, AppleScript on macOS: no extra dependency). `None` when cancelled or unavailable.
+fn choose_folder(prompt: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let out = {
+        use std::os::windows::process::CommandExt;
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{}'; $d.ShowNewFolderButton = $true; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Out.Write($d.SelectedPath) }}",
+            prompt.replace('\'', "''")
+        );
+        std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", &script]).creation_flags(0x0800_0000).output().ok()?
+    };
+    #[cfg(target_os = "macos")]
+    let out = {
+        let script = format!("POSIX path of (choose folder with prompt \"{}\")", prompt.replace('\\', "").replace('"', ""));
+        std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).output().ok()?
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let out: std::process::Output = {
+        let _ = prompt;
+        return None;
+    };
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let p = PathBuf::from(text.trim_end_matches(['\n', '\r']));
+    (!p.as_os_str().is_empty() && p.is_absolute()).then_some(p)
+}
+
+/// What a diagnostics report must not contain: who is signed in, what the sites' logins are, and anything the user typed or an agent
+/// said (prompts, summaries, titles, folders). Timings, states, versions and settings stay.
+pub fn redact(mut state: Value) -> Value {
+    if let Some(o) = state.as_object_mut() {
+        o.remove("account");
+        o.remove("usage");
+        if let Some(rt) = o.get_mut("runtime").and_then(Value::as_object_mut) {
+            rt.remove("logins");
+            rt.remove("logPath");
+            if let Some(rows) = rt.get_mut("sessions").and_then(Value::as_array_mut) {
+                for r in rows {
+                    if let Some(r) = r.as_object_mut() {
+                        for k in ["prompt", "title", "summary", "project", "branch", "taskNow", "terminal"] {
+                            r.remove(k);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(st) = o.get_mut("settings").and_then(Value::as_object_mut) {
+            if st.get("claudeConfigDir").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                st.insert("claudeConfigDir".into(), json!("(set)"));
+            }
+            st.remove("soundCustomFile");
+        }
+    }
+    state
+}
+
+/// The last `max` bytes of a text file (a log), from the start of a line. Empty when it cannot be read.
+pub fn tail_of(path: &Path, max: usize) -> String {
+    let Ok(bytes) = std::fs::read(path) else { return String::new() };
+    if bytes.len() <= max {
+        return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    let cut = &bytes[bytes.len() - max..];
+    let start = cut.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+    String::from_utf8_lossy(&cut[start..]).into_owned()
+}
+
+/// Writes the diagnostics of a support request into a new folder under `root`: `report.json` (versions, platform, settings, agents, health,
+/// bridge, sessions without any text), `app.log` (the end of the log file) and `README.txt`. Returns the folder.
+pub fn write_diagnostics(root: &Path, state: &Value, log: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(format!("vibeplay-diagnostics-{}", waitplay_core::now_ms()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    let report = json!({
+        "app": "Vibe Play",
+        "version": state["runtime"]["version"],
+        "build": state["runtime"]["build"],
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "createdAt": waitplay_core::now_ms(),
+        "settings": state["settings"],
+        "runtime": state["runtime"],
+    });
+    let write = |name: &str, body: &[u8]| std::fs::write(dir.join(name), body).map_err(|e| format!("cannot write {}: {}", dir.join(name).display(), e));
+    write("report.json", &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
+    write("app.log", tail_of(log, 256 * 1024).as_bytes())?;
+    write(
+        "README.txt",
+        b"Vibe Play diagnostics.\n\nreport.json has the version, the settings, which agents are connected and how healthy each connection is, and the sessions\nthe bridge lists (states and timings only). app.log is the end of the app's log file.\nNothing here contains prompts, code, folder names or account details. Attach this folder to a support request; nothing was sent anywhere.\n",
+    )?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, detected: bool, state: &str, can: bool) -> Value {
+        json!({ "id": id, "detected": detected, "integration": { "state": state, "canInstall": can } })
+    }
+
+    #[test]
+    fn install_all_connects_what_is_present_and_not_yet_connected() {
+        let agents = json!([
+            agent("claude-code", true, "notConfigured", true),
+            agent("codex", true, "configured", true),
+            agent("gemini", false, "notConfigured", true),
+            agent("cursor", true, "manual", false),
+            agent("kimi", true, "error", true),
+        ]);
+        assert_eq!(bulk_ids(&agents, true), ["claude-code", "kimi"]);
+    }
+
+    #[test]
+    fn remove_all_disconnects_only_what_is_connected() {
+        let agents = json!([agent("claude-code", true, "configured", true), agent("codex", false, "configured", true), agent("cursor", true, "manual", false), agent("kimi", true, "notConfigured", true)]);
+        assert_eq!(bulk_ids(&agents, false), ["claude-code", "codex"]);
+        assert!(bulk_ids(&json!(null), true).is_empty());
+    }
+
+    #[test]
+    fn the_chosen_claude_folder_wins_over_the_environment() {
+        let home = Path::new("/home/me");
+        assert_eq!(effective_claude_dir("", home, None), home.join(".claude"));
+        assert_eq!(effective_claude_dir("", home, Some(std::ffi::OsStr::new("~/cc"))), home.join("cc"));
+        assert_eq!(effective_claude_dir("/work/claude", home, Some(std::ffi::OsStr::new("~/cc"))), PathBuf::from("/work/claude"));
+    }
+
+    #[test]
+    fn the_folder_change_note_names_the_hooks_left_behind() {
+        let (old, new) = (Path::new("/a"), Path::new("/b"));
+        assert!(dir_change_note(old, new, true).contains("Hooks in /a were not removed"));
+        assert_eq!(dir_change_note(old, new, false), "Claude config folder set to /b.");
+        assert_eq!(dir_change_note(old, old, true), "Claude config folder set to /a.");
+    }
+
+    #[test]
+    fn remote_sessions_are_counted_from_the_session_list() {
+        let v = json!({ "sessions": [{ "sessionId": "a", "remote": true }, { "sessionId": "b" }, { "sessionId": "c", "remote": true }] });
+        assert_eq!(count_remote(&v), 2);
+        assert_eq!(count_remote(&json!({})), 0);
+    }
+
+    #[test]
+    fn a_report_carries_no_account_prompt_or_folder() {
+        let state = json!({
+            "account": { "user": { "email": "me@example.com" } },
+            "usage": { "claude": {} },
+            "settings": { "claudeConfigDir": "C:\\Users\\me\\secret", "soundCustomFile": "custom.wav", "language": "en" },
+            "runtime": { "version": "1.0", "logins": { "x": true }, "logPath": "C:\\Users\\me\\log", "sessions": [{ "id": "s", "act": "working", "prompt": "fix my password reset", "project": "bank", "terminal": "Terminal" }] }
+        });
+        let r = redact(state);
+        let text = r.to_string();
+        for leak in ["me@example.com", "secret", "password", "bank", "logins", "C:\\\\Users\\\\me\\\\log"] {
+            assert!(!text.contains(leak), "{leak} leaked: {text}");
+        }
+        assert_eq!(r["settings"]["claudeConfigDir"], "(set)");
+        assert_eq!(r["runtime"]["sessions"][0]["act"], "working");
+    }
+
+    #[test]
+    fn the_log_tail_starts_at_a_line() {
+        let dir = std::env::temp_dir().join(format!("wp-admin-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.log");
+        std::fs::write(&p, "first line\nsecond line\nthird line\n").unwrap();
+        assert_eq!(tail_of(&p, 1000), "first line\nsecond line\nthird line\n");
+        assert_eq!(tail_of(&p, 18), "third line\n");
+        assert_eq!(tail_of(&dir.join("missing.log"), 10), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostics_are_written_to_a_new_folder() {
+        let dir = std::env::temp_dir().join(format!("wp-admin-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "line one\nline two\n").unwrap();
+        let state = json!({ "settings": { "language": "en" }, "runtime": { "version": "9.9", "agents": [{ "id": "claude-code" }] } });
+        let out = write_diagnostics(&dir.join("diagnostics"), &state, &log).unwrap();
+        let report: Value = serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+        assert_eq!(report["version"], "9.9");
+        assert_eq!(report["runtime"]["agents"][0]["id"], "claude-code");
+        assert_eq!(std::fs::read_to_string(out.join("app.log")).unwrap(), "line one\nline two\n");
+        assert!(out.join("README.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

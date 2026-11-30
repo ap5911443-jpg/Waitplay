@@ -87,6 +87,8 @@ pub fn event_payload(
     if let Some(t) = terminal {
         m.insert("terminal".into(), Value::String(t.to_string()));
     }
+    // run for an SSH host by the bridge (`/remote/hook`, WAITPLAY_REMOTE=1): the session is flagged `remote`
+    let data = if waitplay_core::remote::is_remote_hook() { Some(waitplay_core::remote::mark_event_data(data.unwrap_or_default())) } else { data };
     if let Some(d) = data {
         m.insert("data".into(), Value::Object(d));
     }
@@ -136,6 +138,10 @@ impl PopRequest {
 
 /// Launches the Vibe Play app detached. Absent binary or spawn failure: nothing happens.
 pub fn spawn_app(req: &PopRequest) {
+    // the agent is on another machine: no terminal window here to pop the companion over
+    if waitplay_core::remote::is_remote_hook() {
+        return;
+    }
     if let Some(exe) = paths::app_exe() {
         let _ = process::spawn_detached(&exe, &req.args());
     }

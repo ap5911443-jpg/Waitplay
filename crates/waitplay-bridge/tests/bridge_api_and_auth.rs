@@ -81,7 +81,7 @@ async fn post_events_with_invalid_payload_returns_400() {
     assert_eq!(body["error"], "ValidationError");
     assert_eq!(
         body["message"],
-        "Invalid agent \"not-claude-code\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity, gemini, qwen, kimi, grok, hermes, factory, codebuddy, zcode, pi"
+        "Invalid agent \"not-claude-code\". Expected one of: claude-code, codex, omp, opencode, cline, cursor, antigravity, gemini, qwen, kimi, grok, hermes, factory, codebuddy, zcode, pi, qoder"
     );
     bridge.shutdown();
 }

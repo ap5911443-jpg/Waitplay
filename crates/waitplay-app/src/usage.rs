@@ -395,7 +395,7 @@ pub fn enable_claude() -> Result<Install, String> {
 
 pub struct Paths {
     pub home: PathBuf,
-    /// Claude Code's configuration folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+    /// Claude Code's configuration folder (the folder chosen in Settings, else `CLAUDE_CONFIG_DIR`, else `~/.claude`).
     pub claude_dir: PathBuf,
     pub codex_home: PathBuf,
     pub claude_limits: PathBuf,
@@ -407,7 +407,7 @@ impl Paths {
     pub fn system() -> Paths {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let codex_home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-        let claude_dir = paths::claude_config_dir_in(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref());
+        let claude_dir = paths::claude_config_dir_effective(&home);
         Paths { home, codex_home, claude_dir, claude_limits: paths::claude_rate_limits_file(), cache: paths::app_support_dir().join("usage-cache.json"), hook_exe: paths::sibling_exe("waitplay-hook") }
     }
 }

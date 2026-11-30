@@ -28,21 +28,31 @@ pub struct Profile {
     pub approvals: bool,
     /// An `idle_prompt` notification means "the user stopped the turn" (it does not follow a finished turn).
     pub idle_cancels: bool,
+    /// The payload is Claude Code's (Open Island's `isClaudeFormat` sources: qwen, factory/droid, codebuddy, kimi, zcode, qoder):
+    /// what the session record learns from it is decoded by `claude::classify`.
+    pub claude_format: bool,
 }
 
-pub const PROFILES: [Profile; 9] = [
-    Profile { cmd: "gemini", name: "Gemini CLI", approvals: false, idle_cancels: false },
-    Profile { cmd: "qwen", name: "Qwen Code", approvals: true, idle_cancels: false },
-    Profile { cmd: "kimi", name: "Kimi CLI", approvals: false, idle_cancels: false },
-    Profile { cmd: "grok", name: "Grok Build", approvals: false, idle_cancels: true },
-    Profile { cmd: "hermes", name: "Hermes Agent", approvals: false, idle_cancels: false },
-    Profile { cmd: "factory", name: "Factory", approvals: false, idle_cancels: true },
-    Profile { cmd: "codebuddy", name: "CodeBuddy", approvals: false, idle_cancels: false },
-    Profile { cmd: "zcode", name: "ZCode", approvals: false, idle_cancels: false },
-    Profile { cmd: "pi", name: "Pi", approvals: false, idle_cancels: false },
+pub const PROFILES: [Profile; 10] = [
+    Profile { cmd: "gemini", name: "Gemini CLI", approvals: false, idle_cancels: false, claude_format: false },
+    Profile { cmd: "qwen", name: "Qwen Code", approvals: true, idle_cancels: false, claude_format: true },
+    Profile { cmd: "kimi", name: "Kimi CLI", approvals: false, idle_cancels: false, claude_format: true },
+    Profile { cmd: "grok", name: "Grok Build", approvals: false, idle_cancels: true, claude_format: false },
+    Profile { cmd: "hermes", name: "Hermes Agent", approvals: false, idle_cancels: false, claude_format: false },
+    Profile { cmd: "factory", name: "Factory", approvals: false, idle_cancels: true, claude_format: true },
+    Profile { cmd: "codebuddy", name: "CodeBuddy", approvals: false, idle_cancels: false, claude_format: true },
+    Profile { cmd: "zcode", name: "ZCode", approvals: false, idle_cancels: false, claude_format: true },
+    Profile { cmd: "pi", name: "Pi", approvals: false, idle_cancels: false, claude_format: false },
+    Profile { cmd: "qoder", name: "Qoder", approvals: false, idle_cancels: false, claude_format: true },
 ];
 
+/// Open Island's `--source droid` is the same agent as `--source factory`.
+pub fn profile_alias(cmd: &str) -> &str {
+    if cmd == "droid" { "factory" } else { cmd }
+}
+
 pub fn profile(cmd: &str) -> Option<&'static Profile> {
+    let cmd = profile_alias(cmd);
     PROFILES.iter().find(|p| p.cmd == cmd)
 }
 
@@ -219,7 +229,39 @@ fn post(p: &Profile, session: &str, event: &str, data: &Value, extra: Map<String
     if let Some(env) = common::term_env_value(event == "task_started") {
         d.insert("termEnv".into(), env);
     }
+    // what the payload says about the conversation (prompt, answer, tool, summary, transcript, subagent); explicit data wins
+    for (key, value) in meta_for(p, data) {
+        d.entry(key).or_insert(value);
+    }
     common::post_event_quiet(&common::event_payload(p.cmd, session, event, model_of(data).map(Value::String), None, Some(d)));
+}
+
+/// What the session record learns from one hook payload beyond its status: the generic keys `ClaudeMeta::absorb` reads (`claudeHook`,
+/// `prompt`, `lastMessage`, `summary`, `toolPreview`, `transcript`, `permissionMode`, `source`, `subagent`). Each agent's payload
+/// decoder lives in its own module; the Claude Code forks share Claude Code's.
+pub fn meta_for(p: &Profile, data: &Value) -> Map<String, Value> {
+    match p.cmd {
+        _ if p.claude_format => claude_format_meta(p, data),
+        // per-agent arms: each agent's module returns the keys its payload carries
+        _ => Map::new(),
+    }
+}
+
+/// The Claude Code forks send Claude Code's payload, which Open Island decodes with the one `ClaudeHookPayload`.
+fn claude_format_meta(p: &Profile, data: &Value) -> Map<String, Value> {
+    use crate::claude::Action;
+    let mut m = match crate::claude::classify("", data) {
+        Action::Session { data } | Action::Start { data, .. } | Action::Running { data, .. } | Action::Stop { data, .. } | Action::Failed { data, .. } | Action::WaitingForInput { data, .. } => data,
+        Action::End | Action::Ignore => Map::new(),
+    };
+    // bookkeeping of the Claude Code bridge gate, and Claude Code's own task tool: not meaningful for a fork
+    for key in ["dedupe", "corr", "toolUseId", "hookAt", "passive", "task", "subagentHint", "tool", "cwd", "error", "isInterrupt"] {
+        m.remove(key);
+    }
+    if let Some(Value::String(s)) = m.get_mut("summary") {
+        *s = s.replace("Claude", p.name);
+    }
+    m
 }
 
 // ── turn marker and heartbeat ────────────────────────────────────────────────────────────────────────────────────────────

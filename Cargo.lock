@@ -2935,6 +2935,7 @@ dependencies = [
 name = "waitplay-core"
 version = "0.2.0"
 dependencies = [
+ "getrandom 0.3.4",
  "libc",
  "serde",
  "serde_json",
