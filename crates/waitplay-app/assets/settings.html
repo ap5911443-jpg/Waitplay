@@ -279,6 +279,7 @@ input[type=range] { width: 160px; accent-color: var(--accent); }
 </div>
 <div id="overlay"></div>
 
+<script src="i18n.js"></script>
 <script>
 "use strict";
 /* One page for both apps: macOS and Windows differ only in a few words, the title-bar drag area and the Permissions pane. */
@@ -346,9 +347,15 @@ function mergePatch(target, patch) {
 }
 function set(patch) {
   send({ t: "set", patch });
-  if (S) { mergePatch(S.settings, patch); render(); }
+  if (S) {
+    mergePatch(S.settings, patch);
+    if ("language" in patch && !window.ipc && window.I18N) S.lang = I18N.resolve(patch.language, navigator.language); // the page alone (design review): the app answers with the language it resolved
+    render();
+  }
 }
-function render() { if (S) { updaters.forEach(fn => fn()); onbRender(); gateRender(); } }
+/* text the page builds itself (a display's name and size): the same table as the page's fixed text, per string */
+const T = (key, ...args) => window.I18N ? I18N.t(key, ...args) : key.replace(/\{(\d+)\}/g, (m, i) => (+i < args.length ? args[+i] : m));
+function render() { if (S) { if (window.I18N && S.lang) I18N.setLang(S.lang); updaters.forEach(fn => fn()); onbRender(); gateRender(); } }
 
 /* ---------- components ---------- */
 function switchBtn(label, get, onChange) {
@@ -388,8 +395,16 @@ function banners() {
   reg(() => reconcile(box, runtime().errors || [], e => e.id,
     () => {
       const msg = h("div", { class: "bmsg" }), hint = h("div", { class: "bhint" });
-      const el = h("div", { class: "banner", role: "alert" }, h("div", {}, msg, hint));
-      el.upd = e => { const c = "banner" + (e.severity === "warning" ? " warning" : ""); if (el.className !== c) el.className = c; setText(msg, e.message); setText(hint, e.hint); toggleHidden(hint, !e.hint); };
+      // a banner may carry one button (the hook repair): its message goes straight back to the app
+      const act = h("button", { class: "btn", type: "button" });
+      let action = null;
+      act.addEventListener("click", () => { if (action) send({ t: action.t, agent: action.agent || "" }); });
+      const el = h("div", { class: "banner", role: "alert" }, h("div", { class: "grow" }, msg, hint), act);
+      el.upd = e => {
+        const c = "banner" + (e.severity === "warning" ? " warning" : ""); if (el.className !== c) el.className = c;
+        setText(msg, e.message); setText(hint, e.hint); toggleHidden(hint, !e.hint);
+        action = e.action || null; toggleHidden(act, !action); if (action) setText(act, action.label || "Repair");
+      };
       return el;
     }, (el, e) => el.upd(e)));
   return box;
@@ -397,6 +412,16 @@ function banners() {
 
 /* ---------- panes ---------- */
 const STATUS_TEXT = { idle: "Idle. Waiting for an agent.", working: "An agent is working.", entertainment: "Entertainment is open.", paused: "Automation is paused.", error: "Needs attention." };
+
+/* the language of the settings, the widget and the menu: the languages Open Island ships, or the system's */
+function languageRow() {
+  const sel = h("select", { "aria-label": "Language" },
+    h("option", { value: "system" }, "Follow system"), h("option", { value: "en", translate: "no" }, "English"),
+    h("option", { value: "zh-Hans", translate: "no" }, "\u7B80\u4F53\u4E2D\u6587"), h("option", { value: "zh-Hant", translate: "no" }, "\u7E41\u9AD4\u4E2D\u6587"));
+  sel.addEventListener("change", () => set({ language: sel.value }));
+  reg(() => { if (sel.value !== settings().language) sel.value = settings().language || "system"; });
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Language"), h("div", { class: "rdesc" }, "The language of the settings, the widget and the menu.")), sel);
+}
 
 function paneGeneral() {
   const auto = switchBtn("Automation", () => runtime().enabled, () => { runtime().enabled = !runtime().enabled; send({ t: "toggleAutomation" }); render(); });
@@ -435,8 +460,13 @@ function paneGeneral() {
       switchRow("Start automation automatically", "Turn automation on whenever Vibe Play starts.", "autoStartAutomation"),
       switchRow("Show floating widget", null, "showWidget"),
       IS_MAC ? switchRow("Show Dock icon", "Vibe Play normally lives in the menu bar.", "showDockIcon") : null),
+    section("Behavior", group(
+      switchRow("Keep the island open until I decide", "A permission request or question stays open until you answer it; clicking elsewhere or pressing Esc does not close it.", "keepOpenUntilDecision"),
+      switchRow("Skip notifications for the terminal in front", "A finished task is not announced while its own terminal is the window you are using.", "suppressFrontmostNotifications"),
+      IS_MAC ? switchRow("Haptic feedback", "A light trackpad tap when the island opens.", "hapticFeedback") : null)),
     group(h("div", { class: "row" }, h("div", { class: "grow" }, acctTitle, acctDesc), acctBtn)),
-    group(h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Appearance"), appearance.el)));
+    group(h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Appearance"), appearance.el)),
+    group(languageRow()));
 }
 
 const GLYPHS = {
@@ -499,13 +529,15 @@ function paneEntertainment() {
 }
 
 function agentRow() {
-  const name = h("span", { class: "rtitle" }), det = pillEl(""), act = pillEl(""), integ = pillEl("");
-  const detail = h("div", { class: "rdesc" }), howto = h("pre", { class: "howto" });
+  const name = h("span", { class: "rtitle" }), det = pillEl(""), act = pillEl(""), integ = pillEl(""), hpill = pillEl("");
+  const detail = h("div", { class: "rdesc" }), howto = h("pre", { class: "howto" }), issues = h("div", { class: "rdesc", style: "color:var(--orange)" });
   const install = h("button", { class: "btn", type: "button" }, "Install hooks");
   const remove = h("button", { class: "btn", type: "button" }, "Remove");
-  const actions = h("div", { class: "actions" }, install, remove);
-  const el = h("div", { class: "row", style: "align-items:flex-start" }, h("div", { class: "grow" }, h("div", { class: "hline" }, name, det, act, integ), detail, howto), actions);
+  const repair = h("button", { class: "btn primary", type: "button" }, "Repair");
+  const actions = h("div", { class: "actions" }, repair, install, remove);
+  const el = h("div", { class: "row", style: "align-items:flex-start" }, h("div", { class: "grow" }, h("div", { class: "hline" }, name, det, act, integ, hpill), detail, issues, howto), actions);
   let id = null;
+  repair.addEventListener("click", () => send({ t: "repairHooks", agent: id }));
   install.addEventListener("click", () => send({ t: "installIntegration", agent: id }));
   remove.addEventListener("click", () => send({ t: "removeIntegration", agent: id }));
   const IS = { configured: ["Configured", "green"], notConfigured: ["Not configured", "orange"], manual: ["Manual setup", "accent"], error: ["Error", "red"] };
@@ -516,11 +548,17 @@ function agentRow() {
     toggleHidden(act, !(a.activity === "working" || a.activity === "waiting"));
     setPill(act, a.activity === "working" ? "Working" : "Waiting", a.activity === "working" ? "accent" : "orange");
     const s = IS[i.state] || ["Unknown", ""]; setPill(integ, s[0], s[1]);
+    // the health check (hooks that moved, were removed by an agent update, an unreadable config, a missing hook program)
+    const hh = a.health || {}, errs = (hh.issues || []).filter(x => x.severity === "error").map(x => x.message);
+    toggleHidden(hpill, !(hh.status === "repair" || hh.status === "broken"));
+    setPill(hpill, hh.status === "broken" ? "Broken" : "Needs repair", hh.status === "broken" ? "red" : "orange");
+    setText(issues, errs.join(" ")); toggleHidden(issues, !errs.length);
+    toggleHidden(repair, !hh.repairable);
     setText(detail, i.detail); toggleHidden(detail, !i.detail);
     setText(howto, i.howTo); toggleHidden(howto, i.state !== "manual" || !i.howTo);
     toggleHidden(install, !(i.canInstall && i.state !== "configured"));
     toggleHidden(remove, !(i.canInstall && i.state === "configured"));
-    toggleHidden(actions, install.hidden && remove.hidden);
+    toggleHidden(actions, install.hidden && remove.hidden && repair.hidden);
   };
   return el;
 }
@@ -536,11 +574,49 @@ function paneAgents() {
     dot.className = "dot " + (ok ? "entertainment" : "error");
     setText(bridge, ok ? "Local bridge connected" : "Local bridge not running");
   });
+  // the health of every connection: what the last look found, a button to look again and one to repair what can be repaired
+  const hsum = h("div", { class: "rdesc" });
+  const hcheck = h("button", { class: "btn", type: "button", onclick: () => send({ t: "checkHealth" }) }, "Check now");
+  const hfix = h("button", { class: "btn primary", type: "button", onclick: () => send({ t: "repairHooks", agent: "" }) }, "Repair all");
+  reg(() => {
+    const hl = runtime().health || {};
+    setText(hsum, !hl.checked ? "Not checked yet." : hl.problems ? hl.problems + (hl.problems === 1 ? " connection needs attention." : " connections need attention.") : "Every connected agent is healthy.");
+    toggleHidden(hfix, !hl.repairable);
+  });
   return h("div", { class: "stack" }, banners(), list, empty,
+    section("Connection health", group(
+      h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Hook health"), hsum), h("div", { class: "actions" }, hfix, hcheck)),
+      switchRow("Repair hooks automatically", "If Vibe Play was moved, or an agent update removed its hooks, Vibe Play puts them back. Only for agents you connected; a hook you removed stays removed.", "autoRepairHooks"))),
     group(h("div", { class: "row" }, dot, h("div", { class: "grow" }, bridge),
       h("button", { class: "btn", type: "button", onclick: () => send({ t: "revealLogs" }) }, (IS_MAC ? "Show log file in Finder" : "Show log file in Explorer")))));
 }
 
+/* which display the widget is on: automatic, the main one, the one with the pointer, the one with the window in front, or one display by
+   name. The app lists the displays that are connected and keeps a chosen one that is unplugged (flagged), so the choice is remembered. */
+function displayRow() {
+  const sel = h("select", { "aria-label": "Show on display" });
+  const note = h("div", { class: "rdesc" });
+  let sig = "";
+  sel.addEventListener("change", () => {
+    const o = sel.selectedOptions[0];
+    set({ widgetDisplay: sel.value, widgetDisplayTitle: o && o.dataset.title ? o.dataset.title : "" });
+  });
+  const opt = (value, text, title) => h("option", { value, translate: "no", "data-title": title || null }, text);
+  reg(() => {
+    const list = runtime().displays || [], lang = window.I18N ? I18N.lang() : "en";
+    const s = JSON.stringify([list, lang]);
+    if (s !== sig) {
+      sig = s;
+      const kinds = { notch: T("Built-in notch"), main: T("Main display"), other: "" };
+      sel.replaceChildren(opt("auto", T("Automatic")), opt("main", T("Main display")), opt("cursor", T("Display with the pointer")), opt("active", T("Display of the active window")),
+        ...list.map(d => opt(d.id, d.title + " \u2014 " + (d.available ? [kinds[d.kind], d.width + "\u00d7" + d.height].filter(Boolean).join(" \u00b7 ") : T("Unavailable")), d.title)));
+    }
+    const want = settings().widgetDisplay || "auto";
+    if (sel.value !== want) sel.value = want;
+    setText(note, T("Where the widget appears. If that display is unplugged it moves to another one until it comes back.") + (want === "auto" ? " " + T("Automatic uses the display with the camera notch, otherwise the main display.") : ""));
+  });
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Show on display"), note), sel);
+}
 const POSITIONS = [["top-center", "Notch"], ["top-right", "Top right"], ["bottom-right", "Bottom right"], ["bottom-left", "Bottom left"]];
 function paneWidget() {
   const mstyle = segmented("Animation style", [["subtle", "Subtle"], ["playful", "Playful"]], () => settings().mascotIntensity, v => set({ mascotIntensity: v }));
@@ -562,6 +638,7 @@ function paneWidget() {
   return h("div", { class: "stack" },
     group(enable),
     section("Position", group(h("div", {}, picker))),
+    section("Display", group(displayRow())),
     group(switchRow("Compact", "A smaller pill with just the status.", "widgetCompact"), switchRow("Show status text", null, "widgetShowStatus")),
     section("Companion", group(
       switchRow("Show the animated companion", "A small character in the island that wakes up, works, celebrates and sleeps with your agents.", "mascot"),
@@ -597,7 +674,7 @@ function paneSessions() {
     for (const r of rows) {
       const t = r.since && (r.act === "working" || r.act === "waiting") ? fmtDur(Date.now() - r.since) : (r.durMs ? fmtDur(r.durMs) : "");
       list.append(h("div", { class: "srow2" }, h("span", { class: "sdot " + r.act }),
-        h("div", { class: "grow" }, h("div", { class: "rtitle" }, r.name), h("div", { class: "rdesc" }, r.prompt || (r.terminal ? "Terminal: " + r.terminal : ""))),
+        h("div", { class: "grow" }, h("div", { class: "rtitle" }, r.name), h("div", { class: "rdesc", translate: r.prompt ? "no" : null }, r.prompt || (r.terminal ? "Terminal: " + r.terminal : ""))),
         h("span", { class: "rdesc" }, ACT_TEXT[r.act] || ""), h("span", { class: "rtitle" }, t)));
     }
   });
@@ -622,6 +699,13 @@ const SOUND_LABELS = [["gentle", "Gentle success tone"], ["soft", "Soft notifica
 const SOUND_EVENTS = [["completed", "An agent finishes", "Several finishing together play once."], ["allDone", "Every agent has finished", "Replaces the finish sound for the last one."], ["started", "An agent starts", null], ["error", "An agent hits an error", null], ["opened", "Entertainment opens", null]];
 function eventRow(key, title, desc) {
   const sw = switchBtn(title, () => settings().soundEvents[key], v => set({ soundEvents: { [key]: v } }));
+  reg(sw.update);
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), sw.el);
+}
+/* which events may show a notification (on top of "Show notifications") */
+const NOTIF_EVENTS = [["started", "An agent starts", null], ["waiting", "An agent needs you", "A permission request, a question or a prompt that waits for your answer."], ["done", "An agent finishes", "One agent finishing, and every agent having finished."], ["error", "An agent hits an error", null], ["ready", "Entertainment is ready", "When you open it by hand and no agent is working."]];
+function notifRow(key, title, desc) {
+  const sw = switchBtn(title, () => ((settings().notificationEvents || {})[key]) !== false, v => set({ notificationEvents: { [key]: v } }));
   reg(sw.update);
   return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), sw.el);
 }
@@ -655,6 +739,7 @@ function paneSounds() {
       switchRow("Show notifications", "Short messages under the island when agents start, finish or fail.", "notifications"),
       switchRow("Approve from the island", "When Claude Code asks permission, answer Allow or Deny in the island; when it asks a question or wants a plan approved, pick the answer there. Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Stay on screen for"), secs.el))),
+    section("Show a notification when", group(NOTIF_EVENTS.map(([k, t, d]) => notifRow(k, t, d)))),
     section("Sounds", group(
       switchRow("Mute all sounds", "Nothing plays while this is on. You can also mute from the island.", "soundMuted"),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Volume"), vol, volTxt),
@@ -801,10 +886,13 @@ function usageCard(key) {
 function paneUsage() {
   const when = h("div", { class: "grow rdesc" });
   reg(() => setText(when, "Read from files on this " + THIS_PC + ", nothing is sent anywhere." + (S.usage && S.usage.refreshedAt ? " Checked " + fmtAgo(Date.now() - S.usage.refreshedAt) + "." : "")));
+  const codexSec = section("Codex", usageCard("codex"));
+  reg(() => toggleHidden(codexSec, settings().showCodexUsage === false));
   return h("div", { class: "stack" }, banners(),
     h("div", { class: "row", style: "padding:0" }, when, h("button", { class: "btn", type: "button", onclick: () => send({ t: "usageRefresh" }) }, "Refresh")),
     section("Claude Code", usageCard("claude")),
-    section("Codex", usageCard("codex")),
+    codexSec,
+    group(switchRow("Show Codex limits", "Read from Codex's own session logs on this " + THIS_PC + ".", "showCodexUsage")),
     h("div", { class: "note" }, "Claude Code reports its limits through its status line, and only for Claude.ai Pro and Max plans. Vibe Play adds its status line only when you have none and never replaces yours. Codex limits come from its local session logs. Numbers are the last ones the agent reported."));
 }
 setInterval(() => { if (current === "usage" && !document.hidden) send({ t: "usageRefresh" }); }, 30000);
@@ -897,20 +985,24 @@ function paneAbout() {
   web.addEventListener("click", () => send({ t: "openUrl", url: runtime().website }));
   sup.addEventListener("click", () => send({ t: "openUrl", url: runtime().supportUrl }));
   const check = h("button", { class: "btn", type: "button", onclick: () => send({ t: "checkUpdates" }) }, "Check for updates");
+  const view = h("button", { class: "btn primary", type: "button", onclick: () => send({ t: "openUpdate" }) }, "View release");
   const UPD = { unknown: "", checking: "Checking for updates\u2026", upToDate: "Vibe Play is up to date.", available: "An update is available.", error: "Couldn\u2019t check for updates." };
   reg(() => {
     const rt = runtime();
     setText(ver, "Version " + rt.version + (rt.build ? " (" + rt.build + ")" : ""));
     web.disabled = !rt.website; sup.disabled = !rt.supportUrl;
     const u = rt.update || { state: "unknown" };
-    setText(upd, [UPD[u.state], u.detail].filter(Boolean).join(" "));
+    setText(upd, [u.state === "available" && u.latest ? "Version " + u.latest + " is available." : UPD[u.state], u.state === "upToDate" && u.checkedAt ? "Checked " + fmtAgo(Date.now() - u.checkedAt) + "." : "", u.detail].filter(Boolean).join(" "));
     check.disabled = u.state === "checking";
+    toggleHidden(view, u.state !== "available");
   });
   const quit = h("button", { class: "btn danger quit", type: "button", onclick: () => confirmQuit(quit) }, "Quit Vibe Play");
   return h("div", { class: "about" }, icon, h("h2", {}, "Vibe Play"), ver,
     h("div", { class: "tag" }, "Your AI codes. You stay entertained."),
     h("div", { class: "links" }, web, sup),
-    h("div", { class: "upd" }, check, upd), quit);
+    h("div", { class: "upd" }, h("div", { class: "actions" }, check, view), upd),
+    h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" }, switchRow("Check for updates automatically", "About once a day. Vibe Play only tells you and opens the release page; it never downloads or installs anything.", "updateChecks")),
+    quit);
 }
 
 /* quit confirm sheet */
@@ -1153,7 +1245,7 @@ function onbBody(step) {
     const list = agents.slice().sort((x, y) => (y.detected ? 1 : 0) - (x.detected ? 1 : 0));
     return [...heading("Which coding agent do you use most?", "Vibe Play connects this one first. You can add others on the next page."),
       h("div", { class: "agrid", role: "radiogroup", "aria-label": "Primary coding agent" }, list.map(g => h("button", { class: "agcard", type: "button", role: "radio", "aria-checked": String(g.id === onbPrimary), onclick: () => { onbPrimary = g.id; onbSig = ""; onbRender(); } },
-        h("span", { class: "rtitle" }, g.name), h("span", { class: "rdesc" }, g.detected ? "Detected on this PC" : "Not found on this PC"))))];
+        h("span", { class: "rtitle" }, g.name), h("span", { class: "rdesc" }, g.detected ? "Detected on this " + THIS_PC : "Not found on this " + THIS_PC))))];
   }
   if (step === "agents") {
     const others = agents.filter(g => g !== prim);
@@ -1284,12 +1376,15 @@ if (!window.ipc) {
 if (!window.ipc) {
   // Demo state for design review in a plain browser; never runs inside the app.
   window.wpSettings.update({
+    lang: window.I18N ? I18N.lang() : "en",
     settings: {
       launchAtLogin: true, autoStartAutomation: false, showWidget: true, showDockIcon: false, appearance: "system",
-      widgetPosition: "bottom-right", widgetCompact: false, widgetShowStatus: true,
+      widgetPosition: "bottom-right", widgetCompact: false, widgetShowStatus: true, language: "system", widgetDisplay: "auto", widgetDisplayTitle: "",
       notifications: true, notificationSecs: 5, approveFromNotch: true, soundMuted: false, soundVolume: 70, soundName: "gentle", soundCustomFile: "",
       soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false },
       mascot: true, mascotIntensity: "subtle", mascotIdle: true, mascotPointer: true, reduceMotion: false,
+      autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true,
+      notificationEvents: { started: true, waiting: true, done: true, error: true, ready: true },
       platforms: { instagram: true, x: true, youtube: false }, preferredPlatform: "instagram", onFinish: "hide",
       shortcuts: { toggleAutomation: "Control+Alt+KeyW", toggleWidget: "Super+Shift+Digit1" }
     },
@@ -1302,6 +1397,7 @@ if (!window.ipc) {
       },
     runtime: {
       enabled: true, status: "working", bridge: { connected: true },
+      displays: [{ id: "d1", title: "Built-in Retina Display", kind: "notch", width: 1512, height: 982, available: true }, { id: "d2", title: "DELL P2723QE", kind: "other", width: 2560, height: 1440, available: true }],
       sessions: [
         { id: "a", name: "Claude Code", act: "working", since: Date.now() - 272000, terminal: "Windows Terminal" },
         { id: "b", name: "Cursor", act: "waiting", since: Date.now() - 138000, terminal: "Cursor" },
@@ -1325,7 +1421,8 @@ if (!window.ipc) {
       ],
       shortcutErrors: { toggleAutomation: null, toggleWidget: "already used by another app" },
       version: "0.1.0", build: "42", logPath: "~/Library/Logs/WaitPlay/waitplay.log", website: "https://waitplay.app", supportUrl: "https://waitplay.app/support",
-      update: { state: "upToDate", detail: "" }
+      update: { state: "available", detail: "", latest: "0.3.0", checkedAt: Date.now() - 3600000 },
+      health: { checked: true, healthy: 1, problems: 1, repairable: 1, bridge: true }
     }
   });
   window.wpRecent({ sessions: [

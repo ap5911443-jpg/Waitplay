@@ -12,12 +12,21 @@ pub trait Env {
     fn now_ms(&self) -> i64;
     /// Queues one event for the bridge (`agent`/`sessionId`/`timestamp` are filled in by the environment).
     fn post(&mut self, event: &str, model: Option<Value>, data: Option<Map<String, Value>>);
+    /// Queues one event for another session of the same agent (a watcher that follows several sessions at once). Watchers of a single
+    /// session never call it, so the default says what it would mean for them.
+    fn post_for(&mut self, _session: &str, event: &str, model: Option<Value>, data: Option<Map<String, Value>>) {
+        self.post(event, model, data);
+    }
     fn pop_app(&mut self, req: &PopRequest);
     fn is_enabled(&self) -> bool;
     fn is_prompt_dismissed(&self, session: &str) -> bool;
     fn clear_dismissal(&mut self, session: &str);
     fn write_close_signal(&mut self, session: &str);
     fn clear_close_signal(&mut self, session: &str);
+    /// Whether the session's close signal was written within `within_ms` (a watcher and a hook that both see a turn end report it once).
+    fn closed_recently(&self, _session: &str, _within_ms: i64) -> bool {
+        false
+    }
     fn log(&mut self, msg: &str);
 }
 
@@ -74,6 +83,10 @@ impl Env for RealEnv {
         let payload = common::event_payload(self.agent, self.session, event, model, None, data);
         let _ = self.tx.send(payload);
     }
+    fn post_for(&mut self, session: &str, event: &str, model: Option<Value>, data: Option<Map<String, Value>>) {
+        let payload = common::event_payload(self.agent, session, event, model, None, data);
+        let _ = self.tx.send(payload);
+    }
 
     fn pop_app(&mut self, req: &PopRequest) {
         common::spawn_app(req);
@@ -97,6 +110,9 @@ impl Env for RealEnv {
 
     fn clear_close_signal(&mut self, session: &str) {
         let _ = std::fs::remove_file(signals::close_file_path(session));
+    }
+    fn closed_recently(&self, session: &str, within_ms: i64) -> bool {
+        crate::codex::closed_within(session, within_ms)
     }
 
     fn log(&mut self, msg: &str) {
@@ -159,10 +175,14 @@ pub mod mock {
         pub now: i64,
         pub enabled: bool,
         pub dismissed: HashSet<String>,
+        /// When each session's close signal was written (the mock's clock).
+        pub closed: std::collections::HashMap<String, i64>,
         pub calls: Vec<String>,
         pub posts: Vec<(String, Option<Value>, Option<Map<String, Value>>)>,
         pub pops: Vec<PopRequest>,
         pub logs: Vec<String>,
+        /// The session each entry of `posts` was for (empty for a post to the watcher's own session).
+        pub post_sessions: Vec<String>,
     }
 
     impl MockEnv {
@@ -181,6 +201,10 @@ pub mod mock {
         pub fn data(&self, i: usize) -> Value {
             self.posts[i].2.clone().map(Value::Object).unwrap_or(Value::Null)
         }
+        /// The events posted for one session, in order.
+        pub fn events_of(&self, session: &str) -> Vec<&str> {
+            self.posts.iter().zip(&self.post_sessions).filter(|(_, s)| s.as_str() == session).map(|(p, _)| p.0.as_str()).collect()
+        }
     }
 
     impl Env for MockEnv {
@@ -190,6 +214,12 @@ pub mod mock {
         fn post(&mut self, event: &str, model: Option<Value>, data: Option<Map<String, Value>>) {
             self.calls.push(format!("post:{}", event));
             self.posts.push((event.to_string(), model, data));
+            self.post_sessions.push(String::new());
+        }
+        fn post_for(&mut self, session: &str, event: &str, model: Option<Value>, data: Option<Map<String, Value>>) {
+            self.calls.push(format!("post:{}", event));
+            self.posts.push((event.to_string(), model, data));
+            self.post_sessions.push(session.to_string());
         }
         fn pop_app(&mut self, req: &PopRequest) {
             self.calls.push(format!("pop:{}", req.session));
@@ -207,9 +237,14 @@ pub mod mock {
         }
         fn write_close_signal(&mut self, session: &str) {
             self.calls.push(format!("close:{}", session));
+            self.closed.insert(session.to_string(), self.now);
         }
         fn clear_close_signal(&mut self, session: &str) {
             self.calls.push(format!("unclose:{}", session));
+            self.closed.remove(session);
+        }
+        fn closed_recently(&self, session: &str, within_ms: i64) -> bool {
+            self.closed.get(session).is_some_and(|at| self.now - at <= within_ms)
         }
         fn log(&mut self, msg: &str) {
             self.logs.push(msg.to_string());

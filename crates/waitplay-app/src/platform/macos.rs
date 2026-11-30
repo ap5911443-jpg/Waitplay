@@ -235,9 +235,38 @@ pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &waitplay_core:
     jump::execute(jump::Os::Mac, term_env, cwd, tty, &bundle, &mut MacHost { target })
 }
 
+impl crate::text_send::Host for MacHost {
+    fn run(&mut self, cmd: &jump::Cmd) -> Option<String> {
+        let tool = jump::resolve_tool(jump::Os::Mac, cmd.tool)?;
+        jump::run_capture(&tool, &cmd.args, Duration::from_secs(4))
+    }
+
+    fn applescript(&mut self, script: &str) -> Option<String> {
+        jump::run_capture(Path::new("/usr/bin/osascript"), &["-e".to_string(), script.to_string()], Duration::from_secs(6))
+    }
+
+    /// Typing into the focused window is Windows only: a Mac terminal is reached through its own scripting or its multiplexer.
+    fn keystrokes(&mut self, _keys: &[crate::text_send::Key]) -> bool {
+        false
+    }
+}
+
+/// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: into its tmux pane, or the exact session of
+/// Ghostty, iTerm2 or Terminal through their scripting (the first use asks for the Automation permission). `false` when it could not
+/// be delivered.
+pub fn send_text_to_session(pid: u32, _cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, text: &str) -> bool {
+    let target = find_top_window_for_pid(pid);
+    let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
+    crate::text_send::execute(jump::Os::Mac, term_env, tty, &bundle, text, &mut MacHost { target })
+}
+
 fn lrect(r: objc2_foundation::NSRect) -> LRect {
     LRect::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
 }
+
+#[path = "macos_display.rs"]
+mod macos_display;
+pub use self::macos_display::{active_screen_index, display_infos, system_language_tag};
 
 /// Every display in logical points with a top-left origin (primary display first). Main thread only; empty elsewhere.
 pub fn screens() -> Vec<Screen> {

@@ -2,6 +2,7 @@
 //! exist, their text, their checkmarks) is unit tested and the menu is only rebuilt when it actually changes.
 
 use super::status::{Activity, SessionsView, Status};
+use waitplay_core::i18n::{self, Lang};
 use waitplay_core::settings::{Settings, SITE_KEYS};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,26 @@ pub fn build(status: Status, title: &str, enabled: bool, view: &SessionsView, de
     m
 }
 
+/// The menu in `lang`: every text goes through the native string table (what has no row stays English). The status line keeps its
+/// leading glyph, which is not text. `build` stays English so its tests and the ids stay readable.
+pub fn localized(entries: Vec<Entry>, lang: Lang) -> Vec<Entry> {
+    if lang == Lang::En {
+        return entries;
+    }
+    let tr = |t: &str| match t.split_once(' ') {
+        Some((glyph, rest)) if glyph.chars().count() == 1 && !glyph.chars().all(char::is_alphanumeric) => format!("{} {}", glyph, i18n::localize(lang, rest)),
+        _ => i18n::localize(lang, t),
+    };
+    entries
+        .into_iter()
+        .map(|e| match e {
+            Entry::Item { id, text, enabled, checked } => Entry::Item { id, text: tr(&text), enabled, checked },
+            Entry::Separator => Entry::Separator,
+            Entry::Submenu { text, items } => Entry::Submenu { text: tr(&text), items: localized(items, lang) },
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +152,18 @@ mod tests {
     fn no_agents_says_so() {
         let m = build(Status::Idle, "Idle", true, &SessionsView::default(), &[], &Settings::default());
         assert!(m.contains(&label("No agents detected")));
+    }
+
+    #[test]
+    fn the_menu_is_translated_text_by_text_and_english_is_untouched() {
+        let m = build(Status::Working, "Claude Code is working", true, &SessionsView::default(), &[("claude-code".into(), "Claude Code".into())], &Settings::default());
+        assert_eq!(localized(m.clone(), Lang::En), m);
+        let zh = localized(m, Lang::ZhHans);
+        let texts: Vec<&str> = zh.iter().filter_map(|e| if let Entry::Item { text, .. } = e { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(texts[0], "\u{25cf} Claude Code 正在工作", "the glyph stays, the sentence is translated");
+        assert!(texts.contains(&"关闭自动化") && texts.contains(&"退出 Vibe Play") && texts.contains(&"Claude Code"), "{texts:?}");
+        let Some(Entry::Submenu { text, items }) = zh.iter().find(|e| matches!(e, Entry::Submenu { .. })) else { panic!("no submenu") };
+        assert_eq!(text, "娱乐：Instagram");
+        assert!(items.iter().any(|e| matches!(e, Entry::Item { text, .. } if text == "立即打开 Instagram")));
     }
 }

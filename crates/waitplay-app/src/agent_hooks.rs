@@ -135,7 +135,7 @@ fn quote_posix(p: &Path) -> Result<String, String> {
 }
 
 /// `<hook program> <agent>`.
-fn command_line(exe: &Path, agent: &str) -> Result<String, String> {
+pub(crate) fn command_line(exe: &Path, agent: &str) -> Result<String, String> {
     let program = if cfg!(windows) { quote_windows(exe)? } else { quote_posix(exe)? };
     Ok(format!("{} {}", program, agent))
 }
@@ -167,7 +167,7 @@ fn read_json(path: &Path) -> Result<Value, String> {
     }
 }
 
-fn read_text(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| format!("{} is not UTF-8 text", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -188,7 +188,7 @@ fn backup_once(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
+pub(crate) fn write_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
     backup_once(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;

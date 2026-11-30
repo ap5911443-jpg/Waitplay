@@ -12,6 +12,8 @@ use crate::account_sync;
 use crate::account_ui::{AccountUi, Notify};
 use crate::logins;
 use crate::placement::{self, Screen};
+use crate::pages;
+use waitplay_core::i18n::{self, Lang};
 use crate::{platform, wp_error, wp_info, wp_warn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -34,12 +36,17 @@ use waitplay_core::insights;
 use crate::island::{self, Act};
 use crate::sound;
 use crate::usage;
+use crate::hook_health;
+use crate::updater;
+use waitplay_core::update::Fetched;
 use wry::{WebView, WebViewBuilder};
 
 const WEBSITE: &str = "https://github.com/ap5911443-jpg/waitplay-website";
 const SUPPORT: &str = "https://github.com/ap5911443-jpg/waitplay-website/issues";
 const SETTINGS_HTML: &str = include_str!("../../assets/settings.html");
 const WIDGET_HTML: &str = include_str!("../../assets/mac_widget.html");
+/// How often (in 50 ms pointer wake-ups) a widget that follows the pointer or the window in front looks at where that is.
+const FOLLOW_POLL_EVERY: u32 = 6;
 /// The companion character, spliced into the page at its marker.
 const MASCOT_JS: &str = include_str!("../../assets/mascot.js");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,6 +85,10 @@ enum Ev {
     SoundChosen(Option<String>),
     /// The account's saved preferences, fetched on a worker thread after a sign-in: (account id, saved data or none, fetch worked).
     Prefs(String, Option<Value>, bool),
+    /// The answer of the update check (a worker thread asked GitHub).
+    Update(Fetched),
+    /// A reply typed into the island was handed to the agent's terminal: (session id, delivered).
+    Reply(String, bool),
     /// The pointer feed: time to look at where the mouse is relative to the widget (see `on_pointer`).
     Pointer,
 }
@@ -112,6 +123,12 @@ fn save_widget_anchor(anchor: Option<WidgetAnchor>) {
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// A light trackpad tap (Settings > General > Haptic feedback): Open Island does this when the island opens on hover.
+fn haptic_tap() {
+    use objc2_app_kit::{NSHapticFeedbackManager, NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer};
+    NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(NSHapticFeedbackPattern::Alignment, NSHapticFeedbackPerformanceTime::Now);
 }
 
 fn open_with_system(arg: &str) {
@@ -313,6 +330,12 @@ struct App {
     hotkey_map: Arc<Mutex<HashMap<u32, HotkeyAction>>>,
     shortcut_errors: [Option<String>; 2],
     screens: Vec<Screen>,
+    /// The language of the pages and the menu (the setting, with "System" resolved through macOS), and the displays that are connected.
+    lang: Lang,
+    display_infos: Vec<placement::DisplayInfo>,
+    /// Moves a widget that follows the pointer (or the window in front) only once the other display has held for a few looks.
+    follow: placement::FollowDebounce,
+    follow_polls: u32,
     ticks: u64,
     polling: bool,
     polling_perms: bool,
@@ -320,7 +343,9 @@ struct App {
     last_settings_state: Option<String>,
     /// (id, severity, message, hint)
     problems: Vec<(String, String, String, String)>,
-    update_detail: &'static str,
+    /// The hook health check and repair (see `hook_health`), and the update check (see `updater`).
+    doctor: hook_health::Doctor,
+    updater: updater::Updater,
     quitting: bool,
     /// The setup guide has been finished or skipped on this Mac (see [`account_sync::load_onboarded`]).
     onboarded: bool,
@@ -347,6 +372,7 @@ struct App {
 
 impl App {
     fn new(proxy: EventLoopProxy<Ev>, settings: Settings) -> App {
+        let lang = i18n::resolve(settings.language, &platform::system_language_tag());
         App {
             rt: Runtime { enabled: state::is_enabled(), ..Default::default() },
             settings,
@@ -363,13 +389,18 @@ impl App {
             hotkey_map: Arc::new(Mutex::new(HashMap::new())),
             shortcut_errors: [None, None],
             screens: Vec::new(),
+            lang,
+            display_infos: Vec::new(),
+            follow: placement::FollowDebounce::default(),
+            follow_polls: 0,
             ticks: 0,
             polling: false,
             polling_perms: false,
             last_widget_state: None,
             last_settings_state: None,
             problems: Vec::new(),
-            update_detail: "Automatic update checks arrive in a later release. New versions are published on the website.",
+            doctor: hook_health::Doctor::new(),
+            updater: updater::Updater::new(),
             quitting: false,
             onboarded: account_sync::load_onboarded(),
             logins: logins::Logins::default(),
@@ -392,6 +423,8 @@ impl App {
 
     fn init(&mut self, target: &EventLoopWindowTarget<Ev>) {
         self.screens = platform::screens();
+        self.display_infos = platform::display_infos();
+        self.remember_display_title();
         self.supervisor.ensure_bridge();
         self.create_tray();
         self.setup_hotkeys();
@@ -537,16 +570,23 @@ impl App {
             self.open_settings(target);
         }
         self.poll_permissions();
+        self.health_tick();
+        if self.ticks == 15 || self.ticks % 3600 == 0 {
+            self.check_updates(false);
+        }
         // agents that are already open show up as idle sessions; looked for while the widget or the settings can be seen
         if self.settings_win.is_some() || self.widget.as_ref().is_some_and(|w| w.shown && !w.fullscreen_hidden) {
             crate::discovery::on_tick(self.ticks);
         }
         if self.ticks % REFRESH_EVERY == 0 {
             self.refresh_runtime(false);
-            let now = platform::screens();
-            if now != self.screens {
+            self.update_language();
+            let (now, infos) = (platform::screens(), platform::display_infos());
+            if now != self.screens || infos != self.display_infos {
                 wp_info!("display configuration changed ({} -> {} displays)", self.screens.len(), now.len());
                 self.screens = now;
+                self.display_infos = infos;
+                self.remember_display_title();
                 self.refresh_widget_window(target);
             }
         }
@@ -563,8 +603,8 @@ impl App {
         self.supervisor.ensure_bridge();
         let wanted: Vec<(&'static str, &'static str)> = integrations::AGENTS
             .iter()
-            .filter_map(|a| match a.kind {
-                integrations::Kind::Watcher(cmd) if self.settings.watchers.iter().any(|w| w == a.id) && integrations::is_detected(a, &home()) => Some((a.id, cmd)),
+            .filter_map(|a| match a.kind.watcher_command() {
+                Some(cmd) if self.settings.watchers.iter().any(|w| w == a.id) && integrations::is_detected(a, &home()) => Some((a.id, cmd)),
                 _ => None,
             })
             .collect();
@@ -672,6 +712,9 @@ impl App {
         let key = self.rt.entertainment.clone().unwrap_or_else(|| self.settings.preferred_platform.clone());
         let label = menu_model::site_label(&key);
         let ctx = island::Context { platform: label, automation: self.rt.enabled, entertainment_open: self.rt.entertainment.is_some() };
+        let ne = self.settings.notification_events;
+        self.tracker.allowed = island::Allowed { started: ne.started, waiting: ne.waiting, done: ne.done, error: ne.error, ready: ne.ready };
+        self.tracker.quiet = self.quiet_sessions();
         let cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
         if cues.any() {
             self.play_for(cues, now);
@@ -749,7 +792,7 @@ impl App {
     }
 
     fn render_menu(&mut self, st: Status, title: &str) {
-        let entries = menu_model::build(st, title, self.rt.enabled, &self.rt.view, &self.detected_agents(), &self.settings);
+        let entries = menu_model::localized(menu_model::build(st, title, self.rt.enabled, &self.rt.view, &self.detected_agents(), &self.settings), self.lang);
         if entries == self.last_menu {
             return;
         }
@@ -757,7 +800,7 @@ impl App {
         match build_menu(&entries) {
             Ok(menu) => {
                 tray.set_menu(Some(Box::new(menu.clone())));
-                let _ = tray.set_tooltip(Some(format!("Vibe Play \u{2014} {}", title)));
+                let _ = tray.set_tooltip(Some(format!("Vibe Play \u{2014} {}", i18n::localize(self.lang, title))));
                 self.menu = Some(menu);
                 self.last_menu = entries;
             }
@@ -771,17 +814,20 @@ impl App {
             .view
             .sessions
             .iter()
-            .map(|r| {
-                let act = match r.act {
-                    Act::Working => "working",
-                    Act::Waiting => "waiting",
-                    Act::Done => "done",
-                    Act::Failed => "failed",
-                    Act::Idle => "idle",
-                };
-                json!({ "id": r.id, "name": r.name, "act": act, "since": r.since, "durMs": r.duration_ms, "terminal": r.terminal, "prompt": r.prompt, "project": r.project, "tool": r.tool, "at": r.at, "found": r.found })
-            })
+            .map(|r| status::row_json(r, self.row_can_reply(r)))
             .collect()
+    }
+
+    /// The first pending request for the widget page; `canReply`: the agent's terminal can be typed into from the question card.
+    fn perm_json(&self) -> Option<Value> {
+        let p = self.rt.perms.first()?;
+        let mut j = status::perm_json(p, self.rt.perms.len() - 1);
+        j["canReply"] = json!(self.rt.view.sessions.iter().find(|r| r.id == p.session_id).is_some_and(|r| self.row_can_reply(r)));
+        Some(j)
+    }
+
+    fn row_can_reply(&self, r: &status::SessionRow) -> bool {
+        crate::text_send::session_can_reply(crate::jump::Os::Mac, r.act, &r.term_env, &r.tty, r.pid != 0)
     }
 
     fn widget_state(&self, st: Status, title: &str, detail: &str) -> Value {
@@ -818,18 +864,21 @@ impl App {
             "enabled": self.rt.enabled,
             "compact": self.settings.widget_compact,
             "showStatus": self.settings.widget_show_status,
+            "lang": self.lang.code(),
             "corner": self.settings.widget_position.as_str(),
             "draggable": true,
             // the camera notch of the display the widget is on (points), so the page can start exactly as big as the hardware
             "notch": self.widget_screen().and_then(|s| platform::notch_size(s.frame.x, s.frame.y)).map(|(w, h)| json!({ "w": w, "h": h })),
             "since": view.working_since,
-            "perm": self.rt.perms.first().map(|p| json!({ "id": p.id, "agent": p.agent, "tool": p.tool, "summary": p.summary, "question": p.question, "options": p.options, "more": self.rt.perms.len() - 1 })),
+            "perm": self.perm_json(),
             "sessionList": rows,
             "ent": { "state": ent.state, "text": ent.text, "hint": ent.hint },
             "entOpen": self.rt.entertainment.is_some(),
             "toast": toast,
             "muted": self.settings.sound_muted,
             "mascot": { "on": self.settings.mascot, "intensity": self.settings.mascot_intensity.as_str(), "idle": self.settings.mascot_idle, "pointer": self.settings.mascot_pointer, "reduce": self.settings.reduce_motion },
+            "keepOpen": self.settings.keep_open_until_decision,
+            "haptic": self.settings.haptic_feedback,
         })
     }
 
@@ -862,6 +911,14 @@ impl App {
                             integrations::ClaudeState::Error(e) => json!({"state": "error", "detail": e, "canInstall": false, "howTo": ""}),
                         }
                     }
+                    integrations::Kind::CodexHooks(_) => crate::codex_install::integration_json(
+                        detected,
+                        &crate::codex_install::codex_dir(&h),
+                        &hook_exe,
+                        "Mac",
+                        self.settings.watchers.iter().any(|w| w == a.id),
+                        self.supervisor.watcher_error(a.id).as_deref(),
+                    ),
                     integrations::Kind::Watcher(_) => {
                         let on = self.settings.watchers.iter().any(|w| w == a.id);
                         if !detected {
@@ -877,7 +934,7 @@ impl App {
                     integrations::Kind::Hooks => crate::agent_hooks::integration_json(a.id, a.name, detected, &h, &hook_exe, "Mac"),
                     integrations::Kind::Manual(_) => json!({"state": "manual", "detail": "Connect it by adding hook commands.", "canInstall": false, "howTo": integrations::how_to(a, &hook_exe)}),
                 };
-                json!({"id": a.id, "name": a.name, "detected": detected, "activity": activity, "integration": integration})
+                json!({"id": a.id, "name": a.name, "detected": detected, "activity": activity, "integration": integration, "health": self.doctor.agent_json(a.id)})
             })
             .collect();
         Value::Array(list)
@@ -897,6 +954,13 @@ impl App {
             }
             if integ["state"] == "error" {
                 errors.push(json!({"id": format!("integration-{}", id), "severity": "error", "message": format!("{}: {}", a["name"].as_str().unwrap_or(id), integ["detail"].as_str().unwrap_or("")), "hint": "See the log file for details."}));
+            }
+        }
+        for b in self.doctor.banners(now_ms()) {
+            // an agent whose configuration cannot be read already has its own banner above
+            let dup = b["id"].as_str().and_then(|s| s.strip_prefix("hook-health-")).is_some_and(|id| errors.iter().any(|e| e["id"] == format!("integration-{}", id)));
+            if !dup {
+                errors.push(b);
             }
         }
         for (i, name) in ["Enable/Disable automation", "Show/Hide widget"].iter().enumerate() {
@@ -919,6 +983,7 @@ impl App {
             o.remove("watchers"); // internal
         }
         json!({
+            "lang": self.lang.code(),
             "settings": settings,
             "account": self.account.view(),
             "usage": usage::view(),
@@ -928,6 +993,7 @@ impl App {
                 "status": st.as_str(),
                 "bridge": { "connected": self.rt.bridge_ok },
                 "sessions": self.session_rows_json(),
+                "displays": placement::options_json(&self.display_options()),
                 "entertainment": { "open": self.rt.entertainment.is_some() },
                 "customSound": self.settings.sound_custom_file,
                 "errors": errors,
@@ -941,7 +1007,8 @@ impl App {
                 "logPath": crate::logging::log_path().display().to_string(),
                 "website": WEBSITE,
                 "supportUrl": SUPPORT,
-                "update": { "state": "unknown", "detail": self.update_detail },
+                "update": self.updater.view(),
+                "health": self.doctor.summary_json(),
             }
         })
     }
@@ -1004,7 +1071,7 @@ impl App {
         let proxy = self.proxy.clone();
         let webview = WebViewBuilder::new()
             .with_transparent(true)
-            .with_html(WIDGET_HTML.replace("/*@MASCOT@*/", MASCOT_JS))
+            .with_html(pages::localized_page(&WIDGET_HTML.replace("/*@MASCOT@*/", MASCOT_JS), self.lang))
             .with_accept_first_mouse(true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Widget, req.into_body()));
@@ -1016,14 +1083,91 @@ impl App {
         Ok(WidgetWin { webview, window, size: None, shown: false, fullscreen_hidden: false, drag: None, screen_origin: None })
     }
 
-    /// The widget stays on the display it was on; a first placement (or a vanished display) uses the display under the pointer.
+    /// The display the widget is on, as an index into the display list; `None` before its first placement and once it was unplugged.
+    fn widget_screen_index(&self) -> Option<usize> {
+        let o = self.widget.as_ref()?.screen_origin?;
+        self.screens.iter().position(|s| (s.frame.x, s.frame.y) == o)
+    }
+
+    fn pointer_display(&self) -> Option<usize> {
+        platform::cursor_logical().and_then(|(x, y)| placement::screen_at(&self.screens, x, y))
+    }
+
+    /// The display the setting asks for right now: automatic (the one with the camera notch, else the main one), the main one, one chosen
+    /// by id (unplugged: automatic), the one with the pointer or the one with the window in front.
+    fn wanted_display(&self) -> Option<usize> {
+        let choice = self.settings.widget_display.as_str();
+        let cursor = placement::follows(choice).then(|| self.pointer_display()).flatten();
+        let active = (choice == "active").then(|| platform::active_screen_index(&self.screens)).flatten();
+        placement::resolve_display(choice, &self.display_infos, cursor, active).filter(|&i| i < self.screens.len())
+    }
+
+    /// Puts the widget on a display: the one it is on when it follows the pointer or was dragged somewhere, else the one the setting asks
+    /// for (first placement, an unplugged display, a display that came back).
     fn pick_widget_screen(&mut self) {
-        let screens = self.screens.clone();
-        let Some(w) = self.widget.as_mut() else { return };
-        let known = w.screen_origin.and_then(|o| screens.iter().position(|s| (s.frame.x, s.frame.y) == o));
-        if known.is_none() {
-            let idx = platform::cursor_logical().and_then(|(x, y)| placement::screen_at(&screens, x, y)).unwrap_or(0);
-            w.screen_origin = screens.get(idx).map(|s| (s.frame.x, s.frame.y));
+        let current = self.widget_screen_index();
+        let keep = current.filter(|_| placement::follows(&self.settings.widget_display) || self.widget_anchor.is_some());
+        let idx = keep.or_else(|| self.wanted_display()).or_else(|| self.pointer_display()).unwrap_or(0);
+        let origin = self.screens.get(idx).map(|s| (s.frame.x, s.frame.y));
+        if let Some(w) = self.widget.as_mut() {
+            w.screen_origin = origin;
+        }
+    }
+
+    /// While the setting is the pointer's display or the active window's, moves the widget to the other display once it has held for a
+    /// moment (see `FollowDebounce`). Called on every pointer wake-up.
+    fn follow_display(&mut self) {
+        self.follow_polls = self.follow_polls.wrapping_add(1);
+        if self.follow_polls % FOLLOW_POLL_EVERY != 0 {
+            return;
+        }
+        let choice = self.settings.widget_display.as_str();
+        if !placement::follows(choice) || !self.widget.as_ref().is_some_and(|w| w.shown && w.drag.is_none() && !w.fullscreen_hidden) {
+            self.follow.reset();
+            return;
+        }
+        // no window in front (or only our own): the widget stays where it is
+        let wanted = if choice == "active" { platform::active_screen_index(&self.screens) } else { self.pointer_display() };
+        let Some(i) = self.follow.poll(self.widget_screen_index(), wanted) else { return };
+        let Some(origin) = self.screens.get(i).map(|s| (s.frame.x, s.frame.y)) else { return };
+        wp_info!("widget follows to display {}", i + 1);
+        if let Some(w) = self.widget.as_mut() {
+            w.screen_origin = Some(origin);
+        }
+        self.widget_anchor = None; // a dragged position belongs to the display it was dropped on
+        save_widget_anchor(None);
+        self.place_widget();
+    }
+
+    /// The picker's entries: every connected display, and the chosen one by its remembered name while it is unplugged.
+    fn display_options(&self) -> Vec<placement::DisplayOption> {
+        placement::display_options(&self.display_infos, &self.screens, &self.settings.widget_display, &self.settings.widget_display_title, false)
+    }
+
+    /// A chosen display is stored under the name it has now, so it is still listed by name while it is unplugged.
+    fn remember_display_title(&mut self) {
+        let choice = self.settings.widget_display.clone();
+        if waitplay_core::settings::DISPLAY_KEYWORDS.contains(&choice.as_str()) {
+            return;
+        }
+        let Some(title) = self.display_options().into_iter().find(|o| o.id == choice && o.available).map(|o| o.title) else { return };
+        if title != self.settings.widget_display_title {
+            self.settings.widget_display_title = title;
+            if let Err(e) = self.settings.save() {
+                wp_warn!("settings could not be saved: {}", e);
+            }
+        }
+    }
+
+    /// Follows the language setting, and macOS' own language while the setting is "System": the menu and both pages change with it.
+    fn update_language(&mut self) {
+        let lang = i18n::resolve(self.settings.language, &platform::system_language_tag());
+        if lang != self.lang {
+            wp_info!("language: {}", lang.code());
+            self.lang = lang;
+            self.last_menu.clear();
+            self.last_widget_state = None;
+            self.last_settings_state = None;
         }
     }
 
@@ -1185,7 +1329,7 @@ impl App {
             .map_err(|e| format!("window: {}", e))?;
         let proxy = self.proxy.clone();
         let webview = WebViewBuilder::new()
-            .with_html(SETTINGS_HTML)
+            .with_html(pages::localized_page(SETTINGS_HTML, self.lang))
             .with_accept_first_mouse(true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Settings, req.into_body()));
@@ -1382,6 +1526,40 @@ impl App {
         });
     }
 
+    /// "Send" in a reply box of the island: types the text into the terminal of the session (tmux, Ghostty, iTerm2, Terminal). Only
+    /// called for a click or Enter in the page; the text is checked here again (the page is not trusted), and the delivery runs off
+    /// the UI thread because it runs scripts.
+    fn send_text(&mut self, id: &str, text: &str) {
+        let text = match crate::text_send::sanitize(text) {
+            Ok(t) => t,
+            Err(why) => {
+                wp_warn!("reply refused: {}", why);
+                return;
+            }
+        };
+        let Some(r) = self.rt.view.sessions.iter().find(|r| r.id == id) else { return };
+        if !self.row_can_reply(r) {
+            wp_warn!("reply refused: session {} cannot be typed into", id);
+            return;
+        }
+        let (pid, cwd, tty, term_env) = (r.pid, r.cwd.clone(), r.tty.clone(), r.term_env.clone());
+        let (id, proxy) = (id.to_string(), self.proxy.clone());
+        let _ = std::thread::Builder::new().name("wp-send-text".into()).spawn(move || {
+            let ok = platform::send_text_to_session(pid, &cwd, &tty, &term_env, &text);
+            let _ = proxy.send_event(Ev::Reply(id, ok));
+        });
+    }
+
+    /// The page learns whether its reply arrived (a box that could not deliver says so).
+    fn on_reply(&mut self, id: &str, ok: bool) {
+        if !ok {
+            wp_warn!("reply to session {} could not be delivered", id);
+        }
+        if let Some(w) = self.widget.as_ref() {
+            let _ = w.webview.evaluate_script(&format!("window.wpWidget&&wpWidget.replied({},{})", Value::from(id), ok));
+        }
+    }
+
     fn open_entertainment(&mut self) {
         if self.account_gate() {
             return;
@@ -1502,6 +1680,20 @@ impl App {
         if self.settings.shortcuts != old.shortcuts {
             self.register_hotkeys();
         }
+        if self.settings.language != old.language {
+            self.update_language();
+        }
+        if self.settings.widget_display != old.widget_display {
+            // another display was chosen: a dragged position belonged to the old one
+            self.widget_anchor = None;
+            save_widget_anchor(None);
+            if let Some(w) = self.widget.as_mut() {
+                w.screen_origin = None;
+            }
+            self.follow.reset();
+            self.remember_display_title();
+            self.refresh_widget_window(target);
+        }
         if self.settings.show_widget != old.show_widget || self.settings.widget_position != old.widget_position {
             self.refresh_widget_window(target);
         }
@@ -1510,6 +1702,86 @@ impl App {
         }
         self.last_widget_state = None;
         self.last_menu.clear();
+        self.render();
+    }
+
+    // ── hook health, repair and the update check ────────────────────────────────────────────────────────────────────────
+
+    /// Looks at every agent's connection now (see `hook_health`).
+    fn refresh_health(&mut self) {
+        let (home, hook_exe) = (home(), paths::sibling_exe("waitplay-hook"));
+        let supervisor = &self.supervisor;
+        let watcher_error = |id: &str| supervisor.watcher_error(id);
+        let env = hook_health::Env { home: &home, hook_exe: &hook_exe, bridge_ok: self.rt.bridge_ok, watchers: &self.settings.watchers, watcher_error: &watcher_error };
+        self.doctor.refresh(&env);
+    }
+
+    /// Every 30 s: look, and repair by itself what the user connected and an update or a move broke (unless switched off in Settings).
+    fn health_tick(&mut self) {
+        if !self.doctor.due() {
+            return;
+        }
+        self.refresh_health();
+        if self.settings.auto_repair_hooks {
+            for id in self.doctor.plan_auto(now_ms()) {
+                wp_info!("hook health: repairing {} by itself", id);
+                self.repair_agent(&id);
+            }
+        }
+    }
+
+    fn repair_agent(&mut self, id: &str) {
+        if self.doctor.needs_chmod(id) {
+            if let Err(e) = hook_health::make_executable(&paths::sibling_exe("waitplay-hook")) {
+                wp_warn!("{}", e);
+            }
+        }
+        if self.doctor.needs_reconnect(id) {
+            self.install_integration(id, true);
+        } else {
+            self.refresh_health();
+        }
+    }
+
+    /// The Repair button: one agent, or (empty id) everything that can be repaired.
+    fn repair_hooks(&mut self, agent: &str) {
+        let ids = if agent.is_empty() { self.doctor.repairable_ids() } else { vec![agent.to_string()] };
+        for id in ids {
+            wp_info!("hook health: repairing {}", id);
+            self.repair_agent(&id);
+        }
+        self.last_settings_state = None;
+        self.render();
+    }
+
+    /// Sessions whose own terminal window is in front right now: a finish the user is looking at is not announced (Open Island's setting).
+    fn quiet_sessions(&self) -> std::collections::HashSet<String> {
+        let fg = platform::foreground_window();
+        if !self.settings.suppress_frontmost_notifications || fg == platform::NO_WINDOW {
+            return Default::default();
+        }
+        self.rt.view.sessions.iter().filter(|r| r.pid > 0 && platform::find_top_window_for_pid(r.pid) == fg).map(|r| r.id.clone()).collect()
+    }
+
+    /// An update check: the automatic one (once a day, if the setting is on) or the button. The answer arrives as `Ev::Update`.
+    fn check_updates(&mut self, manual: bool) {
+        let Some(etag) = self.updater.begin(manual, self.settings.update_checks, now_ms()) else { return };
+        let proxy = self.proxy.clone();
+        updater::fetch_async(etag, move |f| {
+            let _ = proxy.send_event(Ev::Update(f));
+        });
+        self.last_settings_state = None;
+        self.push_settings();
+    }
+
+    fn on_update(&mut self, fetched: Fetched) {
+        if let Some(r) = self.updater.finish(fetched, now_ms()) {
+            wp_info!("update check: {} is available", r.tag);
+            if self.settings.notifications {
+                self.tracker.notice("ready", format!("Vibe Play {} is available.", r.tag.trim_start_matches(['v', 'V'])), "Settings, About, has the release page.".into());
+            }
+        }
+        self.last_settings_state = None;
         self.render();
     }
 
@@ -1529,6 +1801,18 @@ impl App {
                     integrations::claude_remove(&path).map(|()| usage::on_claude_removed(&path))
                 }
             }
+            integrations::Kind::CodexHooks(_) => {
+                // connecting Codex means its hooks (approve and deny) and its watcher (turns); disconnecting removes both
+                crate::codex_install::apply(&home(), install, &paths::sibling_exe("waitplay-hook")).and_then(|()| {
+                    let mut list = self.settings.watchers.clone();
+                    list.retain(|w| w != id);
+                    if install {
+                        list.push(id.to_string());
+                    }
+                    self.settings.watchers = list;
+                    self.settings.save().map_err(|e| e.to_string())
+                })
+            }
             integrations::Kind::Watcher(_) => {
                 let mut list = self.settings.watchers.clone();
                 list.retain(|w| w != id);
@@ -1545,6 +1829,7 @@ impl App {
         match result {
             Ok(()) => {
                 wp_info!("{} {}", id, if install { "connected" } else { "disconnected" });
+                self.doctor.record(id, install);
                 self.clear_problem(&pid);
                 self.supervise();
             }
@@ -1553,6 +1838,7 @@ impl App {
                 self.problem(&pid, "error", &format!("Could not {} {}.", if install { "connect" } else { "disconnect" }, spec.name), &e);
             }
         }
+        self.refresh_health();
         self.last_settings_state = None;
         self.render();
     }
@@ -1562,6 +1848,7 @@ impl App {
         let str_of = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match str_of("t").as_str() {
             "ready" => {
+                self.refresh_health();
                 self.last_settings_state = None;
                 self.push_settings();
             }
@@ -1605,10 +1892,17 @@ impl App {
                 }
                 let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn().map(|mut c| std::thread::spawn(move || c.wait()));
             }
-            "checkUpdates" => {
+            "checkUpdates" => self.check_updates(true),
+            "openUpdate" => {
+                // the page comes from the validated release (or the project's releases list), never from the settings page
+                open_with_system(&self.updater.page_url());
+            }
+            "checkHealth" => {
+                self.refresh_health();
                 self.last_settings_state = None;
                 self.push_settings();
             }
+            "repairHooks" => self.repair_hooks(&str_of("agent")),
             "openEntertainment" => self.open_entertainment(),
             "openAccount" => self.open_account(target),
             "setName" | "signOut" | "signOutOthers" | "revokeDevice" => self.on_account_ipc(body),
@@ -1719,6 +2013,11 @@ impl App {
             }
             "openEntertainment" => self.open_entertainment(),
             "hideEntertainment" => self.hide_entertainment(),
+            "haptic" => {
+                if self.settings.haptic_feedback {
+                    haptic_tap();
+                }
+            }
             "toggleMute" => {
                 let muted = !self.settings.sound_muted;
                 self.apply_settings_patch(&json!({ "soundMuted": muted }), target);
@@ -1731,6 +2030,10 @@ impl App {
             "focusSession" => {
                 let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                 self.focus_session(&id);
+            }
+            "sendText" => {
+                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                self.send_text(&text("id"), &text("text"));
             }
             other => wp_warn!("widget page sent an unknown message {:?}", other),
         }
@@ -1918,7 +2221,12 @@ pub fn run() -> Result<(), String> {
             Event::UserEvent(Ev::Permissions(body)) => app.on_permissions(body),
             Event::UserEvent(Ev::SoundChosen(file)) => app.on_sound_chosen(file, target),
             Event::UserEvent(Ev::Prefs(id, data, ok)) => app.on_prefs(id, data, ok, target),
-            Event::UserEvent(Ev::Pointer) => app.on_pointer(),
+            Event::UserEvent(Ev::Update(f)) => app.on_update(f),
+            Event::UserEvent(Ev::Reply(id, ok)) => app.on_reply(&id, ok),
+            Event::UserEvent(Ev::Pointer) => {
+                app.follow_display();
+                app.on_pointer();
+            }
             Event::UserEvent(Ev::Ipc(Target::Settings, body)) => app.on_settings_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Widget, body)) => app.on_widget_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Account, body)) => app.on_account_ipc(&body),

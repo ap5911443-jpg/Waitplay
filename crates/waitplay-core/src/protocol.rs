@@ -205,6 +205,10 @@ pub struct AgentSessionInfo {
     /// even though no hook has fired for it. Cleared when its process is gone or the agent says the session ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discovered: bool,
+    /// What the bridge knows about a Claude Code session beyond its status (prompt, last answer, subagents, tasks, branch; see
+    /// `claude::ClaudeMeta`). Local only, like `cwd`: it never leaves the machine and is never written to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<crate::claude::ClaudeMeta>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

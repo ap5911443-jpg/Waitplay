@@ -60,6 +60,7 @@ pub fn sanitize_session(session: &AgentSessionInfo) -> AgentSessionInfo {
     out.pid = None;
     out.tty = None;
     out.term_env = None;
+    out.claude = None; // prompts and answers say what the user works on
     out
 }
 

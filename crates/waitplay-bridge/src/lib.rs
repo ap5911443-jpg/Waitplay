@@ -1,5 +1,6 @@
 //! Vibe Play bridge: tracks coding-agent sessions over HTTP + WebSocket on 127.0.0.1, and serves the companion web UI.
 
+pub mod claude_book;
 pub mod discovered;
 pub mod bridge;
 pub mod event_validator;

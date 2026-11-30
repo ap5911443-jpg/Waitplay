@@ -32,8 +32,8 @@ string_enum!(WidgetPosition { TopRight => "top-right", TopCenter => "top-center"
 pub const DEFAULT_WIDGET_POSITION: WidgetPosition = if cfg!(any(windows, target_os = "macos")) { WidgetPosition::TopCenter } else { WidgetPosition::BottomRight };
 string_enum!(MascotIntensity { Subtle => "subtle", Playful => "playful" } default Subtle);
 string_enum!(OnFinish { Hide => "hide", Close => "close" } default Hide);
-/// The language of every page and menu: `system` follows the operating system (see `crate::i18n`), the others are the languages
-/// Open Island ships. A new language needs its table in `i18n.rs` and in `crates/waitplay-app/assets/i18n.js`.
+// The language of every page and menu: `system` follows the operating system (see `crate::i18n`), the others are the languages
+// Open Island ships. A new language needs its table in `i18n.rs` and in `crates/waitplay-app/assets/i18n.js`.
 string_enum!(Language { System => "system", En => "en", ZhHans => "zh-Hans", ZhHant => "zh-Hant" } default System);
 
 /// Which display the widget is on: `auto` (the display with the camera notch, else the main display, as Open Island does), `main`,
@@ -129,6 +129,18 @@ pub struct Settings {
     pub mascot_idle: bool,
     pub mascot_pointer: bool,
     pub reduce_motion: bool,
+    /// Hook automation: Vibe Play repairs an agent's hooks by itself when the app moved or an agent update removed them (only for agents
+    /// the user connected), and checks GitHub for a newer release about once a day (it only tells, never downloads).
+    pub auto_repair_hooks: bool,
+    pub update_checks: bool,
+    /// Open Island's behaviour switches: a pending permission or question keeps the island open until it is answered; a finished task is
+    /// not announced while its own terminal is in front; a light trackpad tap when the island opens on hover (macOS).
+    pub keep_open_until_decision: bool,
+    pub suppress_frontmost_notifications: bool,
+    pub haptic_feedback: bool,
+    /// Which events may show a notification (on top of the master switch `notifications`), and whether Codex's rate limits are shown in Usage.
+    pub notification_events: NotificationEvents,
+    pub show_codex_usage: bool,
 }
 
 /// Built-in sounds (synthesized by the app, so nothing to license): `classic` is the system alert sound on a Mac.
@@ -143,6 +155,17 @@ pub struct SoundEvents {
     pub all_done: bool,
     pub error: bool,
     pub opened: bool,
+}
+
+/// Which kinds of island notification are allowed. `done` covers one agent finishing and every agent having finished.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEvents {
+    pub started: bool,
+    pub waiting: bool,
+    pub done: bool,
+    pub error: bool,
+    pub ready: bool,
 }
 
 /// `custom.<ext>` with a supported extension: the only file name `sound_custom_file` may hold.
@@ -182,6 +205,13 @@ impl Default for Settings {
             mascot_idle: true,
             mascot_pointer: true,
             reduce_motion: false,
+            auto_repair_hooks: true,
+            update_checks: true,
+            keep_open_until_decision: false,
+            suppress_frontmost_notifications: true,
+            haptic_feedback: false,
+            notification_events: NotificationEvents { started: true, waiting: true, done: true, error: true, ready: true },
+            show_codex_usage: true,
         }
     }
 }
@@ -252,6 +282,33 @@ impl Settings {
         boolean!("mascotIdle", self.mascot_idle);
         boolean!("mascotPointer", self.mascot_pointer);
         boolean!("reduceMotion", self.reduce_motion);
+        boolean!("autoRepairHooks", self.auto_repair_hooks);
+        boolean!("updateChecks", self.update_checks);
+        boolean!("keepOpenUntilDecision", self.keep_open_until_decision);
+        boolean!("suppressFrontmostNotifications", self.suppress_frontmost_notifications);
+        boolean!("hapticFeedback", self.haptic_feedback);
+        boolean!("showCodexUsage", self.show_codex_usage);
+        if let Some(v) = obj.get("notificationEvents") {
+            match v.as_object() {
+                Some(m) => {
+                    for (k, val) in m {
+                        let slot = match k.as_str() {
+                            "started" => Some(&mut self.notification_events.started),
+                            "waiting" => Some(&mut self.notification_events.waiting),
+                            "done" => Some(&mut self.notification_events.done),
+                            "error" => Some(&mut self.notification_events.error),
+                            "ready" => Some(&mut self.notification_events.ready),
+                            _ => None,
+                        };
+                        match (slot, val.as_bool()) {
+                            (Some(s), Some(b)) => *s = b,
+                            _ => rejected.push(format!("notificationEvents.{}", k)),
+                        }
+                    }
+                }
+                None => rejected.push("notificationEvents".into()),
+            }
+        }
         for (key, ok) in [("notificationSecs", 2..=15u64), ("soundVolume", 0..=100u64)] {
             if let Some(v) = obj.get(key) {
                 match v.as_u64().filter(|n| ok.contains(n)) {
@@ -584,5 +641,38 @@ mod display_language_tests {
         let mut b = Settings::default();
         assert!(b.apply_patch(&a.to_json()).is_empty());
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod hook_update_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn automation_and_behaviour_switches_default_to_open_islands_choices() {
+        let s = Settings::default();
+        assert!(s.auto_repair_hooks && s.update_checks && s.suppress_frontmost_notifications && s.show_codex_usage);
+        assert!(!s.keep_open_until_decision && !s.haptic_feedback);
+        assert_eq!(s.notification_events, NotificationEvents { started: true, waiting: true, done: true, error: true, ready: true });
+        let j = s.to_json();
+        assert_eq!((j["autoRepairHooks"].as_bool(), j["updateChecks"].as_bool(), j["notificationEvents"]["waiting"].as_bool()), (Some(true), Some(true), Some(true)));
+    }
+
+    #[test]
+    fn the_new_switches_and_notification_kinds_are_validated_individually() {
+        let mut s = Settings::default();
+        assert!(s.apply_patch(&json!({"autoRepairHooks": false, "updateChecks": false, "keepOpenUntilDecision": true, "hapticFeedback": true, "showCodexUsage": false, "suppressFrontmostNotifications": false, "notificationEvents": {"started": false, "error": false}})).is_empty());
+        assert!(!s.auto_repair_hooks && !s.update_checks && s.keep_open_until_decision && s.haptic_feedback && !s.show_codex_usage && !s.suppress_frontmost_notifications);
+        assert_eq!(s.notification_events, NotificationEvents { started: false, waiting: true, done: true, error: false, ready: true });
+        let mut bad = s.apply_patch(&json!({"updateChecks": "yes", "notificationEvents": {"nope": true, "done": 3}}));
+        bad.sort();
+        assert_eq!(bad, ["notificationEvents.done", "notificationEvents.nope", "updateChecks"]);
+        assert!(!s.update_checks, "a rejected value changes nothing");
+        assert_eq!(s.apply_patch(&json!({"notificationEvents": 1})), ["notificationEvents"]);
+        // what this version writes it reads back
+        let mut back = Settings::default();
+        assert!(back.apply_patch(&s.to_json()).is_empty());
+        assert_eq!(back, s);
     }
 }

@@ -92,7 +92,7 @@ pub trait Host {
 // ------------------------------------------------------------------------------------------------------------- recognising hosts
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     AppleTerminal,
     ITerm,
     Ghostty,
@@ -109,7 +109,7 @@ enum Kind {
 const JETBRAINS_EXES: [&str; 11] = ["idea", "pycharm", "webstorm", "goland", "clion", "rubymine", "phpstorm", "rider", "rustrover", "datagrip", "studio"];
 
 /// What kind of application `host` is: a bundle identifier on macOS, the executable's file stem on Windows.
-fn kind_of(os: Os, host: &str) -> Kind {
+pub fn kind_of(os: Os, host: &str) -> Kind {
     match os {
         Os::Mac => match host {
             "com.apple.Terminal" => Kind::AppleTerminal,
@@ -149,7 +149,7 @@ fn kind_of(os: Os, host: &str) -> Kind {
 }
 
 /// The hosting application as far as the environment of the agent says it (a multiplexer hides it from the process tree).
-fn host_from_env(os: Os, env: &TermEnv) -> Option<String> {
+pub fn host_from_env(os: Os, env: &TermEnv) -> Option<String> {
     let get = |k: &str| env.get(k).and_then(|v| clean(k, v));
     match os {
         Os::Mac => {
@@ -189,7 +189,7 @@ fn host_from_env(os: Os, env: &TermEnv) -> Option<String> {
 }
 
 /// `host` when it is a terminal or editor we know, otherwise what the environment points at (else `host` itself).
-fn effective_host(os: Os, host: &str, env: &TermEnv) -> String {
+pub fn effective_host(os: Os, host: &str, env: &TermEnv) -> String {
     if kind_of(os, host) != Kind::Other {
         return host.to_string();
     }
@@ -199,7 +199,7 @@ fn effective_host(os: Os, host: &str, env: &TermEnv) -> String {
 // --------------------------------------------------------------------------------------------------------------------- validation
 
 /// A terminal device ("/dev/ttys003", or "ttys003" as `ps` prints it) in its "/dev/..." form; `None` for anything else.
-fn valid_tty(tty: &str) -> Option<String> {
+pub fn valid_tty(tty: &str) -> Option<String> {
     let t = tty.trim();
     if t.is_empty() || t.len() > 40 || !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.')) || t.contains("..") {
         return None;
@@ -230,7 +230,7 @@ fn valid_dir(os: Os, dir: &str) -> Option<String> {
 }
 
 /// `s` as an AppleScript string literal: backslash and double quote escaped, which is all a literal needs.
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -282,12 +282,12 @@ fn ghostty_script(terminal: Option<&str>, cwd: Option<&str>) -> String {
 
 // ------------------------------------------------------------------------------------------------------------------- the plan
 
-fn argv(items: &[&str]) -> Vec<String> {
+pub fn argv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
 /// A tmux command, run directly or inside a WSL distribution.
-fn tmux_cmd(wsl: Option<&str>, socket: Option<&str>, args: &[&str]) -> Cmd {
+pub fn tmux_cmd(wsl: Option<&str>, socket: Option<&str>, args: &[&str]) -> Cmd {
     let mut a: Vec<String> = Vec::new();
     if let Some(d) = wsl {
         a.extend(argv(&["-d", d, "--exec", "tmux"]));

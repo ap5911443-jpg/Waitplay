@@ -180,6 +180,12 @@ pub fn localize(lang: Lang, text: &str) -> String {
     }
 }
 
+/// The rows of the native table: (English, Simplified, Traditional). The page table (`crates/waitplay-app/assets/i18n.js`) holds every
+/// one of them with the same texts, so the tray menu and the pages never disagree; a test in the app crate checks that.
+pub fn rows() -> &'static [(&'static str, &'static str, &'static str)] {
+    TABLE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

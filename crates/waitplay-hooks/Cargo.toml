@@ -12,5 +12,5 @@ path = "src/main.rs"
 [dependencies]
 waitplay-core.workspace = true
 serde_json.workspace = true
-# Codex and OpenCode keep their state in SQLite; the watchers read it. Bundled so no system library is needed.
+# OpenCode keeps its state in SQLite; its watcher reads it. Bundled so no system library is needed.
 rusqlite = { version = "0.43", features = ["bundled"] }

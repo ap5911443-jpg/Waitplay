@@ -365,18 +365,117 @@ impl crate::jump::Host for WinHost {
     }
 }
 
-/// Brings the place of the agent running as `pid` to the front: the window of the terminal (a terminal's tabs share one window, so
-/// the window, not the tab; WezTerm and tmux or Zellij in WSL select their pane), the project's window of a code editor. A session
-/// that runs inside WSL has a Linux process id, which says nothing here: its terminal is found by its executable. `false` when
-/// nothing could be brought forward.
-pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
+/// The window of the application hosting the agent running as `pid` (`NO_WINDOW` when none) and that application's executable name. A
+/// session that runs inside WSL has a Linux process id, which says nothing here: its terminal is found by its executable.
+fn session_host(pid: u32, term_env: &waitplay_core::term_env::TermEnv) -> (WindowId, String) {
     let in_wsl = term_env.contains_key("wslDistro");
     let mut window = if in_wsl { NO_WINDOW } else { find_top_window_for_pid(pid) };
     if window == NO_WINDOW && (in_wsl || term_env.contains_key("wtSession")) {
         window = first_window_of_stem("windowsterminal");
     }
     let host = if window == NO_WINDOW { String::new() } else { process_stem(window_pid(window)).unwrap_or_default() };
+    (window, host)
+}
+
+/// Brings the place of the agent running as `pid` to the front: the window of the terminal (a terminal's tabs share one window, so
+/// the window, not the tab; WezTerm and tmux or Zellij in WSL select their pane), the project's window of a code editor. `false` when
+/// nothing could be brought forward.
+pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv) -> bool {
+    let (window, host) = session_host(pid, term_env);
     crate::jump::execute(crate::jump::Os::Windows, term_env, cwd, "", &host, &mut WinHost { window })
+}
+
+/// The Windows half of sending text (see `text_send.rs`).
+struct WinSend<'a> {
+    cwd: &'a str,
+    term_env: &'a waitplay_core::term_env::TermEnv,
+    window: WindowId,
+    host: String,
+}
+
+impl crate::text_send::Host for WinSend<'_> {
+    fn run(&mut self, cmd: &crate::jump::Cmd) -> Option<String> {
+        let tool = crate::jump::resolve_tool(crate::jump::Os::Windows, cmd.tool)?;
+        crate::jump::run_capture(&tool, &cmd.args, std::time::Duration::from_secs(5))
+    }
+
+    fn applescript(&mut self, _script: &str) -> Option<String> {
+        None
+    }
+
+    /// Brings the terminal window forward and types into it, but only once that window really is in front: keys typed while another
+    /// window has the focus would go to that window.
+    fn keystrokes(&mut self, keys: &[crate::text_send::Key]) -> bool {
+        if self.window == NO_WINDOW || !is_window(self.window) || window_pid(self.window) == current_pid() {
+            return false;
+        }
+        if !crate::jump::execute(crate::jump::Os::Windows, self.term_env, self.cwd, "", &self.host, &mut WinHost { window: self.window }) {
+            return false;
+        }
+        let target_pid = window_pid(self.window);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            let front = foreground_window();
+            if front == self.window || (front != NO_WINDOW && window_pid(front) == target_pid) {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        // let the terminal settle after the switch
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        type_keys(keys)
+    }
+}
+
+/// Types `keys` into the window in front.
+fn type_keys(keys: &[crate::text_send::Key]) -> bool {
+    use crate::text_send::Key;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_RETURN, VK_SHIFT,
+    };
+    let ev = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    };
+    let mut events: Vec<INPUT> = Vec::with_capacity(keys.len() * 2 + 4);
+    for k in keys {
+        match *k {
+            Key::Unit(u) => {
+                events.push(ev(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE));
+                events.push(ev(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+            Key::NewLine => {
+                events.push(ev(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0)));
+                events.push(ev(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0)));
+                events.push(ev(VK_RETURN, 0, KEYEVENTF_KEYUP));
+                events.push(ev(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+            }
+            Key::Enter => {
+                events.push(ev(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0)));
+                events.push(ev(VK_RETURN, 0, KEYEVENTF_KEYUP));
+            }
+        }
+    }
+    // in batches, so a long reply does not overflow the input queue
+    for chunk in events.chunks(64) {
+        // SAFETY: `chunk` is a slice of fully initialised INPUT structures and the size is that of one of them
+        let sent = unsafe { SendInput(chunk, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != chunk.len() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: through its multiplexer pane or terminal when
+/// that can name the pane, otherwise by bringing its window forward and typing. `false` when it could not be delivered.
+pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, text: &str) -> bool {
+    let (window, host) = session_host(pid, term_env);
+    let mut h = WinSend { cwd, term_env, window, host: host.clone() };
+    crate::text_send::execute(crate::jump::Os::Windows, term_env, "", &host, text, &mut h)
 }
 
 pub fn find_window_for_agent(agent_name: &str) -> WindowId {
@@ -999,6 +1098,9 @@ impl Drop for ForegroundWatcher {
 
 // ------------------------------------------------------------------------------------------------------------------- displays
 
+#[path = "windows_display.rs"]
+mod windows_display;
+pub use self::windows_display::{active_screen_index, display_infos, system_language_tag};
 pub use self::displays::{cursor_logical, screens, to_physical};
 
 /// The display list in the units `placement` works in, for the tray app (same contract as `macos.rs`: primary display first).

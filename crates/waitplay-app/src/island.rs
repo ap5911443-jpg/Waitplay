@@ -72,6 +72,36 @@ pub struct Context<'a> {
     pub entertainment_open: bool,
 }
 
+/// Which kinds of toast may be shown (the user's per-event notification switches). A `done` toast covers one session finishing and all of
+/// them having finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    pub started: bool,
+    pub waiting: bool,
+    pub done: bool,
+    pub error: bool,
+    pub ready: bool,
+}
+
+impl Default for Allowed {
+    fn default() -> Self {
+        Allowed { started: true, waiting: true, done: true, error: true, ready: true }
+    }
+}
+
+impl Allowed {
+    fn permits(self, kind: &str) -> bool {
+        match kind {
+            "started" => self.started,
+            "waiting" => self.waiting,
+            "done" | "alldone" => self.done,
+            "error" => self.error,
+            "ready" => self.ready,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Tracker {
     primed: bool,
@@ -89,6 +119,11 @@ pub struct Tracker {
     opened_pending: bool,
     queue: VecDeque<Toast>,
     current: Option<(Toast, i64)>,
+    /// The toast kinds the user allows. Set by the app before each observation.
+    pub allowed: Allowed,
+    /// Sessions whose own terminal is in front right now: their finish is not announced (Open Island's "suppress when frontmost"). Set by the
+    /// app before each observation; empty when that setting is off.
+    pub quiet: std::collections::HashSet<String>,
 }
 
 impl Tracker {
@@ -118,7 +153,7 @@ impl Tracker {
                         self.started.push(s.name.clone());
                     }
                 }
-                (true, Act::Done) => self.done.push(s.name.clone()),
+                (true, Act::Done) if !self.quiet.contains(&s.id) => self.done.push(s.name.clone()),
                 (true, Act::Failed) => self.failed.push(s.name.clone()),
                 _ => {}
             }
@@ -209,6 +244,9 @@ impl Tracker {
         }
         if notifications {
             for (kind, title, body) in toasts {
+                if !self.allowed.permits(kind) {
+                    continue;
+                }
                 self.next_id += 1;
                 self.queue.push_back(Toast { id: self.next_id, kind, title, body });
                 while self.queue.len() > QUEUE_MAX {
@@ -217,6 +255,15 @@ impl Tracker {
             }
         }
         cues
+    }
+
+    /// A one-off message that is not about a session (the update notice). Shown like a toast, in turn; not subject to the per-event switches.
+    pub fn notice(&mut self, kind: &'static str, title: String, body: String) {
+        self.next_id += 1;
+        self.queue.push_back(Toast { id: self.next_id, kind, title, body });
+        while self.queue.len() > QUEUE_MAX {
+            self.queue.pop_front();
+        }
     }
 
     fn advance(&mut self, now: i64, toast_secs: u32) {
@@ -472,5 +519,61 @@ mod tests {
         assert!(!cues.any(), "waiting is a notification, not a sound");
         let t = tr.toast().unwrap();
         assert_eq!((t.kind, t.title.as_str(), t.body.as_str()), ("waiting", "Claude Code needs you.", "Claude needs your permission to use Bash"));
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn s(id: &str, name: &str, act: Act) -> Sess {
+        Sess { id: id.into(), name: name.into(), act, prompt: String::new() }
+    }
+    fn ctx() -> Context<'static> {
+        Context { platform: "Instagram", automation: true, entertainment_open: false }
+    }
+    fn titles(tr: &mut Tracker) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut t = 100_000;
+        for _ in 0..8 {
+            if let Some(x) = tr.toast() {
+                out.push(x.title.clone());
+            }
+            t += 6_000;
+            tr.tick(t, 5);
+        }
+        out.dedup();
+        out
+    }
+    fn run(tr: &mut Tracker, steps: &[(i64, Vec<Sess>)]) {
+        for (t, list) in steps {
+            tr.observe(*t, list, &ctx(), 5, true);
+        }
+    }
+
+    #[test]
+    fn a_switched_off_kind_shows_no_toast_but_the_others_do() {
+        let mut tr = Tracker::new();
+        tr.allowed.started = false;
+        run(&mut tr, &[(0, vec![]), (10, vec![s("a", "Claude Code", Act::Working)]), (2_000, vec![s("a", "Claude Code", Act::Working)]), (3_000, vec![s("a", "Claude Code", Act::Done)]), (5_000, vec![s("a", "Claude Code", Act::Done)])]);
+        assert_eq!(titles(&mut tr), ["Claude Code finished its task."]);
+    }
+
+    #[test]
+    fn the_finish_of_a_session_whose_terminal_is_in_front_is_not_announced() {
+        let mut tr = Tracker::new();
+        run(&mut tr, &[(0, vec![]), (10, vec![s("a", "Claude Code", Act::Working)]), (2_000, vec![s("a", "Claude Code", Act::Working)])]);
+        tr.quiet.insert("a".into());
+        run(&mut tr, &[(3_000, vec![s("a", "Claude Code", Act::Done)]), (5_000, vec![s("a", "Claude Code", Act::Done)])]);
+        let all = titles(&mut tr);
+        assert!(all.iter().all(|t| !t.contains("finished")), "{:?}", all);
+    }
+
+    #[test]
+    fn a_notice_is_shown_in_turn_whatever_the_switches_say() {
+        let mut tr = Tracker::new();
+        tr.allowed = Allowed { started: false, waiting: false, done: false, error: false, ready: false };
+        tr.notice("ready", "Vibe Play 0.3.0 is available.".into(), "Open Settings, About.".into());
+        assert_eq!(titles(&mut tr), ["Vibe Play 0.3.0 is available."]);
     }
 }

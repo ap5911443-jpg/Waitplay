@@ -33,7 +33,13 @@ up yourself to send an SMS through Twilio, and, **only if you choose to create a
    the account in a database where every user can read only their own rows (Row Level Security). **Delete account** in the Account
    window removes the account and all of its rows; **Sign out** removes the local sign-in.
 
-Nothing else. In particular Vibe Play does not check for updates, report crashes or measure usage. **Only if you create an account
+5. **api.github.com, the update check (switch in Settings, About; on by default).** About once a day, and when you press *Check for
+   updates*, Vibe Play asks `https://api.github.com/repos/ap5911443-jpg/Waitplay/releases/latest` whether a newer release exists.
+   Sent: an HTTPS request with the user agent `VibePlay/<version>` (no token, cookie, account or machine id; GitHub sees your IP
+   address like any website). Vibe Play only compares the version and, on request, opens the release page in your browser; it never
+   downloads or runs anything. What it remembers is `update-check.json` (time of the last check, GitHub's ETag, the newest version).
+
+Nothing else. In particular Vibe Play does not report crashes or measure usage. **Only if you create an account
 or sign in** (optional, see below), Vibe Play also talks to its Supabase project at `gvuqncuejklrsaaphsrq.supabase.co` over HTTPS,
 and, for Google sign-in, your browser talks to Google and Supabase.
 

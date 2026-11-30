@@ -52,7 +52,19 @@ files `gh attestation verify <file> --repo ap5911443-jpg/waitplay-website`.
 
 ## Updates
 
-Vibe Play has **no automatic updater** today: it makes no network request to check for updates (the *Check for updates* button only
-refreshes the page, and says so). Users update by installing the newer DMG or setup file over the old one. If an updater is added
-it must be opt-in, use HTTPS only, and verify a signature before installing (Sparkle with EdDSA on macOS; a signed installer on
-Windows), and `docs/PRIVACY.md` must be updated at the same time.
+Vibe Play has **no automatic updater**: it never downloads or installs anything. It has an **update check** (`waitplay_core::update`,
+`crates/waitplay-app/src/updater.rs`): about once a day, and on *Settings, About, Check for updates*, it asks
+`https://api.github.com/repos/ap5911443-jpg/Waitplay/releases/latest` (no token; conditional request, so an unchanged release costs
+nothing against GitHub's rate limit; it backs off for 15 min to 2 h when GitHub says the limit is reached). If the release's tag is a
+newer version than the running app, About says so and *View release* opens the release page in the browser; one quiet notice appears in
+the island, once per version. The switch is Settings, About, *Check for updates automatically*.
+
+What a release must look like for the check to work:
+
+- the tag is the version with a leading `v` (`v0.3.0`; `0.3.0` also works), newer than `[workspace.package] version` in `Cargo.toml`;
+- the release is **published** (not a draft) and not marked pre-release (`releases/latest` skips both);
+- its page is on `github.com/ap5911443-jpg/Waitplay/releases` (the app opens nothing else).
+
+Users update by installing the newer DMG or setup file over the old one. If a real updater is ever added it must use HTTPS only and
+verify a signature before installing (Sparkle with EdDSA on macOS; a signed installer on Windows), and `docs/PRIVACY.md` must be
+updated at the same time.

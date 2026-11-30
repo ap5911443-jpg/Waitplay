@@ -60,6 +60,7 @@ pub use self::other::*;
 //   pub fn find_top_window_for_pid(pid: u32) -> WindowId      // port of ParentWindowTracker.FindTopWindowForPid
 //   pub fn find_window_for_agent(agent_name: &str) -> WindowId// port of ParentWindowTracker.FindWindowForAgent
 //   pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &TermEnv) -> bool // bring the place of the agent running as `pid` to the front: the exact terminal tab/pane or editor window where the terminal allows it, else the hosting window (the decisions live in `crate::jump`)
+//   pub fn send_text_to_session(pid: u32, cwd: &str, tty: &str, term_env: &TermEnv, text: &str) -> bool // type `text` and Enter into the terminal of the agent running as `pid` (multiplexer pane, the terminal's own scripting, or on Windows the focused window); the decisions live in `crate::text_send`
 //   pub fn work_area() -> Rect                                // primary monitor work area (excludes the taskbar), physical px
 //   pub fn cursor_position() -> (i32, i32)                    // physical px
 //   pub fn attach_parent_console()                            // so `waitplay --toggle` can print into the invoking shell

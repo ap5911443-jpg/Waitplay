@@ -9,10 +9,14 @@ mod agent_hooks;
 mod account_sync;
 #[cfg(any(target_os = "macos", windows))]
 mod account_ui;
+#[cfg(any(target_os = "macos", windows, test))]
+mod codex_install;
 mod cli;
 mod companion;
 #[cfg(any(target_os = "macos", windows, test))]
 mod discovery;
+#[cfg(any(target_os = "macos", windows))]
+mod hook_health;
 mod logging;
 #[cfg(any(target_os = "macos", windows))]
 mod logins;
@@ -23,9 +27,13 @@ mod island;
 #[cfg(any(target_os = "macos", windows, test))]
 mod jump;
 #[cfg(any(target_os = "macos", windows, test))]
+mod text_send;
+#[cfg(any(target_os = "macos", windows, test))]
 mod sound;
 #[cfg(any(target_os = "macos", test))]
 mod mac;
+#[cfg(any(target_os = "macos", windows, test))]
+mod pages;
 mod platform;
 #[cfg(any(target_os = "macos", windows, test))]
 mod placement;
@@ -34,6 +42,8 @@ mod single_instance;
 mod sites;
 #[cfg(any(target_os = "macos", windows, test))]
 mod usage;
+#[cfg(any(target_os = "macos", windows))]
+mod updater;
 #[cfg(windows)]
 mod win;
 // The older floating widget UI: still the `--dock` side store; the tray app replaced it on Windows and macOS

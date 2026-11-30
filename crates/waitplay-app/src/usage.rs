@@ -261,8 +261,9 @@ pub enum Install {
     KeptCustom,
 }
 
-pub fn claude_settings_file(home: &Path) -> PathBuf {
-    home.join(".claude").join("settings.json")
+/// Claude Code's `settings.json` in its configuration folder.
+pub fn claude_settings_file(claude_dir: &Path) -> PathBuf {
+    claude_dir.join("settings.json")
 }
 
 /// The command line for Claude Code's shell: double quotes with forward slashes on Windows (Git Bash and cmd accept both), single
@@ -385,7 +386,7 @@ pub fn enable_claude() -> Result<Install, String> {
     if !exe.is_file() {
         return Err(format!("waitplay-hook was not found at {}", exe.display()));
     }
-    let r = statusline_install(&claude_settings_file(&Paths::system().home), &exe);
+    let r = statusline_install(&claude_settings_file(&Paths::system().claude_dir), &exe);
     refresh();
     r
 }
@@ -394,6 +395,8 @@ pub fn enable_claude() -> Result<Install, String> {
 
 pub struct Paths {
     pub home: PathBuf,
+    /// Claude Code's configuration folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+    pub claude_dir: PathBuf,
     pub codex_home: PathBuf,
     pub claude_limits: PathBuf,
     pub cache: PathBuf,
@@ -404,7 +407,8 @@ impl Paths {
     pub fn system() -> Paths {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let codex_home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-        Paths { home, codex_home, claude_limits: paths::claude_rate_limits_file(), cache: paths::app_support_dir().join("usage-cache.json"), hook_exe: paths::sibling_exe("waitplay-hook") }
+        let claude_dir = paths::claude_config_dir_in(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref());
+        Paths { home, codex_home, claude_dir, claude_limits: paths::claude_rate_limits_file(), cache: paths::app_support_dir().join("usage-cache.json"), hook_exe: paths::sibling_exe("waitplay-hook") }
     }
 }
 
@@ -471,9 +475,9 @@ pub fn load_view(p: &Paths, now: i64) -> Value {
     let (cached_claude, cached_codex) = load_cache(&p.cache);
 
     // Claude Code
-    let settings = claude_settings_file(&p.home);
+    let settings = claude_settings_file(&p.claude_dir);
     let line = statusline_state(&settings, &p.hook_exe);
-    let claude_detected = p.home.join(".claude").exists();
+    let claude_detected = p.claude_dir.exists();
     let fresh_claude = std::fs::read_to_string(&p.claude_limits).ok().and_then(|t| parse_claude_file(&t));
     let claude = resolve(fresh_claude, cached_claude.clone());
     let (status_line, action): (&str, Option<&str>) = match &line {
@@ -778,7 +782,7 @@ mod tests {
     // ── the view ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     fn paths_in(dir: &Path) -> Paths {
-        Paths { home: dir.join("home"), codex_home: dir.join("home/.codex"), claude_limits: dir.join("data/claude-rate-limits.json"), cache: dir.join("data/usage-cache.json"), hook_exe: PathBuf::from(EXE) }
+        Paths { home: dir.join("home"), codex_home: dir.join("home/.codex"), claude_dir: dir.join("home/.claude"), claude_limits: dir.join("data/claude-rate-limits.json"), cache: dir.join("data/usage-cache.json"), hook_exe: PathBuf::from(EXE) }
     }
 
     #[test]
@@ -803,7 +807,7 @@ mod tests {
         let v = load_view(&p, 1);
         assert_eq!(v["claude"]["action"], "enable");
         assert_eq!(v["claude"]["statusLine"], "missing");
-        std::fs::write(claude_settings_file(&p.home), r#"{"statusLine":{"type":"command","command":"my-line"}}"#).unwrap();
+        std::fs::write(claude_settings_file(&p.claude_dir), r#"{"statusLine":{"type":"command","command":"my-line"}}"#).unwrap();
         let v = load_view(&p, 1);
         assert!(v["claude"]["action"].is_null());
         assert_eq!(v["claude"]["statusLine"], "custom");

@@ -1,5 +1,6 @@
 //! Tracks one state machine per session id (port of `SessionManager`).
 
+use crate::claude_book::{ClaudeBook, Gate};
 use crate::state_machine::{AgentStateMachine, StateMachineListener, StateMachineOptions, DEFAULT_START_DELAY_MS};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -28,6 +29,7 @@ struct Shared {
 
 pub struct SessionManager {
     shared: Arc<Shared>,
+    claude: ClaudeBook,
 }
 
 /// Listener attached to each machine; holds the manager weakly so dropping the manager never leaks machines.
@@ -90,6 +92,7 @@ impl Default for SessionManager {
 impl SessionManager {
     pub fn new(options: SessionManagerOptions) -> Self {
         SessionManager {
+            claude: ClaudeBook::default(),
             shared: Arc::new(Shared {
                 sessions: Mutex::new(Vec::new()),
                 default_start_delay_ms: options.default_start_delay_ms.unwrap_or(DEFAULT_START_DELAY_MS),
@@ -163,11 +166,34 @@ impl SessionManager {
                 event_data.insert("terminal".into(), terminal.into());
             }
         }
+        let mut claude_meta = false;
+        if payload.agent == AgentType::ClaudeCode && payload.data.is_some() {
+            // Claude Code's hooks are separate processes: events can come twice or late, and a subagent's stop must not start a task
+            let now = now_ms();
+            match self.claude.gate(&payload.session_id, payload.event, &event_data, machine.get_status(), now) {
+                Gate::Skip => return (machine.get_session(), machine.get_status()),
+                Gate::MetaOnly => {
+                    self.absorb_claude(&machine, &payload.session_id, payload.event, &mut event_data, now);
+                    return (machine.get_session(), machine.get_status());
+                }
+                Gate::Go => claude_meta = payload.event != AgentEvent::Heartbeat,
+            }
+        }
         let status = machine.handle_event(payload.event, Some(payload.timestamp), Some(&event_data), Some(payload.agent));
+        if claude_meta {
+            self.absorb_claude(&machine, &payload.session_id, payload.event, &mut event_data, now_ms());
+        }
         if matches!(payload.event, AgentEvent::SessionStarted | AgentEvent::TaskStarted) {
             self.absorb_found_sessions(&machine);
         }
         (machine.get_session(), status)
+    }
+
+    /// Folds a Claude Code hook event into the session's record (prompt, last answer, subagents, tasks, ...).
+    fn absorb_claude(&self, machine: &AgentStateMachine, session: &str, event: AgentEvent, data: &mut serde_json::Map<String, serde_json::Value>, now: i64) {
+        let mut meta = machine.get_session().claude.unwrap_or_default();
+        self.claude.absorb(session, event, data, &mut meta, now);
+        machine.patch(|s| s.claude = (!meta.is_empty()).then_some(meta));
     }
 
     /// A hook just spoke for a session: the idle placeholder that a look at the processes made for the same agent in the same folder
@@ -270,6 +296,7 @@ impl SessionManager {
         match removed {
             Some((_, machine)) => {
                 machine.destroy();
+                self.claude.forget(session_id);
                 true
             }
             None => false,
@@ -277,6 +304,7 @@ impl SessionManager {
     }
 
     pub fn clear_all(&self) {
+        self.claude.clear();
         let drained: Vec<_> = std::mem::take(&mut *self.shared.sessions());
         for (_, machine) in drained {
             machine.destroy();

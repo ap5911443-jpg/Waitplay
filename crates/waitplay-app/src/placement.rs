@@ -101,6 +101,241 @@ pub fn screen_at(screens: &[Screen], px: f64, py: f64) -> Option<usize> {
     screens.iter().position(|s| s.frame.contains(px, py)).or(if screens.is_empty() { None } else { Some(0) })
 }
 
+// ── which display the widget is on ────────────────────────────────────────────────────────────────────────────────────────
+// Open Island keeps a display preference (automatic or one display by a stable id) apart from the displays that are connected
+// (`OverlayDisplayPreferencePolicy`, `OverlayDisplayResolver`): an unplugged display stays listed as "unavailable" and placement
+// falls back to the display with the notch, else the main display, until it is back. Vibe Play adds the pointer's display and the
+// display of the window in front as choices. The pure rules live here; the platform layer supplies `DisplayInfo` and the two probes.
+
+/// What the platform layer knows about a display besides its geometry; one per [`Screen`], in the same order (primary first).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DisplayInfo {
+    /// Stable across reconnects (macOS: the display UUID; Windows: the monitor's device interface path).
+    pub id: String,
+    pub name: String,
+    /// The display has a camera notch (macOS only).
+    pub notched: bool,
+}
+
+/// Open Island's automatic choice: the display with the camera notch, else the main display.
+pub fn auto_display(infos: &[DisplayInfo]) -> Option<usize> {
+    infos.iter().position(|d| d.notched).or(if infos.is_empty() { None } else { Some(0) })
+}
+
+/// The display for a choice (`auto`, `main`, `cursor`, `active`, or a display id), as an index into `infos`. `cursor` and `active` are
+/// where the pointer and the window in front are now (`None`: unknown); a choice that cannot be satisfied (a display that is
+/// unplugged, a window on no display) falls back to the automatic one.
+pub fn resolve_display(choice: &str, infos: &[DisplayInfo], cursor: Option<usize>, active: Option<usize>) -> Option<usize> {
+    let auto = auto_display(infos)?;
+    let valid = |i: Option<usize>| i.filter(|&i| i < infos.len());
+    Some(match choice {
+        "auto" => auto,
+        "main" => 0,
+        "cursor" => valid(cursor).unwrap_or(auto),
+        "active" => valid(active).or(valid(cursor)).unwrap_or(auto),
+        id => infos.iter().position(|d| d.id == id).unwrap_or(auto),
+    })
+}
+
+/// One entry of the display picker. The page builds the words ("Built-in notch", "Main display") from `kind`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayOption {
+    pub id: String,
+    pub title: String,
+    /// `notch`, `main` or `other`.
+    pub kind: &'static str,
+    pub width: u32,
+    pub height: u32,
+    /// `false` for the remembered display that is not connected.
+    pub available: bool,
+}
+
+/// The picker's entries: every connected display (two with the same name get a number), then, when the choice is a display that is not
+/// connected, that display under the name it had when it was chosen (Open Island `reconcile`). `physical` reports pixels rather than
+/// logical points (Windows lists 1920 x 1080, not the scaled size).
+pub fn display_options(infos: &[DisplayInfo], screens: &[Screen], choice: &str, remembered_title: &str, physical: bool) -> Vec<DisplayOption> {
+    let mut out: Vec<DisplayOption> = infos
+        .iter()
+        .zip(screens)
+        .enumerate()
+        .map(|(i, (d, s))| {
+            let k = if physical { s.scale } else { 1.0 };
+            DisplayOption {
+                id: d.id.clone(),
+                title: d.name.clone(),
+                kind: if d.notched { "notch" } else if i == 0 { "main" } else { "other" },
+                width: (s.frame.w * k).round() as u32,
+                height: (s.frame.h * k).round() as u32,
+                available: true,
+            }
+        })
+        .collect();
+    let names: Vec<String> = out.iter().map(|o| o.title.clone()).collect();
+    for i in 0..out.len() {
+        let same: Vec<usize> = (0..names.len()).filter(|&j| names[j] == names[i]).collect();
+        if same.len() > 1 {
+            let n = same.iter().position(|&j| j == i).unwrap_or(0) + 1;
+            out[i].title = format!("{} ({})", names[i], n);
+        }
+    }
+    let keyword = waitplay_core::settings::DISPLAY_KEYWORDS.contains(&choice);
+    if !keyword && !choice.is_empty() && !out.iter().any(|o| o.id == choice) {
+        let title = if remembered_title.is_empty() { choice } else { remembered_title };
+        out.push(DisplayOption { id: choice.to_string(), title: title.to_string(), kind: "other", width: 0, height: 0, available: false });
+    }
+    out
+}
+
+/// The picker's entries as the settings page reads them (`runtime.displays`).
+pub fn options_json(options: &[DisplayOption]) -> serde_json::Value {
+    options.iter().map(|o| serde_json::json!({ "id": o.id, "title": o.title, "kind": o.kind, "width": o.width, "height": o.height, "available": o.available })).collect()
+}
+
+/// Whether the choice moves with the pointer or the window in front (the widget changes display while the app runs).
+pub fn follows(choice: &str) -> bool {
+    matches!(choice, "cursor" | "active")
+}
+
+/// The screen whose PHYSICAL rectangle (Windows convention: `frame.x`/`frame.y` are physical, `frame.w`/`frame.h` logical) holds a
+/// physical point; used for the window in front, which Windows reports in physical pixels.
+#[cfg(any(windows, test))]
+pub fn screen_at_physical(screens: &[Screen], px: f64, py: f64) -> Option<usize> {
+    screens.iter().position(|s| px >= s.frame.x && py >= s.frame.y && px < s.frame.x + s.frame.w * s.scale && py < s.frame.y + s.frame.h * s.scale)
+}
+
+/// Follows the pointer (or the window in front) from display to display without flicker: the widget moves only once the other display
+/// has been seen on [`FOLLOW_POLLS`] polls in a row, so a pointer that merely crosses a screen edge or a window that is dragged
+/// across does not drag the widget along.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FollowDebounce {
+    pending: Option<(usize, u8)>,
+}
+
+pub const FOLLOW_POLLS: u8 = 3;
+
+impl FollowDebounce {
+    /// One poll: where the widget is (`current`) and where it should be (`wanted`). `Some(i)` when it must move to `i` now.
+    pub fn poll(&mut self, current: Option<usize>, wanted: Option<usize>) -> Option<usize> {
+        let Some(w) = wanted.filter(|&w| Some(w) != current) else {
+            self.pending = None;
+            return None;
+        };
+        let n = match self.pending {
+            Some((p, n)) if p == w => n + 1,
+            _ => 1,
+        };
+        if n >= FOLLOW_POLLS {
+            self.pending = None;
+            Some(w)
+        } else {
+            self.pending = Some((w, n));
+            None
+        }
+    }
+    pub fn reset(&mut self) {
+        self.pending = None;
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn info(id: &str, name: &str, notched: bool) -> DisplayInfo {
+        DisplayInfo { id: id.into(), name: name.into(), notched }
+    }
+    fn screen(x: f64, w: f64, scale: f64) -> Screen {
+        Screen { frame: LRect::new(x, 0.0, w, 800.0), work: LRect::new(x, 0.0, w, 800.0), scale }
+    }
+
+    #[test]
+    fn automatic_prefers_the_notch_then_the_main_display() {
+        let plain = [info("a", "A", false), info("b", "B", false)];
+        let notch = [info("a", "A", false), info("b", "B", true)];
+        assert_eq!(resolve_display("auto", &plain, None, None), Some(0));
+        assert_eq!(resolve_display("auto", &notch, None, None), Some(1));
+        assert_eq!(resolve_display("main", &notch, None, None), Some(0), "main means the primary display even when another has the notch");
+        assert_eq!(resolve_display("auto", &[], None, None), None);
+    }
+
+    #[test]
+    fn cursor_and_active_follow_their_probe_and_fall_back_step_by_step() {
+        let d = [info("a", "A", true), info("b", "B", false), info("c", "C", false)];
+        assert_eq!(resolve_display("cursor", &d, Some(2), Some(1)), Some(2));
+        assert_eq!(resolve_display("active", &d, Some(2), Some(1)), Some(1));
+        assert_eq!(resolve_display("active", &d, Some(2), None), Some(2), "no window in front: the pointer's display");
+        assert_eq!(resolve_display("active", &d, None, None), Some(0), "nothing known: automatic");
+        assert_eq!(resolve_display("cursor", &d, Some(9), None), Some(0), "an index past the list is ignored");
+    }
+
+    #[test]
+    fn a_chosen_display_is_found_by_id_and_an_unplugged_one_falls_back() {
+        let d = [info("a", "A", false), info("b", "B", false)];
+        assert_eq!(resolve_display("b", &d, None, None), Some(1));
+        assert_eq!(resolve_display("gone", &d, None, None), Some(0));
+        let with_notch = [info("a", "A", false), info("n", "N", true)];
+        assert_eq!(resolve_display("gone", &with_notch, None, None), Some(1), "manual missing: auto fallback prefers the notch");
+    }
+
+    #[test]
+    fn the_picker_lists_connected_displays_and_keeps_an_unplugged_choice() {
+        let infos = [info("a", "Built-in", true), info("b", "Dell", false), info("c", "Dell", false)];
+        let screens = [screen(0.0, 1512.0, 2.0), screen(1512.0, 1920.0, 1.0), screen(3432.0, 1280.0, 1.5)];
+        let o = display_options(&infos, &screens, "auto", "", false);
+        assert_eq!(o.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Built-in", "Dell (1)", "Dell (2)"]);
+        assert_eq!(o.iter().map(|x| x.kind).collect::<Vec<_>>(), ["notch", "other", "other"]);
+        assert_eq!((o[0].width, o[2].width), (1512, 1280));
+        let p = display_options(&infos, &screens, "auto", "", true);
+        assert_eq!((p[0].width, p[2].width, p[2].height), (3024, 1920, 1200), "physical pixels");
+        assert!(o.iter().all(|x| x.available));
+        // the remembered display is not connected: it stays in the list, flagged, under its remembered name
+        let o = display_options(&infos, &screens, "zzz", "LG UltraFine", false);
+        assert_eq!(o.len(), 4);
+        assert_eq!((o[3].id.as_str(), o[3].title.as_str(), o[3].available), ("zzz", "LG UltraFine", false));
+        let o = display_options(&infos, &screens, "zzz", "", false);
+        assert_eq!(o[3].title, "zzz", "no remembered name: the id");
+        // a connected choice and the keywords add nothing
+        assert_eq!(display_options(&infos, &screens, "b", "x", false).len(), 3);
+        for k in ["auto", "main", "cursor", "active"] {
+            assert_eq!(display_options(&infos, &screens, k, "", false).len(), 3);
+        }
+    }
+
+    #[test]
+    fn the_main_display_is_labelled_main_unless_it_has_the_notch() {
+        let infos = [info("a", "One", false), info("b", "Two", false)];
+        let screens = [screen(0.0, 1920.0, 1.0), screen(1920.0, 1920.0, 1.0)];
+        let o = display_options(&infos, &screens, "auto", "", true);
+        assert_eq!((o[0].kind, o[1].kind), ("main", "other"));
+    }
+
+    #[test]
+    fn a_physical_point_finds_its_display_on_mixed_scales() {
+        // 3840 x 2160 at 150% (logical 2560 x 1440) with a 1920 x 1080 display at 100% to its right
+        let screens = [Screen { frame: LRect::new(0.0, 0.0, 2560.0, 1440.0), work: LRect::new(0.0, 0.0, 2560.0, 1400.0), scale: 1.5 }, screen(3840.0, 1920.0, 1.0)];
+        assert_eq!(screen_at_physical(&screens, 3000.0, 100.0), Some(0));
+        assert_eq!(screen_at_physical(&screens, 3900.0, 100.0), Some(1));
+        assert_eq!(screen_at_physical(&screens, 9000.0, 100.0), None);
+    }
+
+    #[test]
+    fn following_waits_for_a_stable_new_display() {
+        let mut f = FollowDebounce::default();
+        assert_eq!(f.poll(Some(0), Some(0)), None);
+        assert_eq!(f.poll(Some(0), Some(1)), None);
+        assert_eq!(f.poll(Some(0), Some(1)), None);
+        assert_eq!(f.poll(Some(0), Some(1)), Some(1), "third poll in a row");
+        // a pointer that crosses over and comes straight back never moves it
+        assert_eq!(f.poll(Some(1), Some(0)), None);
+        assert_eq!(f.poll(Some(1), Some(1)), None);
+        assert_eq!(f.poll(Some(1), Some(0)), None);
+        assert_eq!(f.poll(Some(1), Some(0)), None);
+        assert_eq!(f.poll(Some(1), Some(2)), None, "a different candidate starts over");
+        assert_eq!(f.poll(Some(1), None), None, "unknown cancels");
+        assert_eq!(f.poll(Some(1), Some(2)), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

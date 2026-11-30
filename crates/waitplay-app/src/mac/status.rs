@@ -54,6 +54,58 @@ pub struct SessionsView {
     pub sessions: Vec<SessionRow>,
 }
 
+/// What a Claude Code session adds to its row: the first prompt (what the session is about), the latest thing it did or said, the branch,
+/// the permission mode, how many subagents are running and how far its task list is. All local text, shortened; empty when unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowExtra {
+    pub title: String,
+    pub summary: String,
+    pub branch: String,
+    pub mode: String,
+    pub subagents: usize,
+    pub tasks_done: usize,
+    pub tasks_total: usize,
+    /// The task in progress.
+    pub task_now: String,
+}
+
+fn row_extra(s: &serde_json::Map<String, Value>, act: Act) -> RowExtra {
+    let Some(c) = s.get("claude").and_then(Value::as_object) else { return RowExtra::default() };
+    let text = |k: &str, max: usize| c.get(k).and_then(Value::as_str).unwrap_or("").chars().take(max).collect::<String>();
+    let tasks: &[Value] = c.get("tasks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let status_of = |t: &Value| t.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+    // a finished session says what it answered; one at work says what it is doing
+    let summary = if act == Act::Done && !text("lastMessage", 200).is_empty() { text("lastMessage", 200) } else { text("summary", 200) };
+    RowExtra {
+        title: text("initialPrompt", 120),
+        summary,
+        branch: text("branch", 60),
+        mode: text("permissionMode", 30),
+        subagents: c.get("subagents").and_then(Value::as_array).map_or(0, Vec::len).min(99),
+        tasks_done: tasks.iter().filter(|t| status_of(t) == "completed").count(),
+        tasks_total: tasks.len().min(99),
+        task_now: tasks.iter().find(|t| status_of(t) == "in_progress").and_then(|t| t.get("title")).and_then(Value::as_str).unwrap_or("").chars().take(80).collect(),
+    }
+}
+
+/// One session row as the widget page and the Sessions pane want it. `can_reply`: text typed into the row can be sent to its terminal.
+pub fn row_json(r: &SessionRow, can_reply: bool) -> Value {
+    let act = match r.act {
+        Act::Working => "working",
+        Act::Waiting => "waiting",
+        Act::Done => "done",
+        Act::Failed => "failed",
+        Act::Idle => "idle",
+    };
+    let e = &r.extra;
+    serde_json::json!({
+        "id": r.id, "name": r.name, "act": act, "since": r.since, "durMs": r.duration_ms, "terminal": r.terminal, "prompt": r.prompt, "project": r.project,
+        "tool": r.tool, "at": r.at, "found": r.found,
+        "title": e.title, "summary": e.summary, "branch": e.branch, "mode": e.mode, "subagents": e.subagents,
+        "tasksDone": e.tasks_done, "tasksTotal": e.tasks_total, "taskNow": e.task_now, "canReply": can_reply,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRow {
     pub id: String,
@@ -80,6 +132,8 @@ pub struct SessionRow {
     pub tool: String,
     /// The session is listed only because it is open (found by looking at the running processes, or restored): it has no task to show.
     pub found: bool,
+    /// What the agent says about the session beyond its status (see [`RowExtra`]).
+    pub extra: RowExtra,
 }
 
 /// The last folder of a path, either separator; empty for an empty path.
@@ -122,9 +176,19 @@ pub fn agent_name(id: &str) -> String {
     .to_string()
 }
 
-/// One request waiting for the user's answer (see the bridge's `permissions`). A question has its text and the options to pick from;
-/// a plain permission has neither.
-#[derive(Clone, Debug, PartialEq)]
+/// One question of a request: its text, the options (label and what it means) and whether several may be picked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermQuestion {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<(String, String)>,
+    pub multi: bool,
+}
+
+/// One request waiting for the user's answer (see the bridge's `permissions`). A question has its text and the options to pick from
+/// (`options` when it is one single-choice question, `questions` always); a plain permission has neither, and may carry the agent's own
+/// proposals (`suggestions`: "Yes, always allow Bash for this session").
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PermRequest {
     pub id: String,
     pub agent: String,
@@ -132,6 +196,30 @@ pub struct PermRequest {
     pub summary: String,
     pub question: String,
     pub options: Vec<String>,
+    pub questions: Vec<PermQuestion>,
+    pub suggestions: Vec<String>,
+    pub session_id: String,
+}
+
+/// The questions of a request body: every question needs a text and at least one option; the page shows a button for each option, so
+/// they are kept few and short. A request that has a question that does not fit has none (it is shown as a plain permission).
+fn parse_questions(p: &Value) -> Vec<PermQuestion> {
+    let Some(list) = p.get("questions").and_then(Value::as_array) else { return Vec::new() };
+    let mut out = Vec::new();
+    for q in list.iter().take(4) {
+        let text = |v: &Value, k: &str, max: usize| v.get(k).and_then(Value::as_str).unwrap_or("").chars().take(max).collect::<String>();
+        let options: Vec<(String, String)> = q
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|o| o.iter().map(|o| (text(o, "label", 80), text(o, "description", 160))).filter(|(l, _)| !l.trim().is_empty()).take(6).collect())
+            .unwrap_or_default();
+        let question = text(q, "question", 300);
+        if options.is_empty() || question.trim().is_empty() {
+            return Vec::new();
+        }
+        out.push(PermQuestion { question, header: text(q, "header", 40), options, multi: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false) });
+    }
+    out
 }
 
 /// The pending requests of `GET /permissions`; empty when the body is anything else.
@@ -145,19 +233,40 @@ pub fn parse_permissions(json: &str) -> Vec<PermRequest> {
                 .filter_map(|p| {
                     let id = text(p, "id", 80);
                     (!id.is_empty()).then(|| {
+                        let is_question = text(p, "kind", 20) == "question";
                         // options only count on a request of kind "question": the page shows a button for each, so keep them few and short
-                        let options: Vec<String> = if text(p, "kind", 20) == "question" {
+                        let options: Vec<String> = if is_question {
                             p.get("options").and_then(Value::as_array).map(|o| o.iter().filter_map(Value::as_str).map(|s| s.chars().take(80).collect::<String>()).filter(|s| !s.trim().is_empty()).take(6).collect()).unwrap_or_default()
                         } else {
                             Vec::new()
                         };
+                        let mut questions = if is_question { parse_questions(p) } else { Vec::new() };
+                        if questions.is_empty() && !options.is_empty() {
+                            // an older bridge: the one question and its options
+                            questions = vec![PermQuestion { question: text(p, "question", 300), header: String::new(), options: options.iter().map(|o| (o.clone(), String::new())).collect(), multi: false }];
+                        }
                         let question = if options.is_empty() { String::new() } else { text(p, "question", 300) };
-                        PermRequest { id, agent: agent_name(&text(p, "agent", 40)), tool: text(p, "tool", 40), summary: text(p, "summary", 300), question, options }
+                        let suggestions: Vec<String> = if is_question || !questions.is_empty() {
+                            Vec::new()
+                        } else {
+                            p.get("suggestions").and_then(Value::as_array).map(|s| s.iter().filter_map(Value::as_str).map(|s| s.chars().take(120).collect::<String>()).filter(|s| !s.trim().is_empty()).take(4).collect()).unwrap_or_default()
+                        };
+                        PermRequest { id, agent: agent_name(&text(p, "agent", 40)), tool: text(p, "tool", 40), summary: text(p, "summary", 300), question, options, questions, suggestions, session_id: text(p, "sessionId", 128) }
                     })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The first pending request as the widget page wants it (`more`: how many others wait behind it).
+pub fn perm_json(p: &PermRequest, more: usize) -> Value {
+    let questions: Vec<Value> = p
+        .questions
+        .iter()
+        .map(|q| serde_json::json!({ "question": q.question, "header": q.header, "multi": q.multi, "options": q.options.iter().map(|(l, d)| serde_json::json!({ "label": l, "description": d })).collect::<Vec<_>>() }))
+        .collect();
+    serde_json::json!({ "id": p.id, "agent": p.agent, "tool": p.tool, "summary": p.summary, "question": p.question, "options": p.options, "questions": questions, "suggestions": p.suggestions, "more": more, "sessionId": p.session_id })
 }
 
 /// `None` when the body is not a session list.
@@ -213,6 +322,7 @@ pub fn parse_sessions(json: &str, now_ms: i64) -> Option<SessionsView> {
                 term_env: s.get("termEnv").and_then(Value::as_object).map(waitplay_core::term_env::sanitize).unwrap_or_default(),
                 tool: if act == Act::Working { s.get("tool").and_then(Value::as_str).unwrap_or("").chars().take(30).collect() } else { String::new() },
                 found: listed,
+                extra: row_extra(s, act),
             });
         }
         let terminal = s.get("terminal").and_then(Value::as_str).unwrap_or("").to_string();
@@ -397,7 +507,7 @@ mod tests {
     #[test]
     fn pending_permission_requests_are_read_with_the_agent_named() {
         let list = parse_permissions(r#"{"permissions":[{"id":"p1-1","sessionId":"s","agent":"claude-code","tool":"Bash","summary":"rm -rf build","createdAt":1},{"agent":"codex"}]}"#);
-        assert_eq!(list, vec![PermRequest { id: "p1-1".into(), agent: "Claude Code".into(), tool: "Bash".into(), summary: "rm -rf build".into(), question: String::new(), options: Vec::new() }]);
+        assert_eq!(list, vec![PermRequest { id: "p1-1".into(), agent: "Claude Code".into(), tool: "Bash".into(), summary: "rm -rf build".into(), session_id: "s".into(), ..Default::default() }]);
         assert!(parse_permissions("nope").is_empty());
     }
 
@@ -412,6 +522,52 @@ mod tests {
         let long = format!(r#"{{"permissions":[{{"id":"q","kind":"question","question":"q","options":["{}","a","b","c","d","e","f","g"]}}]}}"#, "x".repeat(200));
         let capped = parse_permissions(&long);
         assert_eq!((capped[0].options.len(), capped[0].options[0].chars().count()), (6, 80));
+    }
+
+    #[test]
+    fn several_questions_and_the_agents_own_suggestions_reach_the_card() {
+        let list = parse_permissions(
+            r#"{"permissions":[
+              {"id":"q1","agent":"claude-code","tool":"AskUserQuestion","kind":"question","question":"","options":[],"questions":[
+                {"question":"DB?","header":"Database","multiSelect":false,"options":[{"label":"Postgres","description":"relational"},{"label":"SQLite","description":""}]},
+                {"question":"Extras?","header":"Extras","multiSelect":true,"options":[{"label":"Auth"},{"label":"Logs"}]}]},
+              {"id":"p1","agent":"claude-code","tool":"Bash","kind":"permission","sessionId":"claude-code-abc","suggestions":["Yes, always allow Bash for this session","  ","Yes, and bypass permissions"]},
+              {"id":"q2","agent":"claude-code","kind":"question","questions":[{"question":"DB?","options":[]}]}]}"#,
+        );
+        assert_eq!(list[0].questions.len(), 2);
+        assert!(list[0].questions[1].multi && !list[0].questions[0].multi);
+        assert_eq!(list[0].questions[0].options[0], ("Postgres".to_string(), "relational".to_string()));
+        assert!(list[0].options.is_empty() && list[0].question.is_empty(), "several questions have no single-question shortcut");
+        assert_eq!(list[1].suggestions, vec!["Yes, always allow Bash for this session", "Yes, and bypass permissions"]);
+        assert_eq!(list[1].session_id, "claude-code-abc");
+        assert!(list[2].questions.is_empty(), "a question that does not fit is a plain request");
+        let j = perm_json(&list[0], 2);
+        assert_eq!((j["more"].clone(), j["questions"][1]["multi"].clone(), j["questions"][0]["options"][1]["label"].clone()), (serde_json::json!(2), serde_json::json!(true), serde_json::json!("SQLite")));
+        // an older bridge's single question becomes a one-question list
+        let old = parse_permissions(r#"{"permissions":[{"id":"q","kind":"question","question":"Sure?","options":["Yes","No"]}]}"#);
+        assert_eq!((old[0].questions.len(), old[0].questions[0].question.as_str(), old[0].questions[0].options.len()), (1, "Sure?", 2));
+    }
+
+    #[test]
+    fn a_claude_session_row_carries_what_the_session_says() {
+        let json = format!(
+            r#"{{"sessions":[
+              {{"sessionId":"a","agent":"claude-code","status":"WORKING","lastEventAt":{},"claude":{{"initialPrompt":"Fix the flaky auth tests.","lastMessage":"Old answer","summary":"Running Bash: npm test","branch":"feat/auth","permissionMode":"plan","subagents":[{{"id":"a1","startedAt":1}},{{"id":"a2","startedAt":2}}],"tasks":[{{"id":"1","title":"Write tests","status":"completed"}},{{"id":"2","title":"Ship it","status":"in_progress"}},{{"id":"3","title":"Rest","status":"pending"}}]}}}},
+              {{"sessionId":"b","agent":"claude-code","status":"COMPLETED","lastEventAt":{},"totalTasksCompleted":1,"claude":{{"lastMessage":"All green.","summary":"Bash finished"}}}},
+              {{"sessionId":"c","agent":"codex","status":"WORKING","lastEventAt":{}}}]}}"#,
+            NOW - 500,
+            NOW - 500,
+            NOW - 500
+        );
+        let v = parse_sessions(&json, NOW).unwrap();
+        let row = |id: &str| v.sessions.iter().find(|r| r.id == id).unwrap();
+        let a = &row("a").extra;
+        assert_eq!((a.title.as_str(), a.summary.as_str(), a.branch.as_str(), a.mode.as_str()), ("Fix the flaky auth tests.", "Running Bash: npm test", "feat/auth", "plan"));
+        assert_eq!((a.subagents, a.tasks_done, a.tasks_total, a.task_now.as_str()), (2, 1, 3, "Ship it"));
+        assert_eq!(row("b").extra.summary, "All green.", "a finished session says what it answered");
+        assert_eq!(row("c").extra, RowExtra::default(), "other agents have nothing extra");
+        let j = row_json(row("a"), true);
+        assert_eq!((j["act"].clone(), j["title"].clone(), j["tasksTotal"].clone(), j["canReply"].clone(), j["taskNow"].clone()), (serde_json::json!("working"), serde_json::json!("Fix the flaky auth tests."), serde_json::json!(3), serde_json::json!(true), serde_json::json!("Ship it")));
     }
 
     #[test]

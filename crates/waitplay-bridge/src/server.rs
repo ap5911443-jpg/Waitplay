@@ -3,7 +3,7 @@
 
 use crate::event_validator::validate_event_input;
 use crate::limits::{self, Limits};
-use crate::permissions::{Decision, NewRequest, Permissions};
+use crate::permissions::{Decision, NewRequest, Permissions, Question, QuestionOption};
 use crate::security::{self, LoopbackVerdict};
 use crate::session_manager::SessionManager;
 use crate::ws::{self, WsHub};
@@ -360,7 +360,13 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
             // `responder` tells the hook whether a widget is listening; if not it must not wait
             let options: Vec<String> = body.get("options").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(32).collect()).unwrap_or_default();
-            let request = NewRequest { session_id: text("sessionId"), agent: text("agent"), tool: text("tool"), summary: text("summary"), kind: text("kind"), question: text("question"), options };
+            let questions = parse_questions(body.get("questions"));
+            let suggestions: Vec<String> = body
+                .get("suggestions")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|s| s.as_str().or_else(|| s.get("label").and_then(Value::as_str))).map(str::to_string).take(16).collect())
+                .unwrap_or_default();
+            let request = NewRequest { session_id: text("sessionId"), agent: text("agent"), tool: text("tool"), summary: text("summary"), kind: text("kind"), question: text("question"), options, questions, suggestions, corr: text("corr") };
             match state.permissions.create(request) {
                 Some(id) => json_response(200, &json!({ "id": id, "responder": state.permissions.responder_present() })),
                 None => too_many("Too many permission requests are waiting."),
@@ -371,7 +377,10 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             let Some(id) = percent_decode(segs[1]) else { return error_json(400, "Bad Request", "Failed to decode param") };
             let decision = match state.permissions.take_decision(&id) {
                 Decision::Pending => "pending".to_string(),
-                Decision::Decided(d, answer) => return json_response(200, &json!({ "decision": d, "answer": answer })),
+                Decision::Decided(d, c) => {
+                    let answers: Map<String, Value> = c.answers.iter().map(|(q, a)| (q.clone(), Value::String(a.clone()))).collect();
+                    return json_response(200, &json!({ "decision": d, "answer": c.answer, "answers": answers, "suggestion": c.suggestion, "interrupt": c.interrupt }));
+                }
                 Decision::Gone => "gone".to_string(),
             };
             json_response(200, &json!({ "decision": decision }))
@@ -380,7 +389,13 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             auth!("POST /permissions/:id/decision");
             let Some(id) = percent_decode(segs[1]) else { return error_json(400, "Bad Request", "Failed to decode param") };
             let behavior = body.get("behavior").and_then(Value::as_str).unwrap_or("");
-            if state.permissions.decide(&id, behavior, body.get("answer").and_then(Value::as_str)) {
+            let choice = waitplay_core::client::Choice {
+                answer: body.get("answer").and_then(Value::as_str).map(str::to_string),
+                answers: body.get("answers").and_then(Value::as_object).map(|o| o.iter().filter_map(|(q, a)| Some((q.clone(), a.as_str()?.to_string()))).collect()).unwrap_or_default(),
+                suggestion: body.get("suggestion").and_then(Value::as_u64).map(|s| s as usize),
+                interrupt: body.get("interrupt").and_then(Value::as_bool).unwrap_or(false),
+            };
+            if state.permissions.decide_with(&id, behavior, &choice) {
                 json_response(200, &json!({ "status": "decided" }))
             } else {
                 error_json(404, "NotFound", "No such pending request, or the choice is not allow, deny or ask (a question's allow needs one of its options)")
@@ -414,12 +429,14 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             // the agent moved on: a question it asked can no longer be waiting
             match payload.event {
                 waitplay_core::AgentEvent::TaskRunning => {
-                    let tool = payload.data.as_ref().and_then(|d| d.get("tool")).and_then(Value::as_str).unwrap_or("");
+                    let data = payload.data.as_ref();
+                    let tool = data.and_then(|d| d.get("tool")).and_then(Value::as_str).unwrap_or("");
+                    let corr = data.and_then(|d| d.get("corr")).and_then(Value::as_str).unwrap_or("");
                     if !tool.is_empty() {
-                        state.permissions.cancel_tool(&payload.session_id, tool);
+                        state.permissions.cancel_call(&payload.session_id, tool, corr);
                     }
                 }
-                waitplay_core::AgentEvent::TaskStarted | waitplay_core::AgentEvent::TaskCompleted | waitplay_core::AgentEvent::TaskFailed | waitplay_core::AgentEvent::SessionEnded => {
+                waitplay_core::AgentEvent::SessionStarted | waitplay_core::AgentEvent::TaskStarted | waitplay_core::AgentEvent::TaskCompleted | waitplay_core::AgentEvent::TaskFailed | waitplay_core::AgentEvent::SessionEnded => {
                     state.permissions.cancel_session(&payload.session_id)
                 }
                 _ => {}
@@ -441,6 +458,29 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
         }
         _ => not_found_page(method, parts.uri.path_and_query().map_or("/", |pq| pq.as_str())),
     }
+}
+
+/// The `questions` of a permission request: `[{ question, header?, multiSelect?, options: [{ label, description? } | "label"] }]`.
+/// Shape and size are enforced by `Permissions::create`; here only what is not a question at all is skipped.
+fn parse_questions(raw: Option<&Value>) -> Vec<Question> {
+    let Some(list) = raw.and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .take(8)
+        .filter_map(|q| {
+            let question = q.get("question")?.as_str()?.to_string();
+            let options: Vec<QuestionOption> = q
+                .get("options")?
+                .as_array()?
+                .iter()
+                .take(32)
+                .filter_map(|o| match o {
+                    Value::String(s) => Some(QuestionOption { label: s.clone(), description: String::new() }),
+                    other => Some(QuestionOption { label: other.get("label")?.as_str()?.to_string(), description: other.get("description").and_then(Value::as_str).unwrap_or("").to_string() }),
+                })
+                .collect();
+            Some(Question { question, header: q.get("header").and_then(Value::as_str).unwrap_or("").to_string(), options, multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false) })
+        })
+        .collect()
 }
 
 fn session_not_found(id: &str) -> Resp {

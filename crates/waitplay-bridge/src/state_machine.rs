@@ -117,6 +117,7 @@ impl AgentStateMachine {
                 tty: None,
                 term_env: None,
                 discovered: false,
+                claude: None,
             },
             options,
         )

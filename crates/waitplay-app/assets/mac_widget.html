@@ -175,6 +175,14 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* a question: one button per option instead of Allow / Deny */
 #pOpts{display:none;flex-wrap:wrap;margin-bottom:0} #perm.q #pOpts{display:flex} #perm.q #pAllow,#perm.q #pDeny{display:none}
 .pb.opt{flex:1 1 40%;height:auto;min-height:30px;padding:5px 12px;text-align:center;line-height:15px;word-break:break-word;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)} .pb.opt:hover{background:rgba(255,255,255,.22)}
+#pMulti{display:none;margin-top:0} #perm.q.multi #pMulti{display:flex}
+#pSugg{display:none;flex-wrap:wrap;margin-top:0} #pSugg.on{display:flex}
+/* a text box with its Send button: free text for a question's "Other", and typing a reply into the agent's terminal */
+.rin{display:flex;align-items:center;gap:6px;margin:6px 0 2px} .rin[hidden]{display:none}
+.rin-t{all:unset;box-sizing:border-box;flex:1;min-width:0;height:28px;padding:0 12px;border-radius:14px;font-size:12px;color:var(--fg);background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);user-select:text;-webkit-user-select:text}
+.rin-t:focus{box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)} .rin-t::placeholder{color:var(--fg2)} .rin.bad .rin-t::placeholder{color:#ff8a84}
+.rin .pb{flex:none;height:28px;padding:0 14px}
+#pOther{display:none} #perm.q #pOther{display:flex}
 .sp{margin-left:6px;font-weight:500;color:var(--fg2)}
 .jump{all:unset;display:none;box-sizing:border-box;margin:4px 0 2px 16px;padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer}
 .jump:hover{background:var(--chip-hover)} .srow.sel .jump{display:inline-block}
@@ -262,7 +270,11 @@ body.demo #wrap{margin:0 auto}
           <div class="ptitle"><span class="pd"></span><b id="pTitle"></b><span id="pMore"></span></div>
           <code id="pCmd"></code>
           <div class="pbtns" id="pOpts"></div>
+          <div class="pbtns" id="pMulti"><button class="pb allow" id="pNextBtn" type="button">Send answer</button></div>
+          <div class="rin" id="pOther"><input class="rin-t" id="pOtherIn" type="text" maxlength="300" placeholder="Other…" autocomplete="off" spellcheck="false" aria-label="Other answer"><button class="pb" id="pOtherGo" type="button">Send</button></div>
+          <div class="pbtns" id="pSugg"></div>
           <div class="pbtns"><button class="pb allow" id="pAllow" type="button">Allow</button><button class="pb deny" id="pDeny" type="button">Deny</button><button class="pb ask" id="pAsk" type="button">Ask in terminal</button></div>
+          <div class="rin" id="pTerm" hidden><input class="rin-t" id="pTermIn" type="text" maxlength="2000" placeholder="Or type a reply into the terminal…" autocomplete="off" spellcheck="false" aria-label="Reply typed into the terminal"><button class="pb" id="pTermGo" type="button">Send</button></div>
         </div>
         <div class="sep"></div>
         <div class="shead"><span id="sHead">No active sessions</span></div>
@@ -277,6 +289,7 @@ body.demo #wrap{margin:0 auto}
   </div>
 </div>
 <div id="menubarsim" style="display:none"></div>
+<script src="i18n.js"></script>
 <script>/*@MASCOT@*/</script>
 <script>
 (function(){
@@ -291,7 +304,7 @@ body.demo #wrap{margin:0 auto}
   };
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   let S = {}, expanded = false, lastLabel = null, lastSize = '', shrinkTimer = 0, tickTimer = 0, hoverTimer = 0, dwellTimer = 0, sweepTimer = 0, phaseTimer = 0, relayTimer = 0, entering = false;
-  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, selId = '';
+  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, selId = '', replyDraft = {};
   let dragging = false, downAt = null, dragAt = 0;
   const PAD_X = 24, PAD_B = 26, TOAST_H = 46;
   const toastOn = () => !!S.toast;
@@ -422,6 +435,9 @@ body.demo #wrap{margin:0 auto}
   }
   function setExpanded(on){
     if (expanded === on) return;
+    /* Settings > General "Keep the island open until I decide": a pending permission or question cannot be collapsed away */
+    if (!on && S.keepOpen && S.perm) return;
+    if (on && S.haptic) send({t:'haptic'}); /* macOS only: a light trackpad tap when the island opens */
     expanded = on;
     ['nchev','pchev'].forEach(id => $(id).setAttribute('aria-expanded', on ? 'true' : 'false'));
     $('nr2').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play'); $('bar').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play');
@@ -430,6 +446,7 @@ body.demo #wrap{margin:0 auto}
 
   function apply(s){
     S = s || {};
+    if (window.I18N && S.lang) I18N.setLang(S.lang);
     const st = S.status || 'idle', active = (st === 'working' || st === 'entertainment');
     const now = performance.now();
     if (active && !prevActive){ startUntil = now + 1100; doneUntil = 0; if (st === 'working') { sweep(); clearTimeout(phaseTimer); phaseTimer = setTimeout(relayout, 1150); } }
@@ -495,15 +512,18 @@ body.demo #wrap{margin:0 auto}
     const list = S.sessionList || [], box = $('sess');
     const active = list.filter(r => r.act === 'working' || r.act === 'waiting').length;
     $('sHead').textContent = active === 0 ? 'No active sessions' : active === 1 ? '1 active session' : active + ' active sessions';
+    const typingEl = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('rin-t') ? document.activeElement : null;
+    const srow = typingEl && typingEl.closest ? typingEl.closest('.srow') : null, typingId = srow ? srow.dataset.id : '';
     box.textContent = '';
     // nothing running: no heading and no list at all, the panel is just the controls
     $('sHead').parentNode.style.display = list.length ? '' : 'none'; box.style.display = list.length ? '' : 'none';
     if (!list.length) return;
+    let restore = null;
     list.slice(0, 5).forEach(r => {
-      const row = document.createElement('div'); row.className = 'srow' + (r.id === selId ? ' sel' : ''); row.dataset.act = r.act; row.setAttribute('role', 'listitem');
+      const row = document.createElement('div'); row.className = 'srow' + (r.id === selId ? ' sel' : ''); row.dataset.act = r.act; row.dataset.id = r.id; row.setAttribute('role', 'listitem');
       const l1 = document.createElement('div'); l1.className = 'l1';
       const d = document.createElement('span'); d.className = 'sd';
-      const n = document.createElement('span'); n.className = 'sn'; n.textContent = r.name;
+      const n = document.createElement('span'); n.className = 'sn'; n.textContent = r.name; n.setAttribute('translate', 'no');
       if (r.project){ const pj = document.createElement('span'); pj.className = 'sp'; pj.textContent = r.project; n.append(pj); }
       const st = document.createElement('span'); st.className = 'ss'; st.textContent = (r.act === 'working' && r.since && Date.now() - r.since < 4000) ? 'Starting' : (ACT[r.act] || '');
       const t = document.createElement('span'); t.className = 'st';
@@ -513,41 +533,109 @@ body.demo #wrap{margin:0 auto}
       const det = document.createElement('div'); det.className = 'sdet';
       const when = r.since ? 'Started ' + new Date(r.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
       const ago = r.at ? Math.max(0, Math.round((Date.now() - r.at) / 1000)) : -1;
-      det.textContent = [r.prompt || '', r.tool ? 'Using ' + r.tool : '', r.terminal ? 'Terminal: ' + r.terminal : '', r.act === 'idle' && !r.at ? 'Open, waiting for your prompt' : '', when, ago >= 0 ? 'Last activity ' + (ago < 5 ? 'just now' : ago < 90 ? ago + ' s ago' : Math.round(ago / 60) + ' min ago') : ''].filter(Boolean).join(' \u00b7 ') || 'No more detail from this agent.';
+      const extra = [r.summary || '', r.title && r.title !== r.summary ? 'Task: ' + r.title : '', r.taskNow ? 'Now: ' + r.taskNow : '', r.tasksTotal ? 'Tasks ' + r.tasksDone + '/' + r.tasksTotal : '', r.subagents ? r.subagents + (r.subagents === 1 ? ' subagent' : ' subagents') : '', r.branch ? 'Branch ' + r.branch : '', r.mode && r.mode !== 'default' ? r.mode + ' mode' : ''];
+      det.textContent = [r.prompt || '', ...extra, r.tool ? 'Using ' + r.tool : '', r.terminal ? 'Terminal: ' + r.terminal : '', r.act === 'idle' && !r.at ? 'Open, waiting for your prompt' : '', when, ago >= 0 ? 'Last activity ' + (ago < 5 ? 'just now' : ago < 90 ? ago + ' s ago' : Math.round(ago / 60) + ' min ago') : ''].filter(Boolean).join(' \u00b7 ') || 'No more detail from this agent.';
       const jump = document.createElement('button'); jump.type = 'button'; jump.className = 'jump'; jump.textContent = 'Jump to this session';
       jump.addEventListener('click', e => { e.stopPropagation(); send({t:'focusSession', id:r.id}); });
       row.append(l1, det, jump);
+      // type a reply into the agent's terminal (tmux, Ghostty, a Windows console): only where the app can do it
+      if (r.canReply){
+        const rin = document.createElement('div'); rin.className = 'rin' + (replyErr[r.id] ? ' bad' : '');
+        const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'rin-t'; inp.maxLength = 2000; inp.placeholder = replyErr[r.id] ? 'Could not send to the terminal' : 'Reply to ' + r.name + '\u2026'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.value = replyDraft[r.id] || '';
+        const go = document.createElement('button'); go.type = 'button'; go.className = 'pb'; go.textContent = 'Send';
+        const submit = () => { const v = inp.value.trim(); if (!v) return; delete replyErr[r.id]; send({t:'sendText', id:r.id, text:v}); inp.value = ''; delete replyDraft[r.id]; };
+        inp.addEventListener('input', () => { replyDraft[r.id] = inp.value; });
+        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submit(); } });
+        typing(inp);
+        go.addEventListener('click', e => { e.stopPropagation(); submit(); });
+        rin.addEventListener('click', e => e.stopPropagation());
+        rin.append(inp, go); row.appendChild(rin);
+        if (typingId === r.id) restore = inp;
+      }
       row.addEventListener('click', e => { e.stopPropagation(); selId = selId === r.id ? '' : r.id; renderSessions(); requestAnimationFrame(layout); });
       box.appendChild(row);
     });
     if (list.length > 5){ const m = document.createElement('div'); m.className = 'snone'; m.textContent = '+' + (list.length - 5) + ' more'; box.appendChild(m); }
+    // the list was rebuilt while the user was typing a reply: the box keeps its text, its caret and the keyboard
+    if (restore){ restore.focus(); restore.setSelectionRange(restore.value.length, restore.value.length); }
   }
   /* an agent is asking for permission or a question: the panel opens by itself with the question and Allow / Deny / Ask in terminal
-     (or one button per option); it closes by itself when the question is answered (here, or in the terminal) unless the pointer is on it */
-  let permId = '', permOpened = false, permOptKey = '';
+     (or one button per option, one question after the other, several picks for a multiple choice, free text for "Other"); a request may
+     carry the agent's own "always allow" proposals; it closes by itself when the question is answered (here, or in the terminal) unless
+     the pointer is on it */
+  let permId = '', permOpened = false, permOptKey = '', permSuggKey = '', qst = null;
+  let replyErr = {};
+  function questionsOf(p){
+    if (Array.isArray(p.questions) && p.questions.length){
+      const l = p.questions.map(q => ({ question: String(q.question || ''), header: String(q.header || ''), multi: !!q.multi, options: (q.options || []).map(o => ({ label: String(o.label || ''), description: String(o.description || '') })).filter(o => o.label).slice(0, 6) })).filter(q => q.question && q.options.length);
+      if (l.length) return l;
+    }
+    const opts = Array.isArray(p.options) ? p.options.filter(o => typeof o === 'string' && o).slice(0, 6) : [];
+    return opts.length ? [{ question: p.question || '', header: '', multi: false, options: opts.map(o => ({ label: o, description: '' })) }] : null;
+  }
+  /* one answer given: on to the next question, or all answers go back to the agent */
+  function commitAnswer(text){
+    const p = S.perm, list = p && questionsOf(p);
+    if (!list || !qst || qst.id !== p.id) return;
+    const cur = list[Math.min(qst.i, list.length - 1)];
+    qst.answers[cur.question] = text; qst.picked = [];
+    $('pOtherIn').value = '';
+    if (qst.i + 1 < list.length){ qst.i++; permOptKey = ''; paintPerm(); requestAnimationFrame(layout); }
+    else send({t:'permission', id:p.id, behavior:'allow', answers:qst.answers});
+  }
   function paintPerm(){
     const p = S.perm || null, box = $('perm');
     box.hidden = !p;
     if (!p){
       if (permId && permOpened && !pointerIn) setExpanded(false);
-      permId = ''; permOpened = false; permOptKey = ''; return;
+      permId = ''; permOpened = false; permOptKey = ''; permSuggKey = ''; qst = null; return;
     }
-    const opts = Array.isArray(p.options) ? p.options.filter(o => typeof o === 'string' && o).slice(0, 6) : [];
-    const isQ = opts.length > 0, plan = p.tool === 'ExitPlanMode';
-    box.classList.toggle('q', isQ);
-    $('pTitle').textContent = isQ ? p.agent + ' has a question' : plan ? p.agent + ' proposes a plan' : p.agent + ' asks to use ' + (p.tool || 'a tool');
-    $('pCmd').textContent = (isQ ? p.question : '') || p.summary || '';
+    const list = questionsOf(p), isQ = !!list, plan = p.tool === 'ExitPlanMode';
+    if (!qst || qst.id !== p.id) qst = { id: p.id, i: 0, answers: {}, picked: [] };
+    const cur = isQ ? list[Math.min(qst.i, list.length - 1)] : null;
+    box.classList.toggle('q', isQ); box.classList.toggle('multi', !!(cur && cur.multi));
+    $('pTitle').textContent = (isQ ? p.agent + ' has a question' : plan ? p.agent + ' proposes a plan' : p.agent + ' asks to use ' + (p.tool || 'a tool')) + (isQ && list.length > 1 ? ' (' + (qst.i + 1) + '/' + list.length + ')' : '');
+    $('pCmd').textContent = isQ ? (cur.header ? cur.header + ': ' : '') + cur.question : p.summary || '';
     $('pAllow').textContent = plan ? 'Approve plan' : 'Allow'; $('pDeny').textContent = plan ? 'Keep planning' : 'Deny';
     $('pMore').textContent = p.more > 0 ? '+' + p.more + ' more' : '';
-    const key = p.id + '\u0001' + opts.join('\u0001');
+    /* typing a reply into the agent's terminal, next to the answer buttons: only where the app can reach that terminal */
+    $('pTerm').hidden = !(p.canReply && p.sessionId); $('pTerm').classList.toggle('bad', !!replyErr[p.sessionId]);
+    $('pTermIn').placeholder = replyErr[p.sessionId] ? 'Could not send to the terminal' : 'Or type a reply into the terminal\u2026';
+    const key = p.id + '\u0001' + qst.i + '\u0001' + (cur ? cur.options.map(o => o.label).join('\u0001') : '') + '\u0001' + qst.picked.join('\u0001');
     if (key !== permOptKey){
       permOptKey = key;
       const row = $('pOpts'); row.textContent = '';
-      opts.forEach(o => {
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt'; b.textContent = o; b.title = o;
-        b.addEventListener('click', e => { e.stopPropagation(); if (S.perm && S.perm.id === p.id) send({t:'permission', id:p.id, behavior:'allow', answer:o}); });
+      (cur ? cur.options : []).forEach(o => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt' + (qst.picked.indexOf(o.label) >= 0 ? ' on' : ''); b.textContent = o.label; b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
+        b.addEventListener('click', e => {
+          e.stopPropagation();
+          if (!S.perm || S.perm.id !== p.id) return;
+          if (!cur.multi) return commitAnswer(o.label);
+          const at = qst.picked.indexOf(o.label); if (at >= 0) qst.picked.splice(at, 1); else qst.picked.push(o.label);
+          permOptKey = ''; paintPerm();
+        });
         row.appendChild(b);
       });
+      $('pNextBtn').textContent = qst.i + 1 < list.length ? 'Next' : 'Send answer';
+    }
+    // the agent's own proposals ("Yes, always allow ..."), and denying with a stop, for a plain request
+    const sugg = !isQ && !plan && Array.isArray(p.suggestions) ? p.suggestions.filter(s => typeof s === 'string' && s).slice(0, 4) : [];
+    const stoppable = !isQ && !plan && p.agent === 'Claude Code';
+    const skey = p.id + '\u0001' + sugg.join('\u0001') + '\u0001' + stoppable;
+    if (skey !== permSuggKey){
+      permSuggKey = skey;
+      const row = $('pSugg'); row.textContent = '';
+      sugg.forEach((s, i) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt'; b.textContent = s; b.title = s; b.setAttribute('translate', 'no');
+        b.addEventListener('click', e => { e.stopPropagation(); if (S.perm && S.perm.id === p.id) send({t:'permission', id:p.id, behavior:'allow', suggestion:i}); });
+        row.appendChild(b);
+      });
+      if (stoppable){
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt deny'; b.textContent = 'Deny and stop Claude'; b.title = 'Deny this and interrupt the turn';
+        b.addEventListener('click', e => { e.stopPropagation(); if (S.perm && S.perm.id === p.id) send({t:'permission', id:p.id, behavior:'deny', interrupt:true}); });
+        row.appendChild(b);
+      }
+      row.classList.toggle('on', row.childNodes.length > 0);
     }
     if (p.id !== permId){
       permId = p.id; permOpened = !expanded;
@@ -555,6 +643,30 @@ body.demo #wrap{margin:0 auto}
     }
   }
   ['Allow','Deny','Ask'].forEach(k => $('p' + k).addEventListener('click', e => { e.stopPropagation(); if (S.perm) send({t:'permission', id:S.perm.id, behavior:k.toLowerCase()}); }));
+  /* a multiple choice is sent with Next / Send answer; "Other" is free text (Claude's own "Other"), alone or next to the picked options */
+  $('pNextBtn').addEventListener('click', e => { e.stopPropagation(); if (qst && qst.picked.length) commitAnswer(qst.picked.join(', ')); });
+  function useOther(){
+    const v = $('pOtherIn').value.trim();
+    if (!v || !qst) return;
+    commitAnswer(qst.picked.length ? qst.picked.concat([v]).join(', ') : v);
+  }
+  $('pOtherGo').addEventListener('click', e => { e.stopPropagation(); useOther(); });
+  $('pOtherIn').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); useOther(); } });
+  /* typing needs the keyboard: the island window is not focusable otherwise, so it asks to be while a text box has the focus */
+  function typing(el){
+    el.addEventListener('focus', () => send({t:'inputFocus', on:true}));
+    el.addEventListener('blur', () => send({t:'inputFocus', on:false}));
+    el.addEventListener('click', e => e.stopPropagation());
+  }
+  typing($('pOtherIn'));
+  function useTerm(){
+    const p = S.perm, inp = $('pTermIn'), v = inp.value.trim();
+    if (!p || !p.canReply || !p.sessionId || !v) return;
+    delete replyErr[p.sessionId]; send({t:'sendText', id:p.sessionId, text:v}); inp.value = '';
+  }
+  $('pTermGo').addEventListener('click', e => { e.stopPropagation(); useTerm(); });
+  $('pTermIn').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); useTerm(); } });
+  typing($('pTermIn'));
   function renderControls(){
     const ent = S.ent || {};
     const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span></span>';
@@ -645,7 +757,9 @@ body.demo #wrap{margin:0 auto}
   });
   document.addEventListener('pointerup', () => { downAt = null; });
 
-  window.wpWidget = { apply, expand: setExpanded, pointer, fadeOut(){ shell.classList.add('out', 'hide'); } };
+  /* the app says whether a reply it was asked to type into a terminal arrived */
+  function replied(id, ok){ if (ok) delete replyErr[id]; else replyErr[id] = true; renderSessions(); paintPerm(); }
+  window.wpWidget = { apply, expand: setExpanded, pointer, replied, fadeOut(){ shell.classList.add('out', 'hide'); } };
   new ResizeObserver(reportSize).observe(wrap);
   send({t:'ready'});
 

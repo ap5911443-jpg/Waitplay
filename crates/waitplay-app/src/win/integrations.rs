@@ -19,6 +19,9 @@ pub enum Kind {
     Watcher(&'static str),
     /// The user adds the hook themselves.
     Manual(&'static str),
+    /// Codex: hooks and the `hooks` feature flag written by Vibe Play (`codex_install`), plus the rollout watcher `waitplay-hook <command>`
+    /// that Vibe Play supervises (the hooks add approve and deny, the watcher follows what a turn is doing).
+    CodexHooks(&'static str),
     /// Hooks, a config entry or an extension that Vibe Play writes for the agent (see `agent_hooks`).
     Hooks,
 }
@@ -34,7 +37,7 @@ pub struct AgentSpec {
 pub const AGENTS: [AgentSpec; 16] = [
     AgentSpec { id: "claude-code", name: "Claude Code", detect: &[".claude"], kind: Kind::ClaudeHooks },
     AgentSpec { id: "opencode", name: "OpenCode", detect: &[".local/share/opencode", ".config/opencode"], kind: Kind::Watcher("opencode-watch") },
-    AgentSpec { id: "codex", name: "Codex", detect: &[".codex"], kind: Kind::Watcher("codex-watch") },
+    AgentSpec { id: "codex", name: "Codex", detect: &[".codex"], kind: Kind::CodexHooks("codex-watch") },
     AgentSpec { id: "omp", name: "OMP", detect: &[".omp"], kind: Kind::Watcher("omp-watch") },
     AgentSpec { id: "cline", name: "Cline", detect: &[".cline"], kind: Kind::Watcher("cline-watch") },
     AgentSpec { id: "cursor", name: "Cursor", detect: &["AppData/Roaming/Cursor", ".cursor"], kind: Kind::Manual("cursor") },
@@ -56,29 +59,33 @@ pub fn spec(id: &str) -> Option<&'static AgentSpec> {
 
 pub fn is_detected(spec: &AgentSpec, home: &Path) -> bool {
     spec.detect.iter().any(|d| home.join(d).exists())
+        || (spec.id == "claude-code" && claude_settings_path(home).parent().is_some_and(Path::exists))
+        || (spec.id == "codex" && crate::codex_install::codex_dir(home).exists())
+}
+
+impl Kind {
+    /// The `waitplay-hook` command of the watcher this agent keeps while it is on.
+    pub fn watcher_command(self) -> Option<&'static str> {
+        match self {
+            Kind::Watcher(cmd) | Kind::CodexHooks(cmd) => Some(cmd),
+            _ => None,
+        }
+    }
 }
 
 /// Agent ids whose watcher is on by default (the user can remove any in Settings).
 pub fn default_watchers() -> Vec<String> {
-    AGENTS.iter().filter(|a| matches!(a.kind, Kind::Watcher(_))).map(|a| a.id.to_string()).collect()
+    AGENTS.iter().filter(|a| a.kind.watcher_command().is_some()).map(|a| a.id.to_string()).collect()
 }
 
 // ── Claude Code hooks ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// (hook event, `waitplay-hook claude-code` argument, tool matcher)
-const CLAUDE_EVENTS: [(&str, &str, Option<&str>); 7] = [
-    ("UserPromptSubmit", "start", None),
-    ("PreToolUse", "tool", Some("*")),
-    ("PostToolUse", "tool_done", Some("*")),
-    ("Stop", "stop", None),
-    ("Notification", "notify", None),
-    // answered from the widget: the hook waits up to 55 s for the user, so Claude Code is told to allow it 70 s
-    ("PermissionRequest", "permission", None),
-    ("SessionEnd", "end", None),
-];
+/// (hook event, `waitplay-hook claude-code` argument, tool matcher): every hook event Claude Code has (shared with macOS).
+const CLAUDE_EVENTS: [(&str, &str, Option<&str>); 14] = waitplay_core::claude::INSTALL_EVENTS;
 
+/// Claude Code's `settings.json`: in `CLAUDE_CONFIG_DIR` when that is set, else in `~/.claude`.
 pub fn claude_settings_path(home: &Path) -> PathBuf {
-    home.join(".claude").join("settings.json")
+    waitplay_core::paths::claude_config_dir_in(home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref()).join("settings.json")
 }
 
 /// A command line that runs the hook executable from Claude Code's hook shell (Git Bash on Windows) and from cmd: double quotes and
@@ -192,7 +199,7 @@ pub fn claude_install(settings: &Path, hook_exe: &Path) -> Result<(), String> {
         }
         let mut command = json!({ "type": "command", "command": claude_command(hook_exe, arg) });
         if event == "PermissionRequest" {
-            command["timeout"] = json!(70);
+            command["timeout"] = json!(waitplay_core::claude::PERMISSION_TIMEOUT_SECS);
         }
         entry.insert("hooks".into(), json!([command]));
         list.push(Value::Object(entry));
@@ -389,5 +396,22 @@ mod tests {
         assert!(is_detected(spec("hermes").unwrap(), &home));
         assert!(!is_detected(spec("qwen").unwrap(), &home));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_is_connected_through_hooks_and_keeps_its_watcher() {
+        let c = spec("codex").unwrap();
+        assert_eq!(c.kind, Kind::CodexHooks("codex-watch"));
+        assert_eq!(c.kind.watcher_command(), Some("codex-watch"));
+        assert_eq!(spec("omp").unwrap().kind.watcher_command(), Some("omp-watch"));
+        assert_eq!(spec("gemini").unwrap().kind.watcher_command(), None);
+        assert!(default_watchers().contains(&"codex".to_string()));
+        if std::env::var_os("CODEX_HOME").is_none() {
+            let home = scratch("x");
+            assert!(!is_detected(c, &home));
+            std::fs::create_dir_all(home.join(".codex")).unwrap();
+            assert!(is_detected(c, &home));
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 }

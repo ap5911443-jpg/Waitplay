@@ -123,3 +123,53 @@ pub fn log_dir() -> PathBuf {
 pub fn claude_rate_limits_file() -> PathBuf {
     app_support_dir().join("claude-rate-limits.json")
 }
+
+/// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere).
+pub fn home_dir() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// Claude Code's configuration folder under `home`: `claude_config_dir_env` (the value of `CLAUDE_CONFIG_DIR`, `~` allowed) when it is
+/// set and not empty, else `<home>/.claude`. Pure, so tests pass what they want instead of the real environment.
+pub fn claude_config_dir_in(home: &Path, claude_config_dir_env: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(raw) = claude_config_dir_env.filter(|v| !v.is_empty()) {
+        let text = raw.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+            return home.join(rest);
+        }
+        if text == "~" {
+            return home.to_path_buf();
+        }
+        return PathBuf::from(raw);
+    }
+    home.join(".claude")
+}
+
+/// Where Claude Code keeps its settings, hooks and transcripts on this machine (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+pub fn claude_config_dir() -> Option<PathBuf> {
+    let home = home_dir()?;
+    Some(claude_config_dir_in(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref()))
+}
+
+/// Codex's folder under `home`: `codex_home_env` (the value of `CODEX_HOME`, `~` allowed) when it is set and not empty, else
+/// `<home>/.codex`. Pure, like [`claude_config_dir_in`].
+pub fn codex_home_in(home: &Path, codex_home_env: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(raw) = codex_home_env.filter(|v| !v.is_empty()) {
+        let text = raw.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+            return home.join(rest);
+        }
+        if text == "~" {
+            return home.to_path_buf();
+        }
+        return PathBuf::from(raw);
+    }
+    home.join(".codex")
+}
+
+/// Where Codex keeps its configuration, hooks and session rollouts on this machine (`CODEX_HOME`, else `~/.codex`).
+pub fn codex_home() -> Option<PathBuf> {
+    let home = home_dir()?;
+    Some(codex_home_in(&home, std::env::var_os("CODEX_HOME").as_deref()))
+}

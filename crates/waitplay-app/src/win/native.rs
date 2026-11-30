@@ -195,6 +195,11 @@ pub fn style_frame(hwnd: isize, dark: bool) {
 
 /// Opens `target` with its registered handler. Callers pass only compile-time constants (the two project URLs).
 pub fn open_constant(target: &'static str) -> Result<(), String> {
+    open_checked(target)
+}
+
+/// Opens a page that the caller has validated itself (the release page `waitplay_core::update::safe_release_url` returns).
+pub fn open_checked(target: &str) -> Result<(), String> {
     let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: both strings are NUL terminated and outlive the call
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
