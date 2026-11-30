@@ -13,6 +13,7 @@ use crate::account_ui::{AccountUi, Notify};
 use crate::logins;
 use crate::placement::{self, Screen};
 use crate::pages;
+use crate::island_adapter;
 use waitplay_core::i18n::{self, Lang};
 use crate::{platform, wp_error, wp_info, wp_warn};
 use serde_json::{json, Value};
@@ -311,7 +312,6 @@ struct Runtime {
     bridge_misses: u32,
     view: SessionsView,
     entertainment: Option<String>,
-    perms: Vec<status::PermRequest>,
 }
 
 struct App {
@@ -364,6 +364,8 @@ struct App {
     pointer_in_window: bool,
     /// Grouped notifications and sound cues, from the session list.
     tracker: island::Tracker,
+    /// The island's sessions, requests and open / close rules (see `island_adapter`).
+    island: island_adapter::Host,
     widget_anchor: Option<WidgetAnchor>,
     /// Timings of finished work for the Insights page (local only).
     recorder: insights::Recorder,
@@ -413,6 +415,7 @@ impl App {
             last_pointer: (f64::NAN, f64::NAN),
             pointer_in_window: false,
             tracker: island::Tracker::new(),
+            island: island_adapter::Host::new(crate::jump::Os::Mac),
             widget_anchor: std::fs::read_to_string(widget_anchor_file()).ok().and_then(|t| parse_widget_anchor(&t)),
             recorder: insights::Recorder::new(),
             last_sound_ms: 0,
@@ -431,6 +434,8 @@ impl App {
         self.refresh_widget_window(target);
         self.sync_login_item();
         self.refresh_runtime(true);
+        self.configure_island();
+        self.island.boot(now_ms());
         if self.account.available() && !account_sync::skip_account_gate() {
             // the browser data of whoever is signed in, and no automation at all while nobody is
             self.last_account = self.account.user_id();
@@ -593,6 +598,12 @@ impl App {
         if self.ticks % SUPERVISE_EVERY == 0 {
             self.supervise();
         }
+        // the island's timers: a finished task's card, the boot animation
+        self.configure_island();
+        let suppress = self.settings.suppress_frontmost_notifications;
+        if self.island.tick(now_ms(), &|h| App::quiet_sessions(suppress, h)) {
+            self.render();
+        }
         // a notification on screen is timed to the second; everything else refreshes every REFRESH_EVERY ticks
         if self.tracker.toast().is_some() && self.ticks % REFRESH_EVERY != 0 {
             self.render();
@@ -640,8 +651,8 @@ impl App {
     /// island is there to answer, so it only runs while "Approve from the island" is on.
     fn poll_permissions(&mut self) {
         if !self.settings.approve_from_notch {
-            if !self.rt.perms.is_empty() {
-                self.rt.perms.clear();
+            if !self.island.pending().is_empty() {
+                self.island.clear_pending(now_ms());
                 self.render();
             }
             return;
@@ -662,10 +673,10 @@ impl App {
 
     fn on_permissions(&mut self, body: Option<String>) {
         self.polling_perms = false;
-        let list = body.as_deref().map(status::parse_permissions).unwrap_or_default();
-        if list != self.rt.perms {
-            let new = list.iter().any(|p| !self.rt.perms.iter().any(|q| q.id == p.id));
-            self.rt.perms = list;
+        let list = body.as_deref().map(island_adapter::parse_pending).unwrap_or_default();
+        let new = list.iter().any(|p| !self.island.pending().iter().any(|q| q.id == p.id));
+        let suppress = self.settings.suppress_frontmost_notifications;
+        if self.island.set_pending(list, now_ms(), &|h| App::quiet_sessions(suppress, h)) {
             self.render();
             if new {
                 wp_info!("permission request from the agent: showing it in the island");
@@ -673,25 +684,23 @@ impl App {
         }
     }
 
-    /// Allow / Deny / Ask in terminal, or the option picked for a question, from the island's card. Off the UI thread; the card goes at once.
-    fn answer_permission(&mut self, id: &str, behavior: &str, answer: Option<&str>) {
-        self.rt.perms.retain(|p| p.id != id);
+    /// The user's answer on a card (Allow, Deny, a picked option, ...): posted off the UI thread; the card went at once.
+    fn answer_decision(&mut self, d: island_adapter::Decision) {
+        island_adapter::post_decision(d);
         self.render();
-        let (id, behavior, answer) = (id.to_string(), behavior.to_string(), answer.map(str::to_string));
-        let _ = std::thread::Builder::new().name("wp-answer".into()).spawn(move || {
-            if let Err(e) = BridgeClient::new().post_permission_decision(&id, &behavior, answer.as_deref()) {
-                wp_warn!("permission answer: {}", e);
-            }
-        });
     }
 
     fn on_sessions(&mut self, body: Option<String>) {
         self.polling = false;
-        match body.as_deref().and_then(|b| status::parse_sessions(b, now_ms())) {
-            Some(view) => {
+        let now = now_ms();
+        let suppress = self.settings.suppress_frontmost_notifications;
+        let parsed = body.as_deref().and_then(|b| status::parse_sessions(b, now).map(|v| (b, v)));
+        match parsed {
+            Some((b, view)) => {
                 self.rt.bridge_ok = true;
                 self.rt.bridge_misses = 0;
                 self.rt.view = view;
+                self.island.set_sessions(Some(b), now, &|h| App::quiet_sessions(suppress, h));
             }
             None => {
                 self.rt.bridge_misses += 1;
@@ -699,6 +708,7 @@ impl App {
                     self.rt.bridge_ok = false;
                 }
                 self.rt.view = SessionsView::default();
+                self.island.set_sessions(None, now, &|h| App::quiet_sessions(suppress, h));
             }
         }
         self.observe_sessions();
@@ -714,7 +724,7 @@ impl App {
         let ctx = island::Context { platform: label, automation: self.rt.enabled, entertainment_open: self.rt.entertainment.is_some() };
         let ne = self.settings.notification_events;
         self.tracker.allowed = island::Allowed { started: ne.started, waiting: ne.waiting, done: ne.done, error: ne.error, ready: ne.ready };
-        self.tracker.quiet = self.quiet_sessions();
+        self.tracker.quiet = App::quiet_sessions(self.settings.suppress_frontmost_notifications, self.island.handles());
         let cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
         if cues.any() {
             self.play_for(cues, now);
@@ -808,29 +818,16 @@ impl App {
         }
     }
 
-    /// One entry per live session for the island and the Sessions pane.
-    fn session_rows_json(&self) -> Vec<Value> {
-        self.rt
-            .view
-            .sessions
-            .iter()
-            .map(|r| status::row_json(r, self.row_can_reply(r)))
-            .collect()
+    /// The island's choices from the settings (the host reads them before it builds any state).
+    fn configure_island(&mut self) {
+        let notch = self.settings.widget_position.as_str() == "top-center";
+        self.island.configure(&self.settings.island, self.settings.keep_open_until_decision, notch);
     }
 
-    /// The first pending request for the widget page; `canReply`: the agent's terminal can be typed into from the question card.
-    fn perm_json(&self) -> Option<Value> {
-        let p = self.rt.perms.first()?;
-        let mut j = status::perm_json(p, self.rt.perms.len() - 1);
-        j["canReply"] = json!(self.rt.view.sessions.iter().find(|r| r.id == p.session_id).is_some_and(|r| self.row_can_reply(r)));
-        Some(j)
-    }
 
-    fn row_can_reply(&self, r: &status::SessionRow) -> bool {
-        crate::text_send::session_can_reply(crate::jump::Os::Mac, r.act, &r.term_env, &r.tty, r.pid != 0)
-    }
-
-    fn widget_state(&self, st: Status, title: &str, detail: &str) -> Value {
+    fn widget_state(&mut self, st: Status, title: &str, detail: &str) -> Value {
+        self.configure_island();
+        let isl = self.island.state_json(now_ms(), &usage::view(), self.settings.show_codex_usage);
         let key = self.settings.preferred_platform.as_str();
         let view = &self.rt.view;
         let lead = view.agents.iter().find(|a| a.activity == status::Activity::Working).or_else(|| view.agents.iter().find(|a| a.activity != status::Activity::Idle));
@@ -848,8 +845,7 @@ impl App {
         let opening = view.sessions.iter().any(|r| r.act.active() && r.since.is_some_and(|s| now - s < 10_000));
         let just_finished = view.sessions.iter().any(|r| !r.act.active() && now - r.at < 8_000);
         let ent = island::entertainment_line(self.rt.enabled, open_label, menu_model::site_label(key), view.active_sessions, opening, just_finished);
-        let rows = self.session_rows_json();
-        let toast = self.tracker.toast().map(|t| json!({ "id": t.id, "kind": t.kind, "title": t.title, "body": t.body, "secs": self.settings.notification_secs }));
+        let toast = if self.island.showing_card() { None } else { self.tracker.toast().map(|t| json!({ "id": t.id, "kind": t.kind, "title": t.title, "body": t.body, "secs": self.settings.notification_secs })) };
         json!({
             "status": st.as_str(),
             "label": title,
@@ -870,14 +866,12 @@ impl App {
             // the camera notch of the display the widget is on (points), so the page can start exactly as big as the hardware
             "notch": self.widget_screen().and_then(|s| platform::notch_size(s.frame.x, s.frame.y)).map(|(w, h)| json!({ "w": w, "h": h })),
             "since": view.working_since,
-            "perm": self.perm_json(),
-            "sessionList": rows,
+            "island": isl,
             "ent": { "state": ent.state, "text": ent.text, "hint": ent.hint },
             "entOpen": self.rt.entertainment.is_some(),
             "toast": toast,
             "muted": self.settings.sound_muted,
             "mascot": { "on": self.settings.mascot, "intensity": self.settings.mascot_intensity.as_str(), "idle": self.settings.mascot_idle, "pointer": self.settings.mascot_pointer, "reduce": self.settings.reduce_motion },
-            "keepOpen": self.settings.keep_open_until_decision,
             "haptic": self.settings.haptic_feedback,
         })
     }
@@ -992,7 +986,8 @@ impl App {
                 "enabled": self.rt.enabled,
                 "status": st.as_str(),
                 "bridge": { "connected": self.rt.bridge_ok },
-                "sessions": self.session_rows_json(),
+                "sessions": self.island.rows_json(now_ms()),
+                "islandDebug": self.island.debug_scenario().map(island_adapter::Scenario::as_str),
                 "displays": placement::options_json(&self.display_options()),
                 "entertainment": { "open": self.rt.entertainment.is_some() },
                 "customSound": self.settings.sound_custom_file,
@@ -1509,8 +1504,8 @@ impl App {
     /// A click on "Jump to this session": brings the window (on a Mac the exact terminal tab or editor project) the agent runs in to the
     /// front. Off the UI thread, since on a Mac it runs a script.
     fn focus_session(&mut self, id: &str) {
-        let Some(r) = self.rt.view.sessions.iter().find(|r| r.id == id) else { return };
-        let (pid, cwd, tty, term_env, agent) = (r.pid, r.cwd.clone(), r.tty.clone(), r.term_env.clone(), r.agent_id.clone());
+        let Some(h) = self.island.handle(id) else { return };
+        let (pid, cwd, tty, term_env, agent) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone(), h.agent.clone());
         let id = id.to_string();
         let _ = std::thread::Builder::new().name("wp-jump".into()).spawn(move || {
             if pid != 0 && platform::jump_to_session(pid, &cwd, &tty, &term_env) {
@@ -1537,12 +1532,11 @@ impl App {
                 return;
             }
         };
-        let Some(r) = self.rt.view.sessions.iter().find(|r| r.id == id) else { return };
-        if !self.row_can_reply(r) {
+        let Some(h) = self.island.handle(id).filter(|h| h.can_reply) else {
             wp_warn!("reply refused: session {} cannot be typed into", id);
             return;
-        }
-        let (pid, cwd, tty, term_env) = (r.pid, r.cwd.clone(), r.tty.clone(), r.term_env.clone());
+        };
+        let (pid, cwd, tty, term_env) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone());
         let (id, proxy) = (id.to_string(), self.proxy.clone());
         let _ = std::thread::Builder::new().name("wp-send-text".into()).spawn(move || {
             let ok = platform::send_text_to_session(pid, &cwd, &tty, &term_env, &text);
@@ -1755,12 +1749,12 @@ impl App {
     }
 
     /// Sessions whose own terminal window is in front right now: a finish the user is looking at is not announced (Open Island's setting).
-    fn quiet_sessions(&self) -> std::collections::HashSet<String> {
+    fn quiet_sessions(suppress: bool, handles: &HashMap<String, island_adapter::Handle>) -> std::collections::HashSet<String> {
         let fg = platform::foreground_window();
-        if !self.settings.suppress_frontmost_notifications || fg == platform::NO_WINDOW {
+        if !suppress || fg == platform::NO_WINDOW {
             return Default::default();
         }
-        self.rt.view.sessions.iter().filter(|r| r.pid > 0 && platform::find_top_window_for_pid(r.pid) == fg).map(|r| r.id.clone()).collect()
+        handles.iter().filter(|(_, h)| h.pid > 0 && platform::find_top_window_for_pid(h.pid) == fg).map(|(id, _)| id.clone()).collect()
     }
 
     /// An update check: the automatic one (once a day, if the setting is on) or the button. The answer arrives as `Ev::Update`.
@@ -1953,6 +1947,10 @@ impl App {
             "hideEntertainment" => self.hide_entertainment(),
             "previewSound" => sound::preview(&self.settings),
             "chooseSound" => self.choose_sound(),
+            "islandDebug" => {
+                self.configure_island();
+                self.island.on_ipc(&json!({ "t": "debug", "scenario": str_of("scenario") }), now_ms());
+            }
             "removeSound" => {
                 sound::remove_custom();
                 self.clear_problem("custom-sound");
@@ -2023,12 +2021,24 @@ impl App {
                 self.apply_settings_patch(&json!({ "soundMuted": muted }), target);
             }
             "dismissToast" => self.tracker.dismiss_toast(),
-            "permission" => {
-                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                self.answer_permission(&text("id"), &text("behavior"), v.get("answer").and_then(Value::as_str));
+            "surface" | "pointer" | "showAll" | "openCard" | "approval" | "qform" | "debug" => {
+                if let Some(d) = self.island.on_ipc(&v, now_ms()) {
+                    self.answer_decision(d);
+                }
+            }
+            "inputFocus" => {
+                // typing needs the keyboard: the island window is not focusable otherwise, so it is while a text box has the focus
+                if let Some(w) = self.widget.as_ref() {
+                    let on = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                    w.window.set_focusable(on);
+                    if on {
+                        w.window.set_focus();
+                    }
+                }
             }
             "focusSession" => {
                 let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                self.island.coord.dismiss_for_jump();
                 self.focus_session(&id);
             }
             "sendText" => {

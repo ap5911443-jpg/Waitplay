@@ -160,42 +160,68 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* panel pieces */
 .shead{font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--fg2);margin:6px 0 4px;text-transform:uppercase}
-#sess{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
-.srow{border-radius:10px;padding:5px 8px;cursor:pointer;transition:background .18s}
+.shead.sec{margin:8px 0 2px}
+#sess{display:flex;flex-direction:column;gap:2px;margin-bottom:6px;max-height:300px;overflow-y:auto;scrollbar-width:thin}
+.srow{--tc:#4a4a4f;border-radius:10px;padding:5px 8px;cursor:pointer;transition:background .18s}
 .srow:hover{background:var(--chip)}
+.srow[data-tint=running]{--tc:#2fd28b} .srow[data-tint=approval],.srow[data-tint=question]{--tc:#ffb02e} .srow[data-tint=completed]{--tc:#8dffb8} .srow[data-failed="1"]{--tc:#ff6159}
+.srow[data-ind=tint]{background:color-mix(in srgb,var(--tc) 11%,transparent)} .srow[data-ind=tint]:hover{background:color-mix(in srgb,var(--tc) 18%,transparent)}
+.srow[data-ind=bar]{box-shadow:inset 2px 0 0 var(--tc);border-radius:4px 10px 10px 4px} .srow[data-ind=bar] .sd{display:none}
+.srow[data-stale="1"] .sn,.srow[data-tint=inactive] .sn{color:var(--fg2)}
 .ptitle{display:flex;align-items:center;gap:8px;font-size:12.5px;margin:2px 0 6px} .ptitle .pd{width:8px;height:8px;border-radius:50%;background:#ffb02e;flex:none}
-#pMore{margin-left:auto;font-size:11px;color:var(--fg2)} #pMore:empty{display:none}
-#pCmd{display:block;font:11.5px/15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(255,255,255,.07);border-radius:8px;padding:6px 8px;max-height:60px;overflow:hidden;word-break:break-all;color:var(--fg)} #pCmd:empty{display:none}
+.more{margin-left:auto;font-size:11px;color:var(--fg2)} .more:empty{display:none}
+.cmd{display:block;font:11.5px/15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(255,255,255,.07);border-radius:8px;padding:6px 8px;max-height:60px;overflow:hidden;word-break:break-all;color:var(--fg);margin:2px 0} .cmd:empty{display:none}
+.srow .cmd{margin:3px 0 0 16px}
 .pbtns{display:flex;gap:6px;margin:8px 0 4px}
 .pb{all:unset;box-sizing:border-box;flex:1;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer;transition:background .15s,transform .1s}
 .pb:hover{background:var(--chip-hover)} .pb:active{transform:scale(.97)}
 .pb.allow{background:rgba(47,210,139,.22);color:#fff;box-shadow:inset 0 0 0 1px rgba(47,210,139,.55)} .pb.allow:hover{background:rgba(47,210,139,.34)}
 .pb.deny{background:rgba(255,97,89,.2);color:#fff;box-shadow:inset 0 0 0 1px rgba(255,97,89,.5)} .pb.deny:hover{background:rgba(255,97,89,.32)}
 .pb.ask{flex:1.4;font-weight:500;color:var(--fg2)}
-/* a question: one button per option instead of Allow / Deny */
-#pOpts{display:none;flex-wrap:wrap;margin-bottom:0} #perm.q #pOpts{display:flex} #perm.q #pAllow,#perm.q #pDeny{display:none}
+.pb[disabled]{opacity:.4;pointer-events:none}
+/* a question: one button per option (the picked ones are lit); the agent's own proposals use the same buttons */
+.pbtns.wrap{flex-wrap:wrap;margin:4px 0}
 .pb.opt{flex:1 1 40%;height:auto;min-height:30px;padding:5px 12px;text-align:center;line-height:15px;word-break:break-word;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)} .pb.opt:hover{background:rgba(255,255,255,.22)}
-#pMulti{display:none;margin-top:0} #perm.q.multi #pMulti{display:flex}
-#pSugg{display:none;flex-wrap:wrap;margin-top:0} #pSugg.on{display:flex}
+.pb.opt.on{background:rgba(47,210,139,.22);box-shadow:inset 0 0 0 1px rgba(47,210,139,.55)}
+.pb.opt.deny{background:rgba(255,97,89,.2);box-shadow:inset 0 0 0 1px rgba(255,97,89,.5)}
 /* a text box with its Send button: free text for a question's "Other", and typing a reply into the agent's terminal */
 .rin{display:flex;align-items:center;gap:6px;margin:6px 0 2px} .rin[hidden]{display:none}
 .rin-t{all:unset;box-sizing:border-box;flex:1;min-width:0;height:28px;padding:0 12px;border-radius:14px;font-size:12px;color:var(--fg);background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);user-select:text;-webkit-user-select:text}
 .rin-t:focus{box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)} .rin-t::placeholder{color:var(--fg2)} .rin.bad .rin-t::placeholder{color:#ff8a84}
 .rin .pb{flex:none;height:28px;padding:0 14px}
-#pOther{display:none} #perm.q #pOther{display:flex}
-.sp{margin-left:6px;font-weight:500;color:var(--fg2)}
 .jump{all:unset;display:none;box-sizing:border-box;margin:4px 0 2px 16px;padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer}
 .jump:hover{background:var(--chip-hover)} .srow.sel .jump{display:inline-block}
 .srow .l1{display:flex;align-items:center;gap:8px;min-height:20px}
-.sd{width:8px;height:8px;border-radius:50%;flex:none;background:#4a4a4f}
-.srow[data-act=working] .sd{background:#2fd28b} .srow[data-act=waiting] .sd{background:#ffb02e} .srow[data-act=done] .sd{background:#8dffb8;opacity:.7} .srow[data-act=failed] .sd{background:#ff6159}
+.sd{width:8px;height:8px;border-radius:50%;flex:none;background:var(--tc,#4a4a4f)}
+.srow[data-ind=animatedDot][data-tint=running] .sd{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.srow[data-ind=glyph] .sd{width:12px;height:12px;border-radius:0;background:none;color:var(--tc);font-size:10px;font-weight:700;line-height:12px;text-align:center}
 .sn{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.bdg{flex:none;font-size:10px;font-weight:600;line-height:14px;padding:0 6px;border-radius:7px;background:var(--chip);color:var(--bc,var(--fg2));max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .bdg.t{color:var(--fg2)}
 .ss{font-size:11.5px;color:var(--fg2);white-space:nowrap}
-.srow[data-act=failed] .ss{color:#ff8a84}
+.srow[data-failed="1"] .ss{color:#ff8a84}
 .st{font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
-.sdet{display:none;font-size:11.5px;color:var(--fg2);padding:3px 0 2px 16px}
-.srow.sel .sdet{display:block}
+.rl{font-size:11.5px;line-height:15px;color:var(--fg2);padding:1px 0 0 16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rl.tone-attention{color:#ffb02e} .rl.tone-live{color:rgba(235,235,245,.8)}
+.sub2{padding:3px 0 0 16px;font-size:11px;color:var(--fg2)} .sub2 b{font-weight:600;color:var(--fg)} .sub2 .ti{display:flex;gap:6px;min-width:0} .sub2 .ti span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub2 .tk{flex:none;min-width:10px;text-align:center} .tk.completed,.tk.done{color:#2fd28b} .tk.in_progress{color:#ffb02e} .ti .dn{text-decoration:line-through;opacity:.7}
 .snone{font-size:12px;color:var(--fg2);padding:4px 8px}
+/* the card of the session that needs the user: a request, a question or a finished task */
+#card{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:8px} #card[hidden]{display:none}
+#card[data-kind=completion] .pd{background:#8dffb8} #card[data-failed="1"] .pd{background:#ff6159}
+.qi{margin:6px 0 2px} .qh{font-size:10.5px;font-weight:600;letter-spacing:.02em;color:var(--fg2);text-transform:uppercase}
+.qq{font-size:12.5px;font-weight:600;margin:1px 0 2px;user-select:text;-webkit-user-select:text}
+.cmsg{font-size:12px;line-height:16px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;background:rgba(255,255,255,.06);border-radius:8px;padding:6px 8px;margin:4px 0;user-select:text;-webkit-user-select:text;scrollbar-width:thin}
+.cmeta{display:flex;justify-content:space-between;margin-top:2px}
+/* the usage chips, and what the closed island shows in its right slot */
+#usage{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px} #usage[hidden]{display:none}
+.uchip{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;background:var(--chip);border-radius:9px;padding:2px 8px;color:var(--fg2)}
+.uw i{font-style:normal;font-weight:500;color:var(--fg2)} .uw.green{color:#2fd28b} .uw.orange{color:#ffb02e} .uw.red{color:#ff6159}
+.nright{display:none;align-items:center;flex:none} .nright.on{display:inline-flex} .nright .cnt{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.ag{display:flex;flex-direction:column;align-items:center} .agr{display:flex}
+.ag i{display:block;background:var(--ac,#888)} .ag i.s-idle{opacity:.35} .ag i.s-waiting{box-shadow:0 0 0 1px #ffb02e} .ag i.ov{background:#888;opacity:.5}
+/* the fill of the island: Settings > Widget > Island > Background */
+#shell[data-bg=black]{--bg:#000}
 #ctl{display:flex;gap:6px;margin:6px 0 4px}
 .cbtn{all:unset;box-sizing:border-box;flex:1;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--chip);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);font-size:12px;font-weight:600;color:var(--fg2);cursor:pointer;transition:background .2s,color .2s,transform .2s var(--spring)}
 .cbtn:hover{background:var(--chip-hover);color:#fff} .cbtn:active{transform:scale(.97)}
@@ -247,7 +273,7 @@ body.demo #wrap{margin:0 auto}
         <div class="r1 row">
           <div class="ear l"><span id="logo"><i class="lg"></i><span class="mch"></span><span class="dot"><svg viewBox="0 0 8 8"><path d="M1.5 4.2 3.3 6 6.5 2"/></svg></span></span><span class="t" id="nbrand">Vibe Play</span></div>
           <div class="gap"><span id="ncenter"></span></div>
-          <div class="ear r"><span class="t" id="ntimer"></span><span class="bars" id="nbars" aria-hidden="true"><i></i><i></i><i></i></span></div>
+          <div class="ear r"><span class="nright" id="nright"></span><span class="t" id="ntimer"></span><span class="bars" id="nbars" aria-hidden="true"><i></i><i></i><i></i></span></div>
         </div>
         <div class="r2 row" id="nr2" role="button" tabindex="0" aria-label="Expand Vibe Play">
           <div class="txt"><span class="ttl" id="ntitle"></span><span class="sub" id="nsub"></span></div>
@@ -260,24 +286,16 @@ body.demo #wrap{margin:0 auto}
         <span class="rest" id="prest">Vibe Play</span>
         <span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="txt"><span class="ttl" id="ptitle"></span><span class="sub" id="psub"></span></span>
-        <span class="t" id="ptimer"></span>
+        <span class="nright" id="pright"></span><span class="t" id="ptimer"></span>
         <span class="inds" id="pinds" aria-hidden="true"></span>
         <button class="chev" id="pchev" type="button" aria-label="Expand" aria-expanded="false"><svg viewBox="0 0 12 12"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
       </div>
       <div id="toast" role="status" aria-live="polite"><span class="td"></span><span class="tx"><b id="tTitle"></b><span id="tBody"></span></span><button id="tClose" type="button" aria-label="Dismiss notification"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button></div>
       <div id="body">
-        <div id="perm" hidden>
-          <div class="ptitle"><span class="pd"></span><b id="pTitle"></b><span id="pMore"></span></div>
-          <code id="pCmd"></code>
-          <div class="pbtns" id="pOpts"></div>
-          <div class="pbtns" id="pMulti"><button class="pb allow" id="pNextBtn" type="button">Send answer</button></div>
-          <div class="rin" id="pOther"><input class="rin-t" id="pOtherIn" type="text" maxlength="300" placeholder="Other…" autocomplete="off" spellcheck="false" aria-label="Other answer"><button class="pb" id="pOtherGo" type="button">Send</button></div>
-          <div class="pbtns" id="pSugg"></div>
-          <div class="pbtns"><button class="pb allow" id="pAllow" type="button">Allow</button><button class="pb deny" id="pDeny" type="button">Deny</button><button class="pb ask" id="pAsk" type="button">Ask in terminal</button></div>
-          <div class="rin" id="pTerm" hidden><input class="rin-t" id="pTermIn" type="text" maxlength="2000" placeholder="Or type a reply into the terminal…" autocomplete="off" spellcheck="false" aria-label="Reply typed into the terminal"><button class="pb" id="pTermGo" type="button">Send</button></div>
-        </div>
+        <div id="usage" hidden></div>
+        <div id="card" hidden></div>
         <div class="sep"></div>
-        <div class="shead"><span id="sHead">No active sessions</span></div>
+        <div class="shead" id="ovw"><span id="sHead">No active sessions</span></div>
         <div id="sess" role="list"></div>
         <div id="ctl"><button class="cbtn" id="cOpen" type="button"></button><button class="cbtn" id="cMute" type="button"></button></div>
         <div id="foot">
@@ -303,8 +321,8 @@ body.demo #wrap{margin:0 auto}
     youtube: [['rect',{x:1.5,y:3.5,width:13,height:9,rx:3}],['path',{d:'M6.7 6v4l3.5-2z',class:'f'}]]
   };
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let S = {}, expanded = false, lastLabel = null, lastSize = '', shrinkTimer = 0, tickTimer = 0, hoverTimer = 0, dwellTimer = 0, sweepTimer = 0, phaseTimer = 0, relayTimer = 0, entering = false;
-  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, selId = '', replyDraft = {};
+  let S = {}, expanded = false, lastLabel = null, lastSize = '', shrinkTimer = 0, tickTimer = 0, dwellTimer = 0, sweepTimer = 0, phaseTimer = 0, relayTimer = 0, entering = false;
+  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, selId = '', replyDraft = {}, cmdSeq = null;
   let dragging = false, downAt = null, dragAt = 0;
   const PAD_X = 24, PAD_B = 26, TOAST_H = 46;
   const toastOn = () => !!S.toast;
@@ -402,7 +420,7 @@ body.demo #wrap{margin:0 auto}
     shell.style.setProperty('--th', th + 'px'); shell.classList.toggle('hastoast', th > 0);
     shell.classList.toggle('nm', z.notchMode); shell.classList.toggle('pill', !z.notchMode);
     shell.classList.toggle('live', isLive && !expanded && !calm); shell.classList.toggle('calm', calm);
-    $('nbrand').textContent = calm && !S.clip ? $('ntitle').textContent : 'Vibe Play'; shell.classList.toggle('open', expanded);
+    $('nbrand').textContent = calm && !S.clip ? ($('ncenter').textContent || $('ntitle').textContent) : 'Vibe Play'; shell.classList.toggle('open', expanded);
     document.body.classList.toggle('mon', mascotOn()); shell.classList.toggle('mcrest', mascotOn() && !isLive && !expanded);
     wrap.classList.toggle('pill', !z.notchMode);
     shell.dataset.phase = p;
@@ -433,19 +451,35 @@ body.demo #wrap{margin:0 auto}
     shell.classList.remove('sweep'); void shell.offsetWidth; shell.classList.add('sweep');
     clearTimeout(sweepTimer); sweepTimer = setTimeout(() => shell.classList.remove('sweep'), 1000);
   }
-  function setExpanded(on){
+  const I = () => S.island || {};
+  /* The app (Open Island's overlay coordinator) decides when the island opens or closes by itself (a request, a finished task, the boot,
+     the pointer leaving) and says so with a numbered command; what the user does here (a click, a hover, Esc, the pointer) is reported
+     back. `fromApp`: this is the app's command, nothing is reported. */
+  function setExpanded(on, reason, fromApp){
     if (expanded === on) return;
-    /* Settings > General "Keep the island open until I decide": a pending permission or question cannot be collapsed away */
-    if (!on && S.keepOpen && S.perm) return;
+    /* Settings > General "Keep the island open until I decide": a session that needs an answer cannot be collapsed away */
+    if (!on && !fromApp && I().block) return;
     if (on && S.haptic) send({t:'haptic'}); /* macOS only: a light trackpad tap when the island opens */
     expanded = on;
     ['nchev','pchev'].forEach(id => $(id).setAttribute('aria-expanded', on ? 'true' : 'false'));
     $('nr2').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play'); $('bar').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play');
-    layout(); scheduleCollapse();
+    layout();
+    if (!fromApp) send({t:'surface', open:on, reason: on ? (reason || 'click') : null});
+    /* a new surface starts without a pointer: say where it is, so a card the pointer is on does not close under it */
+    if (on) send({t:'pointer', inside:pointerIn});
+  }
+  function runIslandCmd(){
+    const c = I().cmd;
+    if (!c) return;
+    if (cmdSeq === null){ cmdSeq = c.seq; if (I().open) setExpanded(true, I().reason, true); return; }
+    if (c.seq === cmdSeq) return;
+    cmdSeq = c.seq;
+    if (c.c === 'open') setExpanded(true, c.reason, true); else if (c.c === 'close') setExpanded(false, null, true);
   }
 
   function apply(s){
     S = s || {};
+    runIslandCmd();
     if (window.I18N && S.lang) I18N.setLang(S.lang);
     const st = S.status || 'idle', active = (st === 'working' || st === 'entertainment');
     const now = performance.now();
@@ -459,9 +493,10 @@ body.demo #wrap{margin:0 auto}
     const ent = S.ent || {};
     const subLive = (st === 'working' || st === 'entertainment') && ent.text ? [ent.text, (S.sessions || 0) > 1 ? S.sessions + ' sessions' : ''].filter(Boolean).join(' \u00b7 ') : (S.detail || '');
     const sub = p === 'done' ? 'You can get back to your code.' : (S.compact ? '' : subLive);
-    ['ntitle','ptitle','ncenter'].forEach(id => $(id).textContent = label); ['nsub','psub'].forEach(id => $(id).textContent = sub);
+    ['ntitle','ptitle'].forEach(id => $(id).textContent = label); ['nsub','psub'].forEach(id => $(id).textContent = sub);
+    $('ncenter').textContent = I().closed && I().closed.label && p !== 'done' ? I().closed.label : label;
     $('prest').textContent = st === 'paused' ? 'Paused' : 'Vibe Play';
-    paintToast(); renderSessions(); renderControls(); reactToSessions(); paintPerm();
+    paintToast(); renderIsland(); renderControls(); reactToSessions();
     $('sw').setAttribute('aria-checked', S.enabled ? 'true' : 'false');
     if (label !== lastLabel){ lastLabel = label; }
     buildPlatforms();
@@ -484,14 +519,13 @@ body.demo #wrap{margin:0 auto}
   }
   let prevRows = {};
   function reactToSessions(){
-    const rows = S.sessionList || [], now = {};
+    const rows = I().rows || [], now = {}, busy = p => p === 'running' || p === 'approval' || p === 'question';
     let finished = 0, failed = 0, active = 0;
     rows.forEach(r => {
-      now[r.id] = r.act;
+      now[r.id] = r.phase;
       const was = prevRows[r.id];
-      if (r.act === 'working' || r.act === 'waiting') active++;
-      if ((was === 'working' || was === 'waiting') && r.act === 'done') finished++;
-      if ((was === 'working' || was === 'waiting') && r.act === 'failed') failed++;
+      if (busy(r.phase)) active++;
+      if (busy(was) && r.phase === 'completed'){ if (r.failed) failed++; else finished++; }
     });
     prevRows = now;
     if (!mascotOn()) return;
@@ -500,173 +534,229 @@ body.demo #wrap{margin:0 auto}
     if (failed) mascots().forEach(x => x.flash('error', 3200));
   }
 
-  /* ---- session list, entertainment line, controls ---- */
-  const ACT = { working: 'Working', waiting: 'Waiting', done: 'Completed', failed: 'Error', idle: 'Idle' };
+  /* ---- the island's rows and cards: what they say comes from the app (island_model); the page only draws them ---- */
+  const SECTION = { 'island.section.sessions': 'Sessions', 'island.section.needsApproval': 'Needs approval', 'island.section.needsAnswer': 'Needs answer', 'island.section.inProgress': 'In progress', 'island.section.justDone': 'Just done', 'island.section.idle': 'Idle' };
+  const OVERVIEW = { total: n => n + (n === 1 ? ' session' : ' sessions'), waiting: n => n + ' waiting', running: n => n + ' running', done: n => n + ' done', idle: n => n + ' idle' };
+  const TINT_GLYPH = { running: '\u25B6', approval: '!', question: '?', completed: '\u2713', inactive: '\u2013' };
   const ICON = {
     open: '<svg viewBox="0 0 14 14"><path d="M5 3H3v8h8V9M8 2h4v4M12 2 6.5 7.5"/></svg>',
     hide: '<svg viewBox="0 0 14 14"><path d="M1.5 7S3.5 3.5 7 3.5 12.5 7 12.5 7 10.5 10.5 7 10.5 1.5 7 1.5 7zM2 12 12 2"/></svg>',
     mute: '<svg viewBox="0 0 14 14"><path d="M2 5.5v3h2.5L8 11V3L4.5 5.5zM10 5l3 4M13 5l-3 4"/></svg>',
     unmute: '<svg viewBox="0 0 14 14"><path d="M2 5.5v3h2.5L8 11V3L4.5 5.5zM10 5c1 .6 1.5 1.2 1.5 2S11 8.4 10 9"/></svg>'
   };
-  function renderSessions(){
-    const list = S.sessionList || [], box = $('sess');
-    const active = list.filter(r => r.act === 'working' || r.act === 'waiting').length;
-    $('sHead').textContent = active === 0 ? 'No active sessions' : active === 1 ? '1 active session' : active + ' active sessions';
-    const typingEl = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('rin-t') ? document.activeElement : null;
-    const srow = typingEl && typingEl.closest ? typingEl.closest('.srow') : null, typingId = srow ? srow.dataset.id : '';
-    box.textContent = '';
-    // nothing running: no heading and no list at all, the panel is just the controls
-    $('sHead').parentNode.style.display = list.length ? '' : 'none'; box.style.display = list.length ? '' : 'none';
-    if (!list.length) return;
-    let restore = null;
-    list.slice(0, 5).forEach(r => {
-      const row = document.createElement('div'); row.className = 'srow' + (r.id === selId ? ' sel' : ''); row.dataset.act = r.act; row.dataset.id = r.id; row.setAttribute('role', 'listitem');
-      const l1 = document.createElement('div'); l1.className = 'l1';
-      const d = document.createElement('span'); d.className = 'sd';
-      const n = document.createElement('span'); n.className = 'sn'; n.textContent = r.name; n.setAttribute('translate', 'no');
-      if (r.project){ const pj = document.createElement('span'); pj.className = 'sp'; pj.textContent = r.project; n.append(pj); }
-      const st = document.createElement('span'); st.className = 'ss'; st.textContent = (r.act === 'working' && r.since && Date.now() - r.since < 4000) ? 'Starting' : (ACT[r.act] || '');
-      const t = document.createElement('span'); t.className = 'st';
-      if (r.since && (r.act === 'working' || r.act === 'waiting')){ t.dataset.since = String(r.since); t.textContent = fmt(Date.now() - r.since); }
-      else if (r.durMs){ t.textContent = fmt(r.durMs); }
-      l1.append(d, n, st, t);
-      const det = document.createElement('div'); det.className = 'sdet';
-      const when = r.since ? 'Started ' + new Date(r.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-      const ago = r.at ? Math.max(0, Math.round((Date.now() - r.at) / 1000)) : -1;
-      const extra = [r.summary || '', r.title && r.title !== r.summary ? 'Task: ' + r.title : '', r.taskNow ? 'Now: ' + r.taskNow : '', r.tasksTotal ? 'Tasks ' + r.tasksDone + '/' + r.tasksTotal : '', r.subagents ? r.subagents + (r.subagents === 1 ? ' subagent' : ' subagents') : '', r.branch ? 'Branch ' + r.branch : '', r.mode && r.mode !== 'default' ? r.mode + ' mode' : ''];
-      det.textContent = [r.prompt || '', ...extra, r.tool ? 'Using ' + r.tool : '', r.terminal ? 'Terminal: ' + r.terminal : '', r.act === 'idle' && !r.at ? 'Open, waiting for your prompt' : '', when, ago >= 0 ? 'Last activity ' + (ago < 5 ? 'just now' : ago < 90 ? ago + ' s ago' : Math.round(ago / 60) + ' min ago') : ''].filter(Boolean).join(' \u00b7 ') || 'No more detail from this agent.';
-      const jump = document.createElement('button'); jump.type = 'button'; jump.className = 'jump'; jump.textContent = 'Jump to this session';
-      jump.addEventListener('click', e => { e.stopPropagation(); send({t:'focusSession', id:r.id}); });
-      row.append(l1, det, jump);
-      // type a reply into the agent's terminal (tmux, Ghostty, a Windows console): only where the app can do it
-      if (r.canReply){
-        const rin = document.createElement('div'); rin.className = 'rin' + (replyErr[r.id] ? ' bad' : '');
-        const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'rin-t'; inp.maxLength = 2000; inp.placeholder = replyErr[r.id] ? 'Could not send to the terminal' : 'Reply to ' + r.name + '\u2026'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.value = replyDraft[r.id] || '';
-        const go = document.createElement('button'); go.type = 'button'; go.className = 'pb'; go.textContent = 'Send';
-        const submit = () => { const v = inp.value.trim(); if (!v) return; delete replyErr[r.id]; send({t:'sendText', id:r.id, text:v}); inp.value = ''; delete replyDraft[r.id]; };
-        inp.addEventListener('input', () => { replyDraft[r.id] = inp.value; });
-        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submit(); } });
-        typing(inp);
-        go.addEventListener('click', e => { e.stopPropagation(); submit(); });
-        rin.addEventListener('click', e => e.stopPropagation());
-        rin.append(inp, go); row.appendChild(rin);
-        if (typingId === r.id) restore = inp;
-      }
-      row.addEventListener('click', e => { e.stopPropagation(); selId = selId === r.id ? '' : r.id; renderSessions(); requestAnimationFrame(layout); });
-      box.appendChild(row);
-    });
-    if (list.length > 5){ const m = document.createElement('div'); m.className = 'snone'; m.textContent = '+' + (list.length - 5) + ' more'; box.appendChild(m); }
-    // the list was rebuilt while the user was typing a reply: the box keeps its text, its caret and the keyboard
-    if (restore){ restore.focus(); restore.setSelectionRange(restore.value.length, restore.value.length); }
-  }
-  /* an agent is asking for permission or a question: the panel opens by itself with the question and Allow / Deny / Ask in terminal
-     (or one button per option, one question after the other, several picks for a multiple choice, free text for "Other"); a request may
-     carry the agent's own "always allow" proposals; it closes by itself when the question is answered (here, or in the terminal) unless
-     the pointer is on it */
-  let permId = '', permOpened = false, permOptKey = '', permSuggKey = '', qst = null;
-  let replyErr = {};
-  function questionsOf(p){
-    if (Array.isArray(p.questions) && p.questions.length){
-      const l = p.questions.map(q => ({ question: String(q.question || ''), header: String(q.header || ''), multi: !!q.multi, options: (q.options || []).map(o => ({ label: String(o.label || ''), description: String(o.description || '') })).filter(o => o.label).slice(0, 6) })).filter(q => q.question && q.options.length);
-      if (l.length) return l;
-    }
-    const opts = Array.isArray(p.options) ? p.options.filter(o => typeof o === 'string' && o).slice(0, 6) : [];
-    return opts.length ? [{ question: p.question || '', header: '', multi: false, options: opts.map(o => ({ label: o, description: '' })) }] : null;
-  }
-  /* one answer given: on to the next question, or all answers go back to the agent */
-  function commitAnswer(text){
-    const p = S.perm, list = p && questionsOf(p);
-    if (!list || !qst || qst.id !== p.id) return;
-    const cur = list[Math.min(qst.i, list.length - 1)];
-    qst.answers[cur.question] = text; qst.picked = [];
-    $('pOtherIn').value = '';
-    if (qst.i + 1 < list.length){ qst.i++; permOptKey = ''; paintPerm(); requestAnimationFrame(layout); }
-    else send({t:'permission', id:p.id, behavior:'allow', answers:qst.answers});
-  }
-  function paintPerm(){
-    const p = S.perm || null, box = $('perm');
-    box.hidden = !p;
-    if (!p){
-      if (permId && permOpened && !pointerIn) setExpanded(false);
-      permId = ''; permOpened = false; permOptKey = ''; permSuggKey = ''; qst = null; return;
-    }
-    const list = questionsOf(p), isQ = !!list, plan = p.tool === 'ExitPlanMode';
-    if (!qst || qst.id !== p.id) qst = { id: p.id, i: 0, answers: {}, picked: [] };
-    const cur = isQ ? list[Math.min(qst.i, list.length - 1)] : null;
-    box.classList.toggle('q', isQ); box.classList.toggle('multi', !!(cur && cur.multi));
-    $('pTitle').textContent = (isQ ? p.agent + ' has a question' : plan ? p.agent + ' proposes a plan' : p.agent + ' asks to use ' + (p.tool || 'a tool')) + (isQ && list.length > 1 ? ' (' + (qst.i + 1) + '/' + list.length + ')' : '');
-    $('pCmd').textContent = isQ ? (cur.header ? cur.header + ': ' : '') + cur.question : p.summary || '';
-    $('pAllow').textContent = plan ? 'Approve plan' : 'Allow'; $('pDeny').textContent = plan ? 'Keep planning' : 'Deny';
-    $('pMore').textContent = p.more > 0 ? '+' + p.more + ' more' : '';
-    /* typing a reply into the agent's terminal, next to the answer buttons: only where the app can reach that terminal */
-    $('pTerm').hidden = !(p.canReply && p.sessionId); $('pTerm').classList.toggle('bad', !!replyErr[p.sessionId]);
-    $('pTermIn').placeholder = replyErr[p.sessionId] ? 'Could not send to the terminal' : 'Or type a reply into the terminal\u2026';
-    const key = p.id + '\u0001' + qst.i + '\u0001' + (cur ? cur.options.map(o => o.label).join('\u0001') : '') + '\u0001' + qst.picked.join('\u0001');
-    if (key !== permOptKey){
-      permOptKey = key;
-      const row = $('pOpts'); row.textContent = '';
-      (cur ? cur.options : []).forEach(o => {
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt' + (qst.picked.indexOf(o.label) >= 0 ? ' on' : ''); b.textContent = o.label; b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
-        b.addEventListener('click', e => {
-          e.stopPropagation();
-          if (!S.perm || S.perm.id !== p.id) return;
-          if (!cur.multi) return commitAnswer(o.label);
-          const at = qst.picked.indexOf(o.label); if (at >= 0) qst.picked.splice(at, 1); else qst.picked.push(o.label);
-          permOptKey = ''; paintPerm();
-        });
-        row.appendChild(b);
-      });
-      $('pNextBtn').textContent = qst.i + 1 < list.length ? 'Next' : 'Send answer';
-    }
-    // the agent's own proposals ("Yes, always allow ..."), and denying with a stop, for a plain request
-    const sugg = !isQ && !plan && Array.isArray(p.suggestions) ? p.suggestions.filter(s => typeof s === 'string' && s).slice(0, 4) : [];
-    const stoppable = !isQ && !plan && p.agent === 'Claude Code';
-    const skey = p.id + '\u0001' + sugg.join('\u0001') + '\u0001' + stoppable;
-    if (skey !== permSuggKey){
-      permSuggKey = skey;
-      const row = $('pSugg'); row.textContent = '';
-      sugg.forEach((s, i) => {
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt'; b.textContent = s; b.title = s; b.setAttribute('translate', 'no');
-        b.addEventListener('click', e => { e.stopPropagation(); if (S.perm && S.perm.id === p.id) send({t:'permission', id:p.id, behavior:'allow', suggestion:i}); });
-        row.appendChild(b);
-      });
-      if (stoppable){
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'pb opt deny'; b.textContent = 'Deny and stop Claude'; b.title = 'Deny this and interrupt the turn';
-        b.addEventListener('click', e => { e.stopPropagation(); if (S.perm && S.perm.id === p.id) send({t:'permission', id:p.id, behavior:'deny', interrupt:true}); });
-        row.appendChild(b);
-      }
-      row.classList.toggle('on', row.childNodes.length > 0);
-    }
-    if (p.id !== permId){
-      permId = p.id; permOpened = !expanded;
-      if (!expanded) setExpanded(true);
-    }
-  }
-  ['Allow','Deny','Ask'].forEach(k => $('p' + k).addEventListener('click', e => { e.stopPropagation(); if (S.perm) send({t:'permission', id:S.perm.id, behavior:k.toLowerCase()}); }));
-  /* a multiple choice is sent with Next / Send answer; "Other" is free text (Claude's own "Other"), alone or next to the picked options */
-  $('pNextBtn').addEventListener('click', e => { e.stopPropagation(); if (qst && qst.picked.length) commitAnswer(qst.picked.join(', ')); });
-  function useOther(){
-    const v = $('pOtherIn').value.trim();
-    if (!v || !qst) return;
-    commitAnswer(qst.picked.length ? qst.picked.concat([v]).join(', ') : v);
-  }
-  $('pOtherGo').addEventListener('click', e => { e.stopPropagation(); useOther(); });
-  $('pOtherIn').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); useOther(); } });
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const btn = (cls, text, fn) => { const b = el('button', cls, text); b.type = 'button'; if (fn) b.addEventListener('click', e => { e.stopPropagation(); fn(); }); return b; };
+  let replyErr = {}, cardKey = '', draft = { id: '', typed: '', free: {} };
   /* typing needs the keyboard: the island window is not focusable otherwise, so it asks to be while a text box has the focus */
-  function typing(el){
-    el.addEventListener('focus', () => send({t:'inputFocus', on:true}));
-    el.addEventListener('blur', () => send({t:'inputFocus', on:false}));
-    el.addEventListener('click', e => e.stopPropagation());
+  function typing(e){
+    e.addEventListener('focus', () => send({t:'inputFocus', on:true}));
+    e.addEventListener('blur', () => send({t:'inputFocus', on:false}));
+    e.addEventListener('click', ev => ev.stopPropagation());
   }
-  typing($('pOtherIn'));
-  function useTerm(){
-    const p = S.perm, inp = $('pTermIn'), v = inp.value.trim();
-    if (!p || !p.canReply || !p.sessionId || !v) return;
-    delete replyErr[p.sessionId]; send({t:'sendText', id:p.sessionId, text:v}); inp.value = '';
+  /* a part of the panel is rebuilt while the user may be typing in it: the box keeps its text, its caret and the keyboard */
+  function keepFocus(build){
+    const a = document.activeElement, k = a && a.dataset && a.dataset.k ? a.dataset.k : '';
+    build();
+    if (!k) return;
+    const n = Array.prototype.find.call(document.querySelectorAll('.rin-t'), x => x.dataset.k === k);
+    if (n){ n.focus(); const l = n.value.length; n.setSelectionRange(l, l); }
   }
-  $('pTermGo').addEventListener('click', e => { e.stopPropagation(); useTerm(); });
-  $('pTermIn').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); useTerm(); } });
-  typing($('pTermIn'));
+  function textBox(key, placeholder, value, max){
+    const inp = el('input', 'rin-t'); inp.type = 'text'; inp.maxLength = max; inp.placeholder = placeholder; inp.autocomplete = 'off'; inp.spellcheck = false; inp.value = value || ''; inp.dataset.k = key;
+    typing(inp);
+    return inp;
+  }
+  /* a box with its Send button that types the text into the agent's terminal (tmux, Ghostty, a Windows console): only where the app can */
+  function replyBox(id, who){
+    const rin = el('div', 'rin' + (replyErr[id] ? ' bad' : ''));
+    const inp = textBox('reply|' + id, replyErr[id] ? 'Could not send to the terminal' : 'Reply to ' + who + '\u2026', replyDraft[id], 2000);
+    const submit = () => { const v = inp.value.trim(); if (!v) return; delete replyErr[id]; send({t:'sendText', id, text:v}); inp.value = ''; delete replyDraft[id]; };
+    inp.addEventListener('input', () => { replyDraft[id] = inp.value; });
+    inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submit(); } });
+    rin.addEventListener('click', e => e.stopPropagation());
+    rin.append(inp, btn('pb', 'Send', submit));
+    return rin;
+  }
+  function renderIsland(){
+    const i = I(), card = !!i.cardRow;
+    shell.dataset.bg = i.background || 'graphite';
+    renderUsage(i.usage);
+    renderCard(i);
+    renderList(i, card);
+    paintClosed(i.closed);
+  }
+  function renderUsage(u){
+    const box = $('usage'), chips = u ? (u.left || []).concat(u.right || []) : [], k = JSON.stringify(chips);
+    if (box.dataset.k === k) return;
+    box.dataset.k = k; box.textContent = ''; box.hidden = !chips.length;
+    chips.forEach(p => {
+      const c = el('span', 'uchip'); c.title = p.title; c.append(el('b', '', p.short));
+      p.windows.forEach(w => { const s = el('span', 'uw ' + w.color); s.append(el('i', '', w.label + ' '), document.createTextNode(w.pct + '%')); if (w.remaining) s.title = 'Resets in ' + w.remaining; c.append(s); });
+      box.append(c);
+    });
+  }
+  /* the closed island's right slot: how many sessions, or one tile per agent */
+  function paintClosed(c){
+    const r = c && c.right ? c.right : null, k = JSON.stringify(r);
+    ['nright','pright'].forEach(id => {
+      const box = $(id);
+      if (box.dataset.k === k) return;
+      box.dataset.k = k; box.textContent = ''; box.classList.toggle('on', !!r);
+      if (!r) return;
+      if (r.kind === 'count'){ box.append(el('span', 'cnt', String(r.n))); return; }
+      const g = el('span', 'ag'); g.style.gap = r.gap + 'px';
+      r.rows.forEach(row => {
+        const rw = el('span', 'agr'); rw.style.gap = r.gap + 'px';
+        row.forEach(cell => {
+          const d = el('i', cell.overflow ? 'ov' : 's-' + cell.state);
+          d.style.width = d.style.height = r.cell + 'px'; d.style.borderRadius = r.radius + 'px';
+          if (!cell.overflow) d.style.setProperty('--ac', cell.color);
+          rw.append(d);
+        });
+        g.append(rw);
+      });
+      box.append(g);
+    });
+  }
+  function renderList(i, hide){
+    const rows = {}; (i.rows || []).forEach(r => { rows[r.id] = r; });
+    const has = (i.rows || []).length > 0, box = $('sess');
+    $('sHead').textContent = (i.overview || []).map(o => (OVERVIEW[o.id] || (() => ''))(o.count)).filter(Boolean).join(' \u00b7 ') || 'No active sessions';
+    // nothing listed, or a card in front: no heading and no list at all, the panel is just the card and the controls
+    $('ovw').style.display = box.style.display = has && !hide ? '' : 'none';
+    keepFocus(() => {
+      box.textContent = '';
+      if (!has || hide) return;
+      const secs = (i.sections || []).filter(s => s.ids.length), titled = secs.length > 1 || (secs[0] && secs[0].id !== 'all');
+      secs.forEach(sec => {
+        if (titled) box.append(el('div', 'shead sec', SECTION[sec.title] || sec.title));
+        sec.ids.forEach(id => { if (rows[id]) box.append(buildRow(rows[id], i)); });
+      });
+    });
+  }
+  function buildRow(r, i){
+    const sel = r.id === selId, row = el('div', 'srow' + (sel ? ' sel' : ''));
+    row.dataset.id = r.id; row.dataset.tint = r.tint; row.dataset.phase = r.phase; row.dataset.ind = i.indicator || 'animatedDot'; row.dataset.stale = r.stale ? '1' : ''; row.dataset.failed = r.failed ? '1' : '';
+    row.setAttribute('role', 'listitem');
+    const l1 = el('div', 'l1'), d = el('span', 'sd', row.dataset.ind === 'glyph' ? (TINT_GLYPH[r.tint] || '') : null), n = el('span', 'sn', r.headline);
+    n.setAttribute('translate', 'no');
+    const bd = el('span', 'bdg', r.badge); bd.style.setProperty('--bc', r.color); bd.setAttribute('translate', 'no');
+    l1.append(d, n, bd);
+    if (r.terminal){ const t = el('span', 'bdg t', r.terminal); t.setAttribute('translate', 'no'); l1.append(t); }
+    if (r.remote) l1.append(el('span', 'bdg t', 'remote'));
+    if (r.mode && r.mode !== 'default') l1.append(el('span', 'bdg t', r.mode));
+    const t = el('span', 'st');
+    if (r.phase === 'running' && r.since){ t.dataset.since = String(r.since); t.textContent = fmt(Date.now() - r.since); }
+    else { t.textContent = r.age; if (r.durMs) t.title = 'Took ' + fmt(r.durMs); }
+    if (r.failed) l1.append(el('span', 'ss', 'Error'));
+    l1.append(t);
+    row.append(l1);
+    const pl = r.promptLine || (sel ? r.expandedPromptLine : null), al = r.activityLine || (sel ? r.expandedActivityLine : null);
+    if (pl) row.append(el('div', 'rl', pl));
+    if (al) row.append(el('div', 'rl tone-' + r.tone, al));
+    if (r.showsDetail){
+      if (r.detail && r.detail.kind === 'running') row.append(el('code', 'cmd', r.detail.text));
+      if (r.subagents.length){
+        const b = el('div', 'sub2'); b.append(el('b', '', r.subagentsTitle));
+        r.subagents.forEach(a => {
+          const x = el('div', 'ti'), s = el('span', null, a.name + (a.desc ? ' \u2014 ' + a.desc : ''));
+          x.append(el('span', 'tk' + (a.done ? ' done' : ''), a.done ? '\u2713' : '\u25CF'), s);
+          if (!a.done && a.startedAt){ const w = el('span', 'tk', fmt(Date.now() - a.startedAt)); w.dataset.since = String(a.startedAt); x.append(w); }
+          b.append(x);
+        });
+        row.append(b);
+      }
+      if (r.tasks.length){
+        const b = el('div', 'sub2'); b.append(el('b', '', 'Tasks ' + r.taskCounts[0] + '/' + r.tasks.length));
+        r.tasks.forEach(k => { const x = el('div', 'ti'); x.append(el('span', 'tk ' + k.status, k.status === 'completed' ? '\u2713' : k.status === 'in_progress' ? '\u25CF' : '\u25CB'), el('span', k.status === 'completed' ? 'dn' : null, k.title)); b.append(x); });
+        row.append(b);
+      }
+    }
+    row.append(btn('jump', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
+    if (r.canReply) row.append(replyBox(r.id, r.tool));
+    // a session that waits for an answer opens its card; any other row shows its details and the jump button
+    row.addEventListener('click', e => {
+      e.stopPropagation();
+      if ((r.phase === 'approval' || r.phase === 'question') && r.detail && r.detail.id){ send({t:'openCard', id:r.id}); return; }
+      selId = selId === r.id ? '' : r.id; renderIsland(); requestAnimationFrame(layout);
+    });
+    return row;
+  }
+  /* the card of one session: an agent asks permission (Allow / Deny / Ask in terminal, the agent's own "always allow" proposals), asks a
+     question (one button per option, several picks for a multiple choice, free text for "Other", a typed reply, one Submit), or has
+     finished (what it answered, a box to reply into its terminal). The answers' rules (what can be submitted, what it says) are the app's. */
+  const submitForm = id => send({t:'qform', id, op:'submit'});
+  function renderCard(i){
+    const box = $('card'), r = i.cardRow || null;
+    box.hidden = !r;
+    if (!r){ cardKey = ''; return; }
+    const form = i.form && i.form.id ? i.form : null;
+    if (draft.id !== r.identity) draft = { id: r.identity, typed: '', free: {} };
+    const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total]);
+    if (key !== cardKey){ cardKey = key; keepFocus(() => buildCard(box, r, i, form)); }
+    const sub = $('qsubmit');
+    if (sub && form){ sub.disabled = !form.canSubmit; sub.textContent = form.submitTitle; }
+  }
+  function buildCard(box, r, i, form){
+    box.textContent = '';
+    const d = r.detail || {}, kind = d.kind || 'none';
+    box.dataset.kind = kind; box.dataset.failed = r.failed ? '1' : '';
+    const head = el('div', 'ptitle'), who = el('b', '', r.headline); who.setAttribute('translate', 'no');
+    head.append(el('span', 'pd'), who, el('span', 'more', r.age));
+    box.append(head);
+    if (r.promptLine) box.append(el('div', 'rl', r.promptLine));
+    if (kind === 'approval'){
+      box.append(el('div', 'qq', r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
+      if (d.preview) box.append(el('code', 'cmd', d.preview));
+      if (d.path) box.append(el('div', 'rl', d.path));
+      const decide = (action, extra) => () => send(Object.assign({t:'approval', id:d.id, action}, extra));
+      const more = el('div', 'pbtns wrap');
+      (d.suggestions || []).forEach((s, n) => { const b = btn('pb opt', s, decide('always', {index:n})); b.title = s; b.setAttribute('translate', 'no'); more.append(b); });
+      if (d.stoppable){ const b = btn('pb opt deny', 'Deny and stop Claude', decide('stop')); b.title = 'Deny this and interrupt the turn'; more.append(b); }
+      if (more.childNodes.length) box.append(more);
+      const row = el('div', 'pbtns');
+      row.append(btn('pb allow', d.primary, decide('allow')), btn('pb deny', d.secondary, decide('deny')), btn('pb ask', 'Ask in terminal', decide('ask')));
+      box.append(row);
+      if (r.canReply) box.append(replyBox(r.id, r.tool));
+    } else if (kind === 'question'){
+      if (d.showsTitle) box.append(el('div', 'qq', d.title));
+      const picked = (q, l) => { const p = form && form.picked.find(x => x.question === q); return !!(p && p.labels.indexOf(l) >= 0); };
+      (d.items || []).forEach(item => {
+        const q = el('div', 'qi'), row = el('div', 'pbtns wrap');
+        if (item.header) q.append(el('div', 'qh', item.header));
+        q.append(el('div', 'qq', item.question));
+        item.options.forEach(o => {
+          const b = btn('pb opt' + (picked(item.question, o.label) ? ' on' : ''), o.label, () => { draft.typed = ''; send({t:'qform', id:d.id, op:'toggle', q:item.question, label:o.label}); });
+          b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
+          row.append(b);
+        });
+        q.append(row);
+        item.options.filter(o => o.freeform && picked(item.question, o.label)).forEach(o => {
+          const k = item.question + '|' + o.label, rin = el('div', 'rin'), inp = textBox('free|' + k, 'Type your answer\u2026', draft.free[k], 300);
+          inp.addEventListener('input', () => { draft.free[k] = inp.value; send({t:'qform', id:d.id, op:'freeform', q:item.question, label:o.label, text:inp.value}); });
+          inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
+          rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); q.append(rin);
+        });
+        box.append(q);
+      });
+      if (d.showsGlobalReply){
+        const rin = el('div', 'rin'), inp = textBox('typed|' + d.id, 'Or type a reply\u2026', draft.typed, 2000);
+        inp.addEventListener('input', () => { draft.typed = inp.value; send({t:'qform', id:d.id, op:'typed', text:inp.value}); });
+        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
+        rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); box.append(rin);
+      }
+      const sub = btn('pb allow', form ? form.submitTitle : 'Submit', () => submitForm(d.id)); sub.id = 'qsubmit'; sub.disabled = !(form && form.canSubmit);
+      const row = el('div', 'pbtns'); row.append(sub); box.append(row);
+    } else if (kind === 'completion'){
+      if (d.failed) box.append(el('div', 'rl tone-attention', d.error ? 'Error: ' + d.error : 'The task ended with an error'));
+      if (d.message) box.append(el('div', 'cmsg', d.message));
+      if (d.canReply) box.append(replyBox(r.id, d.recipient || r.tool));
+    }
+    const meta = el('div', 'cmeta');
+    meta.append(btn('link', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
+    if ((i.total || 0) > 1) meta.append(btn('link', 'Show all ' + i.total, () => send({t:'showAll'})));
+    box.append(meta);
+  }
   function renderControls(){
     const ent = S.ent || {};
     const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span></span>';
@@ -685,28 +775,23 @@ body.demo #wrap{margin:0 auto}
   }
 
   /* ---- interaction: hover reveals, click toggles, leaving collapses unless a control is in use ---- */
-  const toggle = () => { clearTimeout(dwellTimer); setExpanded(!expanded); };
+  const toggle = () => { clearTimeout(dwellTimer); setExpanded(!expanded, 'click'); };
   ['nr2','bar'].forEach(id => { $(id).addEventListener('click', toggle); $(id).addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); } }); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && expanded) setExpanded(false); });
   $('sw').addEventListener('click', e => { e.stopPropagation(); send({t:'toggle'}); });
   $('cOpen').addEventListener('click', e => { e.stopPropagation(); send({t: e.currentTarget.dataset.a || 'openEntertainment'}); });
   $('cMute').addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); });
-  $('toast').addEventListener('click', () => setExpanded(true));
+  $('toast').addEventListener('click', () => setExpanded(true, 'click'));
   $('tClose').addEventListener('click', e => { e.stopPropagation(); send({t:'dismissToast'}); });
   $('settings').addEventListener('click', e => { e.stopPropagation(); send({t:'openSettings'}); });
   document.addEventListener('contextmenu', e => { e.preventDefault(); send({t:'menu'}); });
-  function scheduleCollapse(){
-    clearTimeout(hoverTimer);
-    if (!expanded) return;
-    hoverTimer = setTimeout(() => { if (expanded && !dragging && !pointerIn && !S.perm && !shell.contains(document.activeElement) ) setExpanded(false); else if (expanded && !pointerIn) scheduleCollapse(); }, 220);
-  }
   /* hover in/out: one code path for the DOM events and for the native pointer feed (macOS delivers the mouse position from Rust,
      because the non-focusable widget window does not always get pointer events from WebKit). Both are idempotent. */
   let peekTimer = 0;
   function hoverIn(){
     if (pointerIn) return;
-    pointerIn = true; clearTimeout(hoverTimer); shell.classList.add('hover');
-    clearTimeout(dwellTimer); if (!expanded) dwellTimer = setTimeout(() => { if (pointerIn) setExpanded(true); }, 200);
+    pointerIn = true; shell.classList.add('hover'); send({t:'pointer', inside:true});
+    clearTimeout(dwellTimer); if (!expanded && I().hoverOpen !== false) dwellTimer = setTimeout(() => { if (pointerIn) setExpanded(true, 'hover'); }, 200);
     clearTimeout(peekTimer); peekTimer = setTimeout(() => { if (pointerIn) setPeek(true); }, 120);
   }
   function hoverOut(){
@@ -716,7 +801,7 @@ body.demo #wrap{margin:0 auto}
     // a control the mouse clicked keeps focus and would keep the panel open for ever: let go of it (keyboard focus stays)
     const a = document.activeElement;
     if (a && a !== document.body && shell.contains(a) && !a.matches(':focus-visible')) a.blur();
-    scheduleCollapse();
+    send({t:'pointer', inside:false});
   }
   /* once the app feeds the pointer (macOS and Windows both do), only that feed decides: DOM enter/leave events are unreliable for a
      non-focusable window and for one whose clip region keeps changing, and a stray 'leave' must not collapse a panel the pointer is on */
@@ -751,14 +836,14 @@ body.demo #wrap{margin:0 auto}
   });
   document.addEventListener('pointermove', e => {
     if (!(S.clip || S.draggable)) return;
-    if (dragging){ if (performance.now() - dragAt > 400){ dragging = false; scheduleCollapse(); } return; } // the move loop ended: pointer events resume
+    if (dragging){ if (performance.now() - dragAt > 400) dragging = false; return; } // the move loop ended: pointer events resume
     if (!downAt || !(e.buttons & 1)) return;
-    if (Math.abs(e.screenX - downAt.x) + Math.abs(e.screenY - downAt.y) > 5){ downAt = null; dragging = true; dragAt = performance.now(); clearTimeout(hoverTimer); send({t:'drag'}); }
+    if (Math.abs(e.screenX - downAt.x) + Math.abs(e.screenY - downAt.y) > 5){ downAt = null; dragging = true; dragAt = performance.now(); send({t:'drag'}); }
   });
   document.addEventListener('pointerup', () => { downAt = null; });
 
   /* the app says whether a reply it was asked to type into a terminal arrived */
-  function replied(id, ok){ if (ok) delete replyErr[id]; else replyErr[id] = true; renderSessions(); paintPerm(); }
+  function replied(id, ok){ if (ok) delete replyErr[id]; else replyErr[id] = true; renderIsland(); }
   window.wpWidget = { apply, expand: setExpanded, pointer, replied, fadeOut(){ shell.classList.add('out', 'hide'); } };
   new ResizeObserver(reportSize).observe(wrap);
   send({t:'ready'});
@@ -766,14 +851,17 @@ body.demo #wrap{margin:0 auto}
   if (!window.ipc){
     document.body.classList.add('demo'); $('menubarsim').style.display = 'block';
     const plats = [{key:'instagram',label:'Instagram',on:true},{key:'x',label:'X',on:true},{key:'youtube',label:'YouTube',on:true}];
-    const base = {status:'idle', label:'Idle', detail:'Waiting for an agent', agent:'', sessions:0, platform:'instagram', platformLabel:'Instagram', platforms:plats, ent:{state:'waiting',text:'Waiting for an agent',hint:''}, entOpen:false, muted:false, mascot:{on:true,intensity:'subtle',idle:true,pointer:true,reduce:false}, sessionList:[], enabled:true, compact:false, showStatus:true, corner:'top-center', notch:{w:190,h:34}};
+    const row = (id, tool, phase, o) => Object.assign({id, tool, badge:tool.toLowerCase().split(' ')[0], color:'#d97757', phase, failed:false, presence:phase === 'running' ? 'running' : 'active', stale:false, tint:phase === 'completed' ? 'completed' : phase, headline:tool, promptLine:null, expandedPromptLine:null, activityLine:null, expandedActivityLine:null, tone:phase === 'running' ? 'live' : phase === 'completed' ? 'idle' : 'attention', age:'<1m', terminal:null, remote:false, showsDetail:true, actionable:false, status:phase === 'running' ? 'Live' : phase === 'completed' ? 'Idle' : phase === 'approval' ? 'Approval' : 'Question', since:null, durMs:null, subagentsTitle:null, subagents:[], tasks:[], taskCounts:[0,0,0], detail:null, canReply:false, identity:id, mode:null}, o || {});
+    const isl = (rows, extra) => Object.assign({open:false, reason:null, cmd:{seq:0, c:null}, card:null, cardRow:null, form:null, block:false, hoverOpen:true, indicator:'animatedDot', background:'graphite', rows, sections:[{id:'all', title:'island.section.sessions', ids:rows.map(r => r.id)}], overview:rows.length ? [{id:'total', count:rows.length}] : [], total:rows.length, closed:{mode:'idle', label:null, right:null}, usage:null}, extra || {});
+    const base = {status:'idle', label:'Idle', detail:'Waiting for an agent', agent:'', sessions:0, platform:'instagram', platformLabel:'Instagram', platforms:plats, ent:{state:'waiting',text:'Waiting for an agent',hint:''}, entOpen:false, muted:false, mascot:{on:true,intensity:'subtle',idle:true,pointer:true,reduce:false}, island:isl([]), enabled:true, compact:false, showStatus:true, corner:'top-center', notch:{w:190,h:34}};
     const ago = s => Date.now() - s * 1000;
     const presets = {
       idle: {},
-      working: {status:'working', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Working', since:ago(134), ent:{state:'hidden',text:'Entertainment hidden',hint:'Open it from here any time.'}, sessionList:[{id:'a',name:'Claude Code',act:'working',since:ago(134),terminal:'Terminal'}]},
-      entertainment: {status:'entertainment', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Entertainment open', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Closes when the session finishes.'}, sessionList:[{id:'a',name:'Claude Code',act:'working',since:ago(272),terminal:'Terminal'}]},
-      multi: {status:'entertainment', label:'3 agents working', detail:'Claude Code, Cursor, Codex', agent:'Claude Code', terminal:'Terminal', sessions:3, statusText:'Working', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Stays open until every session finishes.'}, sessionList:[{id:'a',name:'Claude Code',act:'working',since:ago(272),terminal:'Terminal'},{id:'b',name:'Cursor',act:'waiting',since:ago(138),terminal:'Cursor'},{id:'c',name:'Codex',act:'working',since:ago(106),terminal:'iTerm2'},{id:'d',name:'OpenCode',act:'done',durMs:95000}]},
-      waiting: {status:'working', label:'Cursor needs you', detail:'Cursor · Instagram', agent:'Cursor', terminal:'Cursor', sessions:1, statusText:'Needs you', since:ago(40), sessionList:[{id:'b',name:'Cursor',act:'waiting',since:ago(40),terminal:'Cursor'}]},
+      working: {status:'working', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Working', since:ago(134), ent:{state:'hidden',text:'Entertainment hidden',hint:'Open it from here any time.'}, island:isl([row('a','Claude Code','running',{headline:'app (main) · build the payment page', promptLine:'You: add tests', activityLine:'Bash npm test', since:ago(134), terminal:'Terminal', detail:{kind:'running', text:'$ npm test'}, status:'Live · Bash'})])},
+      entertainment: {status:'entertainment', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Entertainment open', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Closes when the session finishes.'}, island:isl([row('a','Claude Code','running',{headline:'app', since:ago(272), terminal:'Terminal'})])},
+      multi: {status:'entertainment', label:'3 agents working', detail:'Claude Code, Cursor, Codex', agent:'Claude Code', terminal:'Terminal', sessions:3, statusText:'Working', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Stays open until every session finishes.'}, island:isl([row('b','Cursor','approval',{headline:'api', activityLine:'rm -rf build', terminal:'Cursor', detail:{kind:'approval', id:'x'}}), row('a','Claude Code','running',{headline:'app', since:ago(272), terminal:'Terminal', subagentsTitle:'Subagents (1)', subagents:[{id:'s',name:'Explore',desc:'look around',done:false,startedAt:ago(40)}], tasks:[{title:'model',status:'completed'},{title:'ui',status:'in_progress'}], taskCounts:[1,1,0]}), row('c','Codex','running',{headline:'web', since:ago(106), terminal:'iTerm2'}), row('d','OpenCode','completed',{headline:'docs', activityLine:'Done.', durMs:95000, age:'3m', tint:'completed'})], {overview:[{id:'total',count:4},{id:'waiting',count:1},{id:'running',count:2},{id:'done',count:1}], closed:{mode:'waiting', label:null, right:{kind:'count', n:4, width:14.4}}})},
+      waiting: {status:'working', label:'Cursor needs you', detail:'Cursor · Instagram', agent:'Cursor', terminal:'Cursor', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('b','Cursor','approval',{headline:'api', activityLine:'rm -rf build', terminal:'Cursor'})])},
+      approval: {status:'working', label:'Claude Code needs you', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('a','Claude Code','approval',{headline:'app'})], {cardRow:row('a','Claude Code','approval',{headline:'app', promptLine:'You: clean the build', detail:{kind:'approval', id:'p1', preview:'$ rm -rf build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow Bash for this session'], plan:false, stoppable:true, label:'Bash'}, identity:'a|approval|p1'}), card:'a'})},
       error: {status:'error', label:'Needs attention', detail:'Local bridge is not running'},
       paused: {status:'paused', label:'Paused', detail:'Automation is off', enabled:false}
     };

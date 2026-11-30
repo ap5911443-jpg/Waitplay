@@ -25,6 +25,8 @@ mod logo;
 #[cfg(any(target_os = "macos", windows, test))]
 mod island;
 #[cfg(any(target_os = "macos", windows, test))]
+mod island_adapter;
+#[cfg(any(target_os = "macos", windows, test))]
 mod jump;
 #[cfg(any(target_os = "macos", windows, test))]
 mod text_send;

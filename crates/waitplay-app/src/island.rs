@@ -11,6 +11,10 @@ use std::collections::{HashMap, VecDeque};
 const GROUP_MS: i64 = 1_200;
 /// At most this many toasts wait their turn; older ones are dropped, the newest matter.
 const QUEUE_MAX: usize = 4;
+/// A working session counts only while it is this fresh (hooks and watchers repeat events well inside it).
+pub const FRESH_WORKING_MS: i64 = 15_000;
+/// A session that waits for the user stays waiting until the next event: far longer.
+pub const FRESH_WAITING_MS: i64 = 30 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {

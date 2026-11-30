@@ -369,6 +369,21 @@ function switchRow(title, desc, key) {
   reg(sw.update);
   return row;
 }
+/* the island's choices (see island_prefs.rs): the behaviour switches, and the look of the notch and of the floating pill, which are chosen
+   separately; a row changes the one the widget position uses */
+const isl = () => settings().island || {};
+const islProfile = () => (settings().widgetPosition === "top-center" ? "notch" : "pill");
+function islandSwitch(title, desc, key, def) {
+  const sw = switchBtn(title, () => (key in isl() ? isl()[key] : def), v => set({ island: { [key]: v } }));
+  reg(sw.update);
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), sw.el);
+}
+function islandChoice(title, desc, key, options) {
+  const sel = h("select", { "aria-label": title }, ...options.map(([v, t]) => h("option", { value: v }, t)));
+  sel.addEventListener("change", () => set({ island: { [islProfile()]: { [key]: sel.value } } }));
+  reg(() => { const v = (isl()[islProfile()] || {})[key]; if (v && sel.value !== v) sel.value = v; });
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), sel);
+}
 function segmented(label, options, get, onChange) {
   const box = h("div", { class: "seg", role: "radiogroup", "aria-label": label });
   const btns = options.map(([val, text]) => {
@@ -645,7 +660,19 @@ function paneWidget() {
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Animation style"), mstyle.el),
       switchRow("Idle animations", "Floating, blinking and napping while nothing is running.", "mascotIdle"),
       switchRow("Eyes follow the pointer", "Only while the pointer is over the island.", "mascotPointer"),
-      switchRow("Reduce motion", "Show the companion without movement. The system setting is always respected.", "reduceMotion"))));
+      switchRow("Reduce motion", "Show the companion without movement. The system setting is always respected.", "reduceMotion"))),
+    section("Island", group(
+      islandSwitch("Open when the pointer rests on it", "The island opens when you hover it and closes again when the pointer leaves.", "hoverOpen", true),
+      islandChoice("Right side", "What the closed island shows next to the notch.", "rightSlot", [["none", "Nothing"], ["count", "Session count"], ["agents", "One tile per agent"]]),
+      islandChoice("Centre label", "What the closed island says in the middle.", "centerLabel", [["off", "Vibe Play status"], ["sessionName", "Session name"], ["agentAction", "What the agent is doing"]]),
+      islandChoice("Usage limits", "Claude Code and Codex limits in the opened island.", "usageDisplay", [["compact", "Show"], ["hidden", "Hide"]]),
+      islandChoice("Fill", "The colour behind the island.", "background", [["graphite", "Graphite"], ["black", "Black"]]))),
+    section("Session list", group(
+      islandChoice("State marker", "How a row shows what the agent is doing.", "stateIndicator", [["animatedDot", "Animated dot"], ["bar", "Bar"], ["glyph", "Glyph"], ["tint", "Tint"]]),
+      islandChoice("Group by", null, "sessionGroup", [["none", "Nothing"], ["state", "State"], ["agent", "Agent"], ["project", "Project"]]),
+      islandChoice("Order by", null, "sessionSort", [["attention", "What needs you first"], ["lastUpdate", "Last activity"]]),
+      islandChoice("Fold finished sessions after", "A finished session that stays quiet this long looks idle.", "completedStaleThreshold", [["twoMinutes", "2 minutes"], ["fiveMinutes", "5 minutes"], ["tenMinutes", "10 minutes"], ["twentyMinutes", "20 minutes"], ["never", "Never"]]))),
+    h("div", { class: "rdesc" }, "The look is chosen separately for the notch and for the floating pill; these rows change the one your widget position uses."));
 }
 
 /* sessions */
@@ -666,15 +693,15 @@ function paneSessions() {
   const list = h("div", { class: "group" });
   const head = h("div", { class: "gtitle" });
   reg(() => {
-    const rows = runtime().sessions || [];
+    const rows = (runtime().sessions || []).map(r => Object.assign({}, r, { act: r.phase === "running" ? "working" : (r.phase === "approval" || r.phase === "question") ? "waiting" : r.failed ? "failed" : (r.stale || r.presence === "inactive") ? "idle" : "done" }));
     const active = rows.filter(r => r.act === "working" || r.act === "waiting").length;
     setText(head, active === 0 ? "No active sessions" : active === 1 ? "1 active session" : active + " active sessions");
     list.textContent = "";
     if (!rows.length) { list.append(h("div", { class: "empty" }, "No AI coding sessions right now. They appear here as soon as an agent starts working.")); return; }
     for (const r of rows) {
-      const t = r.since && (r.act === "working" || r.act === "waiting") ? fmtDur(Date.now() - r.since) : (r.durMs ? fmtDur(r.durMs) : "");
+      const t = r.since && r.act === "working" ? fmtDur(Date.now() - r.since) : (r.durMs ? fmtDur(r.durMs) : r.age);
       list.append(h("div", { class: "srow2" }, h("span", { class: "sdot " + r.act }),
-        h("div", { class: "grow" }, h("div", { class: "rtitle" }, r.name), h("div", { class: "rdesc", translate: r.prompt ? "no" : null }, r.prompt || (r.terminal ? "Terminal: " + r.terminal : ""))),
+        h("div", { class: "grow" }, h("div", { class: "rtitle" }, r.tool), h("div", { class: "rdesc", translate: "no" }, [r.headline, r.activityLine].filter(Boolean).join(" \u00b7 ") || (r.terminal ? "Terminal: " + r.terminal : ""))),
         h("span", { class: "rdesc" }, ACT_TEXT[r.act] || ""), h("span", { class: "rtitle" }, t)));
     }
   });
@@ -712,6 +739,8 @@ function notifRow(key, title, desc) {
 function paneSounds() {
   const secs = segmented("Notification duration", [[3, "3 s"], [5, "5 s"], [8, "8 s"], [12, "12 s"]], () => settings().notificationSecs, v => set({ notificationSecs: v }));
   reg(secs.update);
+  const cardSecs = segmented("Card duration", [[5, "5 s"], [10, "10 s"], [20, "20 s"], [30, "30 s"]], () => isl().cardSecs || 10, v => set({ island: { cardSecs: v } }));
+  reg(cardSecs.update);
   const vol = h("input", { type: "range", min: "0", max: "100", step: "5", "aria-label": "Volume" });
   const volTxt = h("span", { class: "rdesc" });
   vol.addEventListener("input", () => setText(volTxt, vol.value + "%"));
@@ -739,6 +768,10 @@ function paneSounds() {
       switchRow("Show notifications", "Short messages under the island when agents start, finish or fail.", "notifications"),
       switchRow("Approve from the island", "When Claude Code asks permission, answer Allow or Deny in the island; when it asks a question or wants a plan approved, pick the answer there. Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Stay on screen for"), secs.el))),
+    section("Island cards", group(
+      islandSwitch("Open by itself", "A permission request, a question or a finished task opens the island with its card.", "autoExpand", true),
+      h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "A finished task's card stays for"), h("div", { class: "rdesc" }, "It stays open while the pointer is on it.")), cardSecs.el),
+      islandSwitch("Reply from the card", "A box on the finished task's card and on question cards, typed into the agent's terminal.", "completionReply", true))),
     section("Show a notification when", group(NOTIF_EVENTS.map(([k, t, d]) => notifRow(k, t, d)))),
     section("Sounds", group(
       switchRow("Mute all sounds", "Nothing plays while this is on. You can also mute from the island.", "soundMuted"),
@@ -1002,7 +1035,19 @@ function paneAbout() {
     h("div", { class: "links" }, web, sup),
     h("div", { class: "upd" }, h("div", { class: "actions" }, check, view), upd),
     h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" }, switchRow("Check for updates automatically", "About once a day. Vibe Play only tells you and opens the release page; it never downloads or installs anything.", "updateChecks")),
+    islandDebug(),
     quit);
+}
+
+/* Open Island's debug scenarios: the island shown with made-up sessions, to check how each card looks (a developer switch) */
+const DEBUG_SCENARIOS = [["closed", "Closed notch"], ["sessionList", "Session list"], ["approvalCard", "Approval card"], ["questionCard", "Question card"], ["completionCard", "Completion card"], ["longCompletionCard", "Long completion card"]];
+function islandDebug() {
+  const btns = DEBUG_SCENARIOS.map(([id, text]) => h("button", { class: "btn", type: "button", onclick: () => send({ t: "islandDebug", scenario: id }) }, text));
+  const off = h("button", { class: "btn", type: "button", onclick: () => send({ t: "islandDebug", scenario: "off" }) }, "Back to the real island");
+  const box = h("div", { class: "acts2" }, ...btns, off);
+  reg(() => { toggleHidden(box, !isl().debugTools); btns.forEach((b, i) => b.classList.toggle("primary", runtime().islandDebug === DEBUG_SCENARIOS[i][0])); });
+  return h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" },
+    islandSwitch("Island debug tools", "A developer switch: the island can be shown with made-up sessions in each of Open Island's debug scenarios.", "debugTools", false), box);
 }
 
 /* quit confirm sheet */
@@ -1386,6 +1431,7 @@ if (!window.ipc) {
       autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true,
       notificationEvents: { started: true, waiting: true, done: true, error: true, ready: true },
       platforms: { instagram: true, x: true, youtube: false }, preferredPlatform: "instagram", onFinish: "hide",
+      island: { notch: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, pill: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, completionReply: true, autoExpand: true, cardSecs: 10, hoverOpen: true, debugTools: false },
       shortcuts: { toggleAutomation: "Control+Alt+KeyW", toggleWidget: "Super+Shift+Digit1" }
     },
       usage: {
@@ -1399,9 +1445,9 @@ if (!window.ipc) {
       enabled: true, status: "working", bridge: { connected: true },
       displays: [{ id: "d1", title: "Built-in Retina Display", kind: "notch", width: 1512, height: 982, available: true }, { id: "d2", title: "DELL P2723QE", kind: "other", width: 2560, height: 1440, available: true }],
       sessions: [
-        { id: "a", name: "Claude Code", act: "working", since: Date.now() - 272000, terminal: "Windows Terminal" },
-        { id: "b", name: "Cursor", act: "waiting", since: Date.now() - 138000, terminal: "Cursor" },
-        { id: "c", name: "OpenCode", act: "done", durMs: 95000, terminal: "PowerShell" }
+        { id: "a", tool: "Claude Code", phase: "running", failed: false, stale: false, presence: "running", headline: "app", activityLine: "Bash npm test", age: "<1m", since: Date.now() - 272000, terminal: "Windows Terminal" },
+        { id: "b", tool: "Cursor", phase: "approval", failed: false, stale: false, presence: "active", headline: "api", activityLine: "rm -rf build", age: "2m", terminal: "Cursor" },
+        { id: "c", tool: "OpenCode", phase: "completed", failed: false, stale: false, presence: "active", headline: "docs", activityLine: "Done.", age: "5m", durMs: 95000, terminal: "PowerShell" }
       ], entertainment: { open: true }, customSound: "",
       errors: [
         { id: "e1", severity: "warning", message: "Accessibility access is missing.", hint: "Open the Permissions pane to fix it." },
