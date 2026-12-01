@@ -3,6 +3,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", windows))]
+mod admin;
 #[cfg(any(target_os = "macos", windows, test))]
 mod agent_hooks;
 #[cfg(any(target_os = "macos", windows))]
@@ -14,8 +16,14 @@ mod codex_install;
 mod cli;
 mod companion;
 #[cfg(any(target_os = "macos", windows))]
+mod harness;
+#[cfg(any(target_os = "macos", windows))]
 mod hook_health;
 mod logging;
+#[cfg(any(target_os = "macos", windows))]
+mod remote_admin;
+#[cfg(any(target_os = "macos", windows, test))]
+mod remote_setup;
 #[cfg(any(target_os = "macos", windows))]
 mod logins;
 #[cfg(any(target_os = "macos", windows, test))]

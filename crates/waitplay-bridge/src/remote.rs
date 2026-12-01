@@ -461,12 +461,18 @@ mod tests {
 
     #[test]
     fn the_child_gets_stdin_and_its_output_and_code_come_back() {
+        // (the Windows shell cannot take the quotes of a script as one argument, so there the script is a batch file)
         #[cfg(windows)]
-        let script = "findstr \"^\" & echo err 1>&2 & exit 3";
+        let (p, a) = {
+            let file = std::env::temp_dir().join(format!("wp-remote-child-{}.cmd", std::process::id()));
+            std::fs::write(&file, "@echo off\r\nfindstr \"^\"\r\necho err 1>&2\r\nexit /b 3\r\n").unwrap();
+            (file, Vec::new())
+        };
         #[cfg(not(windows))]
-        let script = "cat; echo err >&2; exit 3";
-        let (p, a) = shell(script);
+        let (p, a) = shell("cat; echo err >&2; exit 3");
         let out = run_child(&p, &a, b"hello payload".to_vec(), &env(), Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&p);
         assert!(out.stdout.contains("hello payload"), "{:?}", out.stdout);
         assert!(out.stderr.contains("err"), "{:?}", out.stderr);
         assert_eq!((out.exit_code, out.timed_out), (3, false));

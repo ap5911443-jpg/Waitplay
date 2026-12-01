@@ -14,6 +14,7 @@ use crate::mac::integrations as integ;
 use crate::win::integrations as integ;
 
 use crate::harness::{self, Harness, Step};
+use crate::remote_admin::RemoteAdmin;
 use crate::{wp_info, wp_warn};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -42,16 +43,19 @@ pub trait Host {
     fn windows_json(&self) -> Value;
     /// Run a script in the widget page (`"widget"`) or the settings page (`"settings"`); false when that window is not open.
     fn eval(&mut self, window: &str, script: &str) -> bool;
+    /// Whether the settings window is on screen (the phone relay is looked at more often then).
+    fn settings_open(&self) -> bool;
     fn quit(&mut self);
 }
 
 /// What a worker thread asks the app to do when it is done.
 #[derive(Debug)]
 pub enum Event {
-    Patch(Value),
+    /// The folder dialog chose a Claude configuration folder.
+    ClaudeDir(String),
     Problem { id: String, severity: String, message: String, hint: String },
     ClearProblem(String),
-    Refresh,
+    Log(String),
 }
 
 #[derive(Default)]
@@ -72,11 +76,13 @@ pub struct Admin {
     harness: Option<Harness>,
     /// How many pages the harness asked for their text and has not yet heard from.
     harness_pages: usize,
+    /// The Remote (SSH) and Phone sections.
+    remote: RemoteAdmin,
 }
 
 impl Admin {
     pub fn new() -> Admin {
-        Admin { shared: Arc::new(Mutex::new(Shared::default())), harness: Harness::from_env(), harness_pages: 0 }
+        Admin { shared: Arc::new(Mutex::new(Shared::default())), harness: Harness::from_env(), harness_pages: 0, remote: RemoteAdmin::new() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -129,13 +135,19 @@ impl Admin {
         let any = !events.is_empty();
         for e in events {
             match e {
-                Event::Patch(p) => host.apply_patch(&p),
+                Event::ClaudeDir(dir) => {
+                    self.set_claude_dir(host, &dir);
+                    self.log_line(&format!("Claude configuration folder: {}", if dir.is_empty() { "default" } else { "chosen" }));
+                }
                 Event::Problem { id, severity, message, hint } => host.problem(&id, &severity, &message, &hint),
                 Event::ClearProblem(id) => host.clear_problem(&id),
-                Event::Refresh => host.refresh_health(),
+                Event::Log(line) => self.log_line(&line),
             }
         }
         if any {
+            host.repaint();
+        }
+        if self.remote.tick(host) {
             host.repaint();
         }
         self.tick_harness(host);
@@ -168,24 +180,32 @@ impl Admin {
         let agents = host.agents_json();
         let home = host.home();
         let env = std::env::var_os("CLAUDE_CONFIG_DIR");
-        json!({
+        let mut v = json!({
             "bulk": { "installable": bulk_ids(&agents, true).len(), "removable": bulk_ids(&agents, false).len() },
             "claudeDir": claude_dir_json(&host.settings().claude_config_dir, &home, env.as_deref(), &s.claude_note),
             "diagnostics": { "busy": s.diag_busy, "last": s.diag_last, "error": s.diag_error },
             "remoteSessions": s.remote_sessions,
-        })
+        });
+        if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), self.remote.runtime_json(host, s.remote_sessions)) {
+            o.extend(extra);
+        }
+        v
     }
 
     // ── messages from the page ──────────────────────────────────────────────────────────────────────────────────────────
 
     /// Handles a message of the settings page; false when it is not one of this module's.
     pub fn ipc(&mut self, host: &mut dyn Host, t: &str, v: &Value) -> bool {
+        if self.remote.ipc(host, t, v) {
+            return true;
+        }
         let str_of = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match t {
             "installAll" | "removeAll" => {
                 let install = t == "installAll";
                 let ids = bulk_ids(&host.agents_json(), install);
                 wp_info!("{} {} agent(s) at once", if install { "connecting" } else { "disconnecting" }, ids.len());
+                self.log_line(&format!("{} {} agent(s) at once", if install { "Connecting" } else { "Disconnecting" }, ids.len()));
                 for id in ids {
                     host.install_integration(&id, install);
                 }
@@ -218,8 +238,7 @@ impl Admin {
         let shared = self.shared.clone();
         let started = std::thread::Builder::new().name("wp-choose-folder".into()).spawn(move || {
             if let Some(dir) = choose_folder("Choose Claude Code's configuration folder") {
-                Admin::push(&shared, Event::Patch(json!({ "claudeConfigDir": dir.to_string_lossy() })));
-                Admin::push(&shared, Event::Refresh);
+                Admin::push(&shared, Event::ClaudeDir(dir.to_string_lossy().into_owned()));
             }
         });
         if started.is_err() {
@@ -241,10 +260,6 @@ impl Admin {
         host.repaint();
     }
 
-    /// The app applied a folder chosen by the dialog: write the note (the page asked through `Event::Patch`, which does not know the old one).
-    pub fn note_claude_dir_change(&mut self, old: &Path, new: &Path, old_had_hooks: bool) {
-        self.lock().claude_note = dir_change_note(old, new, old_had_hooks);
-    }
 
     // ── diagnostics ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -266,10 +281,12 @@ impl Admin {
                     s.diag_last = Some(dir.display().to_string());
                     s.diag_error = None;
                     s.events.push(Event::ClearProblem("diagnostics".into()));
+                    s.events.push(Event::Log("Diagnostics written".into()));
                 }
                 Err(e) => {
                     wp_warn!("diagnostics: {}", e);
                     s.diag_error = Some(e.clone());
+                    s.events.push(Event::Log(format!("Diagnostics failed: {}", e)));
                     s.events.push(Event::Problem { id: "diagnostics".into(), severity: "error".into(), message: "The diagnostics could not be saved.".into(), hint: e });
                 }
             }
@@ -392,12 +409,33 @@ pub fn redact(mut state: Value) -> Value {
                     }
                 }
             }
+            if let Some(a) = rt.get_mut("admin").and_then(Value::as_object_mut) {
+                // machine names, ssh commands, this computer's address and the pairing code stay on this computer
+                if let Some(hosts) = a.get_mut("remote").and_then(|r| r.get_mut("hosts")).and_then(Value::as_array_mut) {
+                    for h in hosts {
+                        if let Some(h) = h.as_object_mut() {
+                            for k in ["target", "command", "config"] {
+                                h.remove(k);
+                            }
+                        }
+                    }
+                }
+                if let Some(w) = a.get_mut("watch").and_then(Value::as_object_mut) {
+                    for k in ["code", "urls"] {
+                        w.remove(k);
+                    }
+                }
+            }
         }
         if let Some(st) = o.get_mut("settings").and_then(Value::as_object_mut) {
             if st.get("claudeConfigDir").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
                 st.insert("claudeConfigDir".into(), json!("(set)"));
             }
             st.remove("soundCustomFile");
+            // which machines you reach over ssh is not for a support request: only how many
+            if let Some(n) = st.get("remoteHosts").and_then(Value::as_array).map(Vec::len) {
+                st.insert("remoteHosts".into(), json!(n));
+            }
         }
     }
     state
@@ -534,5 +572,143 @@ mod tests {
         assert_eq!(std::fs::read_to_string(out.join("app.log")).unwrap(), "line one\nline two\n");
         assert!(out.join("README.txt").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    #[test]
+    fn a_report_names_no_machine_address_or_pairing_code() {
+        let state = json!({
+            "settings": { "remoteHosts": [{ "target": "me@10.1.2.3", "tunnel": true }], "language": "en" },
+            "runtime": { "admin": {
+                "remote": { "hosts": [{ "target": "me@10.1.2.3", "command": "ssh -R 1:127.0.0.1:2 me@10.1.2.3", "config": "Host x", "tunnel": true }], "sessions": 2 },
+                "watch": { "enabled": true, "code": "4821", "urls": ["http://192.168.1.5:3151"], "devices": 1 }
+            } }
+        });
+        let r = redact(state);
+        let text = r.to_string();
+        for leak in ["10.1.2.3", "4821", "192.168.1.5", "Host x"] {
+            assert!(!text.contains(leak), "{leak} leaked: {text}");
+        }
+        assert_eq!(r["settings"]["remoteHosts"], 1);
+        assert_eq!(r["runtime"]["admin"]["remote"]["hosts"][0]["tunnel"], true);
+        assert_eq!(r["runtime"]["admin"]["watch"]["devices"], 1);
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Host1 {
+        settings: Settings,
+        agents: Value,
+        installed: Vec<(String, bool)>,
+        revealed: Vec<PathBuf>,
+        patches: Vec<Value>,
+        repaints: usize,
+        health_checks: usize,
+    }
+
+    impl Host for Host1 {
+        fn home(&self) -> PathBuf {
+            std::env::temp_dir().join("wp-admin-host-home")
+        }
+        fn settings(&self) -> &Settings {
+            &self.settings
+        }
+        fn state_json(&self) -> Value {
+            json!({})
+        }
+        fn agents_json(&self) -> Value {
+            self.agents.clone()
+        }
+        fn apply_patch(&mut self, patch: &Value) {
+            self.patches.push(patch.clone());
+            self.settings.apply_patch(patch);
+        }
+        fn install_integration(&mut self, id: &str, install: bool) {
+            self.installed.push((id.to_string(), install));
+        }
+        fn refresh_health(&mut self) {
+            self.health_checks += 1;
+        }
+        fn problem(&mut self, _id: &str, _severity: &str, _message: &str, _hint: &str) {}
+        fn clear_problem(&mut self, _id: &str) {}
+        fn repaint(&mut self) {
+            self.repaints += 1;
+        }
+        fn reveal(&mut self, path: &Path) {
+            self.revealed.push(path.to_path_buf());
+        }
+        fn windows_json(&self) -> Value {
+            json!({})
+        }
+        fn eval(&mut self, _window: &str, _script: &str) -> bool {
+            false
+        }
+        fn settings_open(&self) -> bool {
+            false
+        }
+        fn quit(&mut self) {}
+    }
+
+    fn agent(id: &str, detected: bool, state: &str) -> Value {
+        json!({ "id": id, "detected": detected, "integration": { "state": state, "canInstall": true } })
+    }
+
+    #[test]
+    fn install_all_and_remove_all_act_on_the_right_agents_only() {
+        let mut a = Admin::new();
+        let mut h = Host1 { agents: json!([agent("claude-code", true, "notConfigured"), agent("codex", true, "configured"), agent("gemini", false, "notConfigured")]), ..Default::default() };
+        assert!(a.ipc(&mut h, "installAll", &json!({})));
+        assert_eq!(h.installed, [("claude-code".to_string(), true)]);
+        h.installed.clear();
+        assert!(a.ipc(&mut h, "removeAll", &json!({})));
+        assert_eq!(h.installed, [("codex".to_string(), false)]);
+        let rt = a.runtime_json(&h);
+        assert_eq!((rt["bulk"]["installable"].as_u64(), rt["bulk"]["removable"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(rt["remote"]["hosts"], json!([]), "the remote and phone sections are part of the same runtime object");
+        assert_eq!(rt["watch"]["enabled"], false);
+        assert!(!a.ipc(&mut h, "nothingOfMine", &json!({})));
+    }
+
+    #[test]
+    fn revealing_a_configuration_file_goes_to_the_host() {
+        let mut a = Admin::new();
+        let mut h = Host1::default();
+        assert!(a.ipc(&mut h, "revealConfig", &json!({ "agent": "claude-code" })));
+        assert!(h.revealed[0].ends_with("settings.json"), "{:?}", h.revealed);
+        assert!(a.ipc(&mut h, "revealConfig", &json!({ "agent": "no-such-agent" })));
+        assert_eq!(h.revealed.len(), 1, "an agent without a configuration file shows nothing");
+    }
+
+    #[test]
+    fn the_folder_chosen_in_the_dialog_is_applied_by_the_next_tick_and_explained() {
+        let mut a = Admin::new();
+        let mut h = Host1::default();
+        let chosen = std::env::temp_dir().join("wp-admin-claude-dir");
+        Admin::push(&a.shared, Event::ClaudeDir(chosen.to_string_lossy().into_owned()));
+        a.tick(&mut h);
+        assert_eq!(h.settings.claude_config_dir, chosen.to_string_lossy());
+        assert!(h.health_checks >= 1 && h.repaints >= 1);
+        let rt = a.runtime_json(&h);
+        assert_eq!(rt["claudeDir"]["custom"], true);
+        assert!(rt["claudeDir"]["note"].as_str().unwrap().contains("set to"), "{}", rt["claudeDir"]);
+        assert!(a.ipc(&mut h, "resetClaudeDir", &json!({})));
+        assert_eq!(h.settings.claude_config_dir, "");
+        assert_eq!(a.runtime_json(&h)["claudeDir"]["custom"], false);
+    }
+
+    #[test]
+    fn a_page_report_without_a_harness_is_ignored() {
+        let mut a = Admin::new();
+        let mut h = Host1::default();
+        assert!(a.harness_config().is_none(), "a normal launch has no harness");
+        assert!(a.ipc(&mut h, "harnessDom", &json!({ "kind": "settings" })));
     }
 }

@@ -170,6 +170,7 @@ impl Monitor {
         self.append("log", "lastActionMessage", Some(message));
     }
 
+    #[cfg(test)]
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -224,7 +225,7 @@ pub struct Harness {
     capture_asked: Option<Instant>,
     exit_at: Option<Instant>,
     dom: Vec<Value>,
-    captured: bool,
+
 }
 
 /// How long after asking for the pages' text the artifacts are written anyway (a page that never answers must not block the capture).
@@ -243,7 +244,7 @@ impl Harness {
         if let Some(d) = config.auto_exit_after {
             monitor.record_milestone("autoExitScheduled", Some(&format!("{:.3}s", d.as_secs_f64())));
         }
-        Harness { config, monitor, capture_at, capture_asked: None, exit_at, dom: Vec::new(), captured: false }
+        Harness { config, monitor, capture_at, capture_asked: None, exit_at, dom: Vec::new() }
     }
 
     pub fn from_env() -> Option<Harness> {
@@ -284,7 +285,7 @@ impl Harness {
     pub fn finish_capture(&mut self, state: &Value, windows: Value) -> Result<PathBuf, String> {
         let dir = self.config.artifact_dir.clone().ok_or("no artifact folder")?;
         self.capture_asked = None;
-        self.captured = true;
+        // (the capture is done once: `capture_at` was taken when it started)
         let seconds = self.monitor.elapsed();
         let runtime = self.monitor.write_artifacts(&dir, seconds).map_err(|e| format!("cannot write {}: {}", dir.display(), e))?;
         let report = json!({
@@ -304,9 +305,7 @@ impl Harness {
         Ok(path)
     }
 
-    pub fn captured(&self) -> bool {
-        self.captured
-    }
+
 }
 
 /// Evaluated in a page: reports its labels, button texts and text values back through the IPC channel as

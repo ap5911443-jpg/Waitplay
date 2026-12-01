@@ -127,6 +127,20 @@ impl BridgeClient {
             .map_err(|e| e.to_string())
     }
 
+    /// The phone relay's control API on the bridge: `GET /watch` (status) with no body, `POST` with one (`/watch` {enabled}, `/watch/code`, `/watch/revoke`).
+    /// The answer is the relay's status: `{ enabled, running, port, urls, code, codeExpiresInSecs, devices, pairedTokens }`.
+    pub fn watch_call(&self, sub: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+        let url = self.url(&format!("/watch{}", sub));
+        let agent = Self::agent(Duration::from_millis(1500));
+        let token = token::find_token();
+        let response = match body {
+            None => agent.get(&url).set("x-bridge-token", &token).call(),
+            Some(b) => agent.post(&url).set("Content-Type", "application/json").set("x-bridge-token", &token).send_string(&b.to_string()),
+        };
+        let text = response.map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
     /// POST /state: lets the bridge broadcast an ON/OFF change to web clients.
     pub fn post_state(&self, enabled: bool) {
         let _ = Self::agent(Duration::from_millis(400))

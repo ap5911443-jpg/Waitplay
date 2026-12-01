@@ -39,6 +39,7 @@ use crate::sound;
 use crate::usage;
 use crate::hook_health;
 use crate::updater;
+use crate::admin::{self, Admin};
 use waitplay_core::update::Fetched;
 use wry::{WebView, WebViewBuilder};
 
@@ -346,6 +347,13 @@ struct App {
     /// The hook health check and repair (see `hook_health`), and the update check (see `updater`).
     doctor: hook_health::Doctor,
     updater: updater::Updater,
+    /// The settings window's administration (see `admin`), and its last runtime state for while it is lent out to the app (`with_admin`).
+    admin: Option<Admin>,
+    admin_cache: Value,
+    window_refresh_pending: bool,
+    /// Harness milestones already recorded.
+    bridge_noted: bool,
+    presented: bool,
     quitting: bool,
     /// The setup guide has been finished or skipped on this Mac (see [`account_sync::load_onboarded`]).
     onboarded: bool,
@@ -403,6 +411,11 @@ impl App {
             problems: Vec::new(),
             doctor: hook_health::Doctor::new(),
             updater: updater::Updater::new(),
+            admin: Some(Admin::new()),
+            admin_cache: Value::Null,
+            window_refresh_pending: false,
+            bridge_noted: false,
+            presented: false,
             quitting: false,
             onboarded: account_sync::load_onboarded(),
             logins: logins::Logins::default(),
@@ -428,14 +441,18 @@ impl App {
         self.screens = platform::screens();
         self.display_infos = platform::display_infos();
         self.remember_display_title();
-        self.supervisor.ensure_bridge();
+        if self.bridge_wanted() {
+            self.supervisor.ensure_bridge();
+        }
         self.create_tray();
         self.setup_hotkeys();
         self.refresh_widget_window(target);
         self.sync_login_item();
         self.refresh_runtime(true);
         self.configure_island();
-        self.island.boot(now_ms());
+        if self.admin.as_ref().and_then(|a| a.harness_config()).map_or(true, |c| c.should_perform_boot_animation) {
+            self.island.boot(now_ms());
+        }
         if self.account.available() && !account_sync::skip_account_gate() {
             // the browser data of whoever is signed in, and no automation at all while nobody is
             self.last_account = self.account.user_id();
@@ -452,6 +469,7 @@ impl App {
         if !self.onboarded || self.account_gate() {
             self.open_settings(target); // first run: the settings window opens on the setup guide
         }
+        self.finish_harness_start();
         wp_info!("Vibe Play {} ({}) started; {} display(s)", VERSION, BUILD, self.screens.len());
     }
 
@@ -576,6 +594,12 @@ impl App {
         }
         self.poll_permissions();
         self.health_tick();
+        if std::mem::take(&mut self.window_refresh_pending) {
+            self.refresh_widget_window(target);
+            target.set_activation_policy_at_runtime(if self.settings.show_dock_icon { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
+        }
+        self.with_admin(|a, app| a.tick(app));
+        self.harness_milestones();
         if self.ticks == 15 || self.ticks % 3600 == 0 {
             self.check_updates(false);
         }
@@ -610,7 +634,9 @@ impl App {
     }
 
     fn supervise(&mut self) {
-        self.supervisor.ensure_bridge();
+        if self.bridge_wanted() {
+            self.supervisor.ensure_bridge();
+        }
         let wanted: Vec<(&'static str, &'static str)> = integrations::AGENTS
             .iter()
             .filter_map(|a| match a.kind.watcher_command() {
@@ -690,6 +716,9 @@ impl App {
     }
 
     fn on_sessions(&mut self, body: Option<String>) {
+        if let Some(a) = self.admin.as_mut() {
+            a.note_sessions(body.as_deref());
+        }
         self.polling = false;
         let now = now_ms();
         let suppress = self.settings.suppress_frontmost_notifications;
@@ -1011,6 +1040,8 @@ impl App {
                 "supportUrl": SUPPORT,
                 "update": self.updater.view(),
                 "health": self.doctor.summary_json(),
+                "admin": self.admin_runtime(),
+                "placement": self.placement_json(),
             }
         })
     }
@@ -1643,6 +1674,12 @@ impl App {
     }
 
     fn apply_settings_patch(&mut self, patch: &Value, target: &EventLoopWindowTarget<Ev>) {
+        self.patch_settings(patch, Some(target));
+    }
+
+    /// Validates, saves and applies a settings patch. Without a `target` (the patch came from a worker thread) the windows are refreshed on
+    /// the next tick.
+    fn patch_settings(&mut self, patch: &Value, target: Option<&EventLoopWindowTarget<Ev>>) {
         let old = self.settings.clone();
         let rejected = self.settings.apply_patch(patch);
         if !rejected.is_empty() {
@@ -1676,7 +1713,10 @@ impl App {
             }
         }
         if self.settings.show_dock_icon != old.show_dock_icon {
-            target.set_activation_policy_at_runtime(if self.settings.show_dock_icon { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
+            match target {
+                Some(t) => t.set_activation_policy_at_runtime(if self.settings.show_dock_icon { ActivationPolicy::Regular } else { ActivationPolicy::Accessory }),
+                None => self.window_refresh_pending = true,
+            }
         }
         if self.settings.shortcuts != old.shortcuts {
             self.register_hotkeys();
@@ -1693,10 +1733,10 @@ impl App {
             }
             self.follow.reset();
             self.remember_display_title();
-            self.refresh_widget_window(target);
+            self.refresh_widgets(target);
         }
         if self.settings.show_widget != old.show_widget || self.settings.widget_position != old.widget_position {
-            self.refresh_widget_window(target);
+            self.refresh_widgets(target);
         }
         if self.settings.watchers != old.watchers {
             self.supervise();
@@ -1864,7 +1904,11 @@ impl App {
     fn on_settings_ipc(&mut self, body: &str, target: &EventLoopWindowTarget<Ev>) {
         let Ok(v) = serde_json::from_str::<Value>(body) else { return };
         let str_of = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        match str_of("t").as_str() {
+        let kind = str_of("t");
+        if self.with_admin(|a, app| a.ipc(app, &kind, &v)).unwrap_or(false) {
+            return;
+        }
+        match kind.as_str() {
             "ready" => {
                 self.refresh_health();
                 self.last_settings_state = None;
@@ -1892,6 +1936,14 @@ impl App {
             "removeIntegration" => self.install_integration(&str_of("agent"), false),
             "usageRefresh" => {
                 usage::refresh();
+                self.last_settings_state = None;
+                self.push_settings();
+            }
+            "usageDisable" => {
+                match usage::disable_claude() {
+                    Ok(()) => self.clear_problem("usage-disable"),
+                    Err(e) => self.problem("usage-disable", "error", "Could not disconnect Claude Code's usage numbers.", &e),
+                }
                 self.last_settings_state = None;
                 self.push_settings();
             }
@@ -2132,6 +2184,146 @@ impl App {
                 self.last_settings_state = None;
             }
         }
+    }
+
+    /// Runs `f` with the administration taken out of the app, so it can use the app as its host (the app's own state is not borrowed twice).
+    /// While it is out, the settings page keeps the last admin state it was given.
+    fn with_admin<R>(&mut self, f: impl FnOnce(&mut Admin, &mut App) -> R) -> Option<R> {
+        let mut a = self.admin.take()?;
+        let r = f(&mut a, self);
+        if self.settings_win.is_some() {
+            self.admin_cache = a.runtime_json(&*self);
+        }
+        self.admin = Some(a);
+        Some(r)
+    }
+
+    /// The `admin` object of the settings page's runtime.
+    fn admin_runtime(&self) -> Value {
+        match self.admin.as_ref() {
+            Some(a) => a.runtime_json(self),
+            None => self.admin_cache.clone(),
+        }
+    }
+
+    /// Open Island's display diagnostics (`OverlayPlacementDiagnostics`): the display the island is on and how it is laid out.
+    fn placement_json(&self) -> Value {
+        let screen = self.widget_screen_index().and_then(|i| self.display_infos.get(i)).map(|d| d.name.clone());
+        json!({ "screen": screen, "mode": if self.settings.widget_position == WidgetPosition::TopCenter { "notch" } else { "floating" } })
+    }
+
+    /// The harness timeline (see `harness`): the moments the run reached for the first time.
+    fn harness_milestones(&mut self) {
+        if self.rt.bridge_ok && !self.bridge_noted {
+            self.bridge_noted = true;
+            if let Some(a) = self.admin.as_mut() {
+                a.milestone("bridgeReady", None);
+            }
+        }
+        if !self.presented && self.widget.as_ref().is_some_and(|w| w.shown) {
+            self.presented = true;
+            if let Some(a) = self.admin.as_mut() {
+                a.milestone("overlayPresented", None);
+            }
+        }
+    }
+
+    /// Whether the harness lets the app start its bridge (a normal launch always does).
+    fn bridge_wanted(&self) -> bool {
+        self.admin.as_ref().and_then(|a| a.harness_config()).map_or(true, |c| c.should_start_bridge)
+    }
+
+    /// A window refresh that has to wait for the event loop's target (a patch that came from a worker thread).
+    fn refresh_widgets(&mut self, target: Option<&EventLoopWindowTarget<Ev>>) {
+        match target {
+            Some(t) => self.refresh_widget_window(t),
+            None => self.window_refresh_pending = true,
+        }
+    }
+
+    /// The end of start-up for the harness: the island scenario (or opened island) the run asked for, and the milestone.
+    fn finish_harness_start(&mut self) {
+        let Some(config) = self.admin.as_ref().and_then(|a| a.harness_config()).cloned() else { return };
+        let now = now_ms();
+        if let Some(name) = config.scenario.as_deref() {
+            match island_adapter::Scenario::from_name(name) {
+                Some(sc) => {
+                    self.configure_island();
+                    self.island.set_debug(Some(sc), now);
+                    if let Some(a) = self.admin.as_mut() {
+                        a.milestone("scenarioLoaded", Some(sc.as_str()));
+                    }
+                }
+                None => wp_warn!("harness: no island scenario named {:?}", name),
+            }
+        } else if config.present_overlay {
+            self.island.on_ipc(&json!({ "t": "surface", "open": true, "reason": "click" }), now);
+        }
+        if let Some(a) = self.admin.as_mut() {
+            a.milestone("bootstrapCompleted", None);
+        }
+        self.render();
+    }
+}
+
+/// What the administration (see `admin`) can do in this app.
+impl admin::Host for App {
+    fn home(&self) -> PathBuf {
+        home()
+    }
+    fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn state_json(&self) -> Value {
+        self.settings_state()
+    }
+    fn agents_json(&self) -> Value {
+        App::agents_json(self)
+    }
+    fn apply_patch(&mut self, patch: &Value) {
+        self.patch_settings(patch, None);
+    }
+    fn install_integration(&mut self, id: &str, install: bool) {
+        App::install_integration(self, id, install);
+    }
+    fn refresh_health(&mut self) {
+        App::refresh_health(self);
+    }
+    fn problem(&mut self, id: &str, severity: &str, message: &str, hint: &str) {
+        App::problem(self, id, severity, message, hint);
+    }
+    fn clear_problem(&mut self, id: &str) {
+        App::clear_problem(self, id);
+    }
+    fn repaint(&mut self) {
+        self.last_settings_state = None;
+        self.push_settings();
+    }
+    fn reveal(&mut self, path: &std::path::Path) {
+        // the file in Finder, or the folder it would be in
+        let shown = if path.exists() { path.to_path_buf() } else { path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| path.to_path_buf()) };
+        let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&shown).spawn().map(|mut c| std::thread::spawn(move || c.wait()));
+    }
+    fn windows_json(&self) -> Value {
+        let one = |w: &Window| {
+            let (p, s) = (w.outer_position().ok(), w.outer_size());
+            json!({ "x": p.map(|p| p.x), "y": p.map(|p| p.y), "width": s.width, "height": s.height, "visible": w.is_visible() })
+        };
+        json!({ "widget": self.widget.as_ref().map(|w| one(&w.window)), "settings": self.settings_win.as_ref().map(|w| one(&w.window)) })
+    }
+    fn eval(&mut self, window: &str, script: &str) -> bool {
+        let view = match window {
+            "widget" => self.widget.as_ref().map(|w| &w.webview),
+            "settings" => self.settings_win.as_ref().map(|w| &w.webview),
+            _ => None,
+        };
+        view.is_some_and(|v| v.evaluate_script(script).is_ok())
+    }
+    fn settings_open(&self) -> bool {
+        self.settings_win.is_some()
+    }
+    fn quit(&mut self) {
+        self.quitting = true;
     }
 }
 

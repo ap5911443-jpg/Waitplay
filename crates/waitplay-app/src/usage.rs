@@ -380,6 +380,14 @@ pub fn on_claude_removed(settings: &Path) {
     refresh();
 }
 
+/// The Usage pane's "Disconnect" (Open Island's `uninstallClaudeUsageBridge`): takes out the status line Vibe Play added. A status line of
+/// the user's own is never touched.
+pub fn disable_claude() -> Result<(), String> {
+    let r = statusline_remove(&claude_settings_file(&Paths::system().claude_dir));
+    refresh();
+    r
+}
+
 /// The Usage pane's "Enable" button.
 pub fn enable_claude() -> Result<Install, String> {
     let exe = paths::sibling_exe("waitplay-hook");

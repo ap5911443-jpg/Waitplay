@@ -36,6 +36,13 @@ pub fn start(listener: TcpListener, token: String, on_task_completed: Option<Ses
 pub fn start_with_limits(listener: TcpListener, token: String, on_task_completed: Option<SessionCallback>, limits: Limits) -> Bridge {
     let addr = listener.local_addr().expect("bound listener has an address");
     let start_time = Instant::now();
+    // a finished task also goes to the phones that are paired and listening (the phone relay, `watch`); a no-op while none is
+    let on_task_completed: Option<SessionCallback> = Some(Arc::new(move |session: &AgentSessionInfo| {
+        crate::watch::notify_session_completed(session);
+        if let Some(callback) = &on_task_completed {
+            callback(session);
+        }
+    }));
     let sessions = Arc::new(SessionManager::new(SessionManagerOptions { on_task_completed, ..Default::default() }));
     let hub = WsHub::new();
     hub.start_heartbeat();
@@ -56,6 +63,8 @@ pub fn start_with_limits(listener: TcpListener, token: String, on_task_completed
     sessions.on_session_change(Arc::new(move |session: &AgentSessionInfo| broadcast_hub.broadcast_session_update(session)));
 
     let state = Arc::new(BridgeState::with_limits(sessions, Some(hub.clone()), get_health, token, limits));
+    // permission requests, questions and answers reach the relay through the bridge's own queue; it listens on nothing until enabled
+    crate::watch::attach(&state);
     let accept_loop = tokio::spawn(server::serve(listener, state.clone()));
     Bridge { state, hub, addr, accept_loop }
 }

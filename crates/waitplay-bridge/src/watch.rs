@@ -1651,6 +1651,16 @@ mod tests {
         assert_eq!(svc.client_count(), 1);
 
         let id = permissions.create(new_request("sess-1", "permission")).unwrap();
-        read_until(&mut events, &mut buf, "\n\n\n").await.to_owned();
+        read_until(&mut events, &mut buf, "event: permissionRequested").await;
+        assert!(String::from_utf8_lossy(&buf).contains(&id), "{}", String::from_utf8_lossy(&buf));
+
+        // the phone answers: a stranger and a malformed answer are refused, the right one reaches the bridge's queue and every phone is told
+        let answer = format!("{{\"requestID\":\"{}\",\"action\":\"Allow\"}}", id);
+        assert_eq!(exchange(port, &post("/resolution", Some("bogus"), &answer)).await.0, 401);
+        assert_eq!(exchange(port, &post("/resolution", Some(&token), "{}")).await.0, 400);
+        assert_eq!(exchange(port, &post("/resolution", Some(&token), &answer)).await.0, 200);
+        assert!(matches!(permissions.take_decision(&id), Decision::Decided(d, _) if d == "allow"));
+        read_until(&mut events, &mut buf, "event: actionableStateResolved").await;
+        assert_eq!(exchange(port, &post("/resolution", Some(&token), &answer)).await.0, 404, "an answer counts once");
     }
 }

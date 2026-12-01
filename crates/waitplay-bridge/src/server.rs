@@ -51,12 +51,12 @@ impl BridgeState {
     }
 }
 
-type Resp = Response<Full<Bytes>>;
+pub(crate) type Resp = Response<Full<Bytes>>;
 
 const JSON_TYPE: &str = "application/json; charset=utf-8";
 const HTML_TYPE: &str = "text/html; charset=utf-8";
 
-fn json_response(status: u16, body: &Value) -> Resp {
+pub(crate) fn json_response(status: u16, body: &Value) -> Resp {
     let bytes = serde_json::to_vec(body).unwrap_or_default();
     Response::builder()
         .status(status)
@@ -65,7 +65,7 @@ fn json_response(status: u16, body: &Value) -> Resp {
         .expect("static response parts are valid")
 }
 
-fn error_json(status: u16, error: &str, message: &str) -> Resp {
+pub(crate) fn error_json(status: u16, error: &str, message: &str) -> Resp {
     json_response(status, &json!({ "error": error, "message": message }))
 }
 
@@ -122,7 +122,7 @@ where
     let _ = conn.await;
 }
 
-fn header_str(headers: &hyper::HeaderMap, name: HeaderName) -> Option<&str> {
+pub(crate) fn header_str(headers: &hyper::HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
@@ -164,6 +164,11 @@ async fn handle(state: Arc<BridgeState>, remote: SocketAddr, mut req: Request<In
         cors.push((header::CONTENT_LENGTH, HeaderValue::from_static("0")));
         let resp = Response::builder().status(StatusCode::NO_CONTENT).body(Full::new(Bytes::new())).expect("static response parts are valid");
         return with_headers(resp, &cors);
+    }
+
+    // 2b. `/remote/*` (Claude Code on another machine, over an SSH forward) has its own token and body ceiling; see `remote`.
+    if crate::remote::is_remote_path(parts.uri.path()) {
+        return with_headers(crate::remote::handle(&state, &parts, body).await, &cors);
     }
 
     // 3. JSON body (32 KB ceiling; 256 KB for the app's process report).
@@ -248,7 +253,7 @@ fn check_auth(state: &BridgeState, headers: &hyper::HeaderMap, what: &str) -> Re
     }
 }
 
-fn reject(state: &BridgeState, what: &str) -> Resp {
+pub(crate) fn reject(state: &BridgeState, what: &str) -> Resp {
     if !state.limits.failed_auth.allow() {
         return too_many("Too many failed authentication attempts. Try again in a minute.");
     }
@@ -258,7 +263,7 @@ fn reject(state: &BridgeState, what: &str) -> Resp {
     unauthorized()
 }
 
-fn too_many(message: &str) -> Resp {
+pub(crate) fn too_many(message: &str) -> Resp {
     with_headers(error_json(429, "Too Many Requests", message), &[(header::RETRY_AFTER, HeaderValue::from_static("1"))])
 }
 
@@ -403,6 +408,12 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
             } else {
                 error_json(404, "NotFound", "No such pending request, or the choice is not allow, deny or ask (a question's allow needs one of its options)")
             }
+        }
+        // the phone relay's control API (Settings > AI Agents): on / off, the pairing code, forgetting every paired phone
+        (["watch", ..], _, _) => {
+            auth!("/watch");
+            let (status, body) = crate::watch::handle_control(method, &lower[1..], &body);
+            json_response(status, &body)
         }
         (["discovered"], _, true) => {
             auth!("POST /discovered");

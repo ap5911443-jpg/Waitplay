@@ -88,6 +88,36 @@ pub struct Shortcuts {
     pub open_settings: String,
 }
 
+/// One SSH machine: `user@host` as ssh takes it, and whether the app keeps the forward to this machine's bridge open.
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct RemoteHost {
+    pub target: String,
+    pub tunnel: bool,
+}
+
+/// At most this many machines are remembered.
+pub const MAX_REMOTE_HOSTS: usize = 16;
+
+/// `[{ "target": "user@host", "tunnel": bool }]` (a plain string is a target with the tunnel off). Every target must pass
+/// `remote::validate_ssh_target`; a repeated target (any case) is kept once. `None` for anything else, so one bad entry rejects the list.
+pub fn parse_remote_hosts(v: &Value) -> Option<Vec<RemoteHost>> {
+    let items = v.as_array().filter(|a| a.len() <= MAX_REMOTE_HOSTS)?;
+    let mut out: Vec<RemoteHost> = Vec::new();
+    for item in items {
+        let (target, tunnel) = match item {
+            Value::String(s) => (s.as_str(), false),
+            Value::Object(o) => (o.get("target")?.as_str()?, o.get("tunnel").map_or(Some(false), Value::as_bool)?),
+            _ => return None,
+        };
+        let target = target.trim();
+        crate::remote::validate_ssh_target(target).ok()?;
+        if !out.iter().any(|h| h.target.eq_ignore_ascii_case(target)) {
+            out.push(RemoteHost { target: target.to_string(), tunnel });
+        }
+    }
+    Some(out)
+}
+
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -148,6 +178,9 @@ pub struct Settings {
     /// The folder the user chose for Claude Code's configuration (Open Island's `claude.configDirectory`): it wins over `CLAUDE_CONFIG_DIR`
     /// and `~/.claude`. Empty means none was chosen. Internal: the app sets it when the user picks a folder.
     pub claude_config_dir: String,
+    /// Machines Claude Code runs on over SSH (Open Island's "Remote" section): the hook client is deployed to each, and the app can keep the
+    /// SSH forward to its bridge open (see `remote`). Internal: the app changes the list through its own add / remove actions.
+    pub remote_hosts: Vec<RemoteHost>,
     /// Phone notifications: the relay on the local network that lets a phone answer permission requests (see `waitplay-bridge::watch`).
     pub watch_relay: bool,
 }
@@ -243,6 +276,7 @@ impl Default for Settings {
             show_codex_usage: true,
             island: crate::island_prefs::IslandPrefs::default(),
             claude_config_dir: String::new(),
+            remote_hosts: Vec::new(),
             watch_relay: false,
         }
     }
@@ -479,6 +513,12 @@ impl Settings {
                     self.watchers = l;
                 }
                 _ => rejected.push("watchers".into()),
+            }
+        }
+        if let Some(v) = obj.get("remoteHosts") {
+            match parse_remote_hosts(v) {
+                Some(list) => self.remote_hosts = list,
+                None => rejected.push("remoteHosts".into()),
             }
         }
         self.normalize();
@@ -767,5 +807,41 @@ mod admin_tests {
         assert_eq!(t.shortcuts.open_settings, "Super+Shift+KeyS");
         assert_eq!(t.apply_patch(&json!({ "shortcuts": { "openSettings": "Ctrl+" } })), ["shortcuts.openSettings"]);
         assert_eq!(t.apply_patch(&json!({ "watchRelay": "on" })), ["watchRelay"]);
+    }
+}
+
+#[cfg(test)]
+mod remote_host_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn remote_hosts_default_to_none_and_round_trip() {
+        let mut s = Settings::default();
+        assert!(s.remote_hosts.is_empty());
+        assert!(s.apply_patch(&json!({"remoteHosts": [{"target": "me@build.example.com", "tunnel": true}, "dev"]})).is_empty());
+        assert_eq!(s.remote_hosts, [RemoteHost { target: "me@build.example.com".into(), tunnel: true }, RemoteHost { target: "dev".into(), tunnel: false }]);
+        let mut back = Settings::default();
+        assert!(back.apply_patch(&s.to_json()).is_empty());
+        assert_eq!(back.remote_hosts, s.remote_hosts);
+    }
+
+    #[test]
+    fn a_bad_entry_rejects_the_whole_list_and_keeps_the_old_one() {
+        let mut s = Settings::default();
+        s.apply_patch(&json!({"remoteHosts": ["a@b"]}));
+        for bad in [json!(["-oProxyCommand=x"]), json!(["a b"]), json!([""]), json!([5]), json!([{"target": "h", "tunnel": "yes"}]), json!("h"), json!(["h; rm -rf /"])] {
+            assert_eq!(s.apply_patch(&json!({ "remoteHosts": bad })), ["remoteHosts"]);
+            assert_eq!(s.remote_hosts.len(), 1);
+        }
+    }
+
+    #[test]
+    fn hosts_are_deduplicated_ignoring_case_and_capped() {
+        assert_eq!(parse_remote_hosts(&json!(["A@h", "a@H", {"target": "a@h", "tunnel": true}])).unwrap().len(), 1);
+        let many: Vec<String> = (0..=MAX_REMOTE_HOSTS).map(|i| format!("h{i}")).collect();
+        assert!(parse_remote_hosts(&json!(many)).is_none());
+        let ok: Vec<String> = (0..MAX_REMOTE_HOSTS).map(|i| format!("h{i}")).collect();
+        assert_eq!(parse_remote_hosts(&json!(ok)).unwrap().len(), MAX_REMOTE_HOSTS);
     }
 }

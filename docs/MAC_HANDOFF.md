@@ -208,6 +208,20 @@ Install Claude Code hooks from the guide, then run a real prompt: the notch show
 ### G. Build, install, update
 `build_app.sh` produces `.app` + `.dmg` for both architectures; install the DMG on a clean user account; Gatekeeper behaviour (unsigned: right-click Open); LaunchAgent starts the app at login and the app starts silently into the menu bar; installing a newer build over the old one keeps settings, logins and account. Keychain access prompts after an update are expected for ad-hoc signed builds.
 
+### H. Settings administration (Open Island's Setup, Watch and About panes), type-checked only on macOS
+Everything here shares `admin.rs`, `remote_admin.rs`, `remote_setup.rs` with Windows (unit tested there); the rows are the parts that touch the Mac.
+
+| # | Do | Expect | Notes |
+|---|---|---|---|
+| H1 | AI Agents -> "Install all", then "Remove all" | Every detected agent that Vibe Play can connect is connected / disconnected in one go; agents set up by hand are untouched; the rows flip without reopening the pane | `admin::bulk_ids`, `Host::install_integration` |
+| H2 | An agent row's "Show in Finder" (only when it is connected) | Finder opens with the agent's settings file selected (`open -R`) | `mac/app.rs` `Host::reveal` |
+| H3 | "Claude Code configuration folder" -> Choose... | A native folder sheet opens (`osascript choose folder`); picking one updates the path, the note says hooks in the old folder were not removed, the Claude hooks row follows the new folder; "Use default" goes back | `admin::choose_folder`. The first use may ask for Automation permission for `osascript` |
+| H4 | About -> Export diagnostics, then "Show in Finder" | A `vibeplay-diagnostics-<time>` folder under `~/Library/Application Support/WaitPlay/diagnostics` with `report.json` (no prompts, folders, account or machine names), `app.log`, `README.txt`; Finder selects `report.json` | `admin::write_diagnostics` / `redact` |
+| H5 | Widget -> Display | "Current display" names the display the island is on, "Layout" says Notch (top centre) or Floating pill | `placement_json` |
+| H6 | AI Agents -> Remote machines: add `user@host` of a Linux box you can ssh to with a key, Set up, Test | Set up copies `~/.local/bin/waitplay-hooks.py` and `~/.config/waitplay/remote.json` (0600) and merges the hooks into `~/.claude/settings.json` (a `.waitplay-backup` of the first version stays); Test says "The machine reaches Vibe Play x.y.z"; switch on "Keep connected" and run `claude` on the box: its session appears in the island with an SSH badge and permission requests can be answered | macOS ships `/usr/bin/ssh`. A host key that is not trusted yet must be accepted once in a terminal; the message says so |
+| H7 | AI Agents -> Phone notifications: switch on | The bridge listens on the LAN (macOS may show "accept incoming connections" for `waitplay-bridge`; allow it); the pane shows the address(es) and a 4-digit code; a phone on the same Wi-Fi opens the address, pairs, and gets approval / question / completion cards that it can answer | `waitplay-bridge::watch`; Open Island advertised it with Bonjour, Vibe Play shows the address instead |
+| H8 | Usage -> Claude Code -> Disconnect (when Vibe Play's status line is the one in use) | The `statusLine` entry in `~/.claude/settings.json` is removed; a status line of your own is never touched | `usage::disable_claude` |
+
 ## 5. Work left to complete (do these, then re-run section 4)
 
 1. **Fix the macOS smoke test / CI (it will break).** `packaging/macos/smoke.sh` starts the app and expects a prompt to open the

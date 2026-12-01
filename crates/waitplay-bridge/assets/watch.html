@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Vibe Play</title>
+<style>
+  :root { --bg:#101114; --card:#1b1d22; --ink:#f2f3f5; --dim:#9aa0aa; --line:#2b2e35; --accent:#4f8cff; --ok:#34c759; --no:#ff5a52; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f2f3f5; --card:#fff; --ink:#15171a; --dim:#6b717b; --line:#dfe2e7; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; padding:env(safe-area-inset-top) 16px 32px; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:18px 0 10px; }
+  h1 { margin:0; font-size:20px; }
+  .state { font-size:13px; color:var(--dim); display:flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--dim); }
+  .dot.on { background:var(--ok); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin:12px 0; }
+  .card h2 { margin:0 0 2px; font-size:16px; }
+  .meta { color:var(--dim); font-size:13px; }
+  .body { margin:8px 0 12px; word-break:break-word; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:12px 16px; background:var(--line); color:var(--ink); flex:1 1 40%; }
+  button.primary { background:var(--accent); color:#fff; }
+  button.deny { background:var(--no); color:#fff; }
+  button:disabled { opacity:.5; }
+  input { font:inherit; font-size:32px; letter-spacing:.4em; text-align:center; width:100%; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  .err { color:var(--no); min-height:1.4em; font-size:14px; margin:8px 0; }
+  .empty { color:var(--dim); text-align:center; padding:40px 0; }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<header><h1>Vibe Play</h1><div class="state"><span class="dot" id="dot"></span><span id="state">Not paired</span></div></header>
+
+<section id="pair">
+  <div class="card">
+    <h2>Pair this phone</h2>
+    <div class="meta">Open Settings on your computer, then AI Agents, then Phone notifications, and type the 4-digit code you see there. It is valid for two minutes.</div>
+    <div class="body"><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="4" placeholder="0000" aria-label="Pairing code"></div>
+    <div class="err" id="perr" role="alert"></div>
+    <div class="row"><button class="primary" id="go" type="button">Pair</button></div>
+  </div>
+</section>
+
+<section id="live" class="hide">
+  <div id="cards"></div>
+  <div class="empty" id="empty">Nothing needs you right now.</div>
+  <div class="row"><button id="forget" type="button">Forget this phone</button></div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  var KEY = "vibeplay.watch.token";
+  var token = null; try { token = localStorage.getItem(KEY); } catch (e) {}
+  var $ = function (id) { return document.getElementById(id); };
+  var cards = {};          // requestID -> element
+  var abort = null, retry = 0, timer = null;
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function setState(on, text) { $("dot").className = "dot" + (on ? " on" : ""); $("state").textContent = text; }
+  function show(paired) { $("pair").className = paired ? "hide" : ""; $("live").className = paired ? "" : "hide"; }
+  function refreshEmpty() { $("empty").className = "empty" + (Object.keys(cards).length || $("cards").children.length ? " hide" : ""); }
+  function api(path, method, body) {
+    var h = { "Content-Type": "application/json" }; if (token) h.Authorization = "Bearer " + token;
+    return fetch(path, { method: method, headers: h, body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  }
+
+  function answer(id, action, card) {
+    Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = true; });
+    api("/resolution", "POST", { requestID: id, action: action }).then(function (r) {
+      if (r.status === 200) { drop(id); }
+      else { Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = false; }); if (r.status === 404) drop(id); }
+    }).catch(function () { Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = false; }); });
+  }
+  function drop(id) { var c = cards[id]; if (c && c.parentNode) c.parentNode.removeChild(c); delete cards[id]; refreshEmpty(); }
+  function add(id, card) { if (cards[id]) drop(id); cards[id] = card; $("cards").insertBefore(card, $("cards").firstChild); refreshEmpty(); }
+
+  var handlers = {
+    permissionRequested: function (d) {
+      var c = el("div", "card");
+      c.appendChild(el("h2", null, d.agentTool + " asks to use " + d.title));
+      c.appendChild(el("div", "meta", d.workingDirectory || ""));
+      c.appendChild(el("div", "body", d.summary || ""));
+      var row = el("div", "row"), ok = el("button", "primary", d.primaryAction || "Allow"), no = el("button", "deny", d.secondaryAction || "Deny");
+      ok.type = no.type = "button";
+      ok.onclick = function () { answer(d.requestID, "Allow", c); }; no.onclick = function () { answer(d.requestID, "Deny", c); };
+      row.appendChild(ok); row.appendChild(no); c.appendChild(row); add(d.requestID, c);
+    },
+    questionAsked: function (d) {
+      var c = el("div", "card");
+      c.appendChild(el("h2", null, d.agentTool + " asks"));
+      c.appendChild(el("div", "body", d.title));
+      var row = el("div", "row");
+      (d.options || []).forEach(function (o) { var b = el("button", null, o); b.type = "button"; b.onclick = function () { answer(d.requestID, o, c); }; row.appendChild(b); });
+      if (!(d.options || []).length) c.appendChild(el("div", "meta", "Answer this one on your computer."));
+      c.appendChild(row); add(d.requestID, c);
+    },
+    sessionCompleted: function (d) {
+      var c = el("div", "card");
+      c.appendChild(el("h2", null, d.agentTool + " finished"));
+      c.appendChild(el("div", "body", d.summary || ""));
+      var b = el("button", null, "Dismiss"); b.type = "button"; b.onclick = function () { c.parentNode && c.parentNode.removeChild(c); refreshEmpty(); };
+      c.appendChild(b); $("cards").insertBefore(c, $("cards").firstChild); refreshEmpty();
+      if (navigator.vibrate) navigator.vibrate(60);
+    },
+    actionableStateResolved: function (d) { drop(d.requestID); }
+  };
+
+  function frame(text) {
+    var name = "", data = [];
+    text.split("\n").forEach(function (l) { if (l.indexOf("event:") === 0) name = l.slice(6).trim(); else if (l.indexOf("data:") === 0) data.push(l.slice(5).trim()); });
+    if (!name || !data.length || !handlers[name]) return;
+    try { handlers[name](JSON.parse(data.join("\n"))); } catch (e) {}
+  }
+
+  function connect() {
+    if (!token) return;
+    if (abort) abort.abort();
+    abort = new AbortController();
+    var mine = abort;
+    fetch("/events", { headers: { Authorization: "Bearer " + token }, signal: mine.signal, cache: "no-store" }).then(function (r) {
+      if (r.status === 401) { forget(); return; }
+      if (!r.ok || !r.body) throw new Error("status " + r.status);
+      retry = 0; setState(true, "Connected");
+      var reader = r.body.getReader(), dec = new TextDecoder(), buf = "";
+      function pump() {
+        return reader.read().then(function (x) {
+          if (x.done) throw new Error("closed");
+          buf += dec.decode(x.value, { stream: true });
+          var i; while ((i = buf.indexOf("\n\n")) >= 0) { frame(buf.slice(0, i)); buf = buf.slice(i + 2); }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function () {
+      if (mine.signal.aborted) return;
+      setState(false, "Reconnecting\u2026");
+      retry = Math.min(retry + 1, 6);
+      clearTimeout(timer); timer = setTimeout(connect, 1000 * retry);
+    });
+  }
+
+  function forget() {
+    token = null; try { localStorage.removeItem(KEY); } catch (e) {}
+    if (abort) abort.abort(); clearTimeout(timer);
+    cards = {}; $("cards").textContent = ""; setState(false, "Not paired"); show(false);
+  }
+
+  $("go").onclick = function () {
+    var code = $("code").value.replace(/\D/g, ""); $("perr").textContent = "";
+    if (code.length !== 4) { $("perr").textContent = "Type the 4 digits from your computer."; return; }
+    api("/pair", "POST", { code: code }).then(function (r) {
+      return r.json().then(function (j) { return { s: r.status, j: j }; });
+    }).then(function (x) {
+      if (x.s === 200 && x.j.token) { token = x.j.token; try { localStorage.setItem(KEY, token); } catch (e) {} $("code").value = ""; show(true); connect(); }
+      else if (x.s === 410) $("perr").textContent = "That code expired. Press Refresh code on your computer.";
+      else if (x.s === 429) $("perr").textContent = "Too many tries. Wait a moment.";
+      else $("perr").textContent = "That code is not right.";
+    }).catch(function () { $("perr").textContent = "Could not reach your computer."; });
+  };
+  $("forget").onclick = forget;
+  if (token) { show(true); setState(false, "Connecting\u2026"); connect(); } else { show(false); }
+})();
+</script>
+</body>
+</html>

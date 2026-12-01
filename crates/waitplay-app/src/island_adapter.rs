@@ -397,6 +397,13 @@ impl Scenario {
         })
     }
 
+    /// The scenario a harness run names (`WAITPLAY_HARNESS_SCENARIO`): any case, `-` and `_` ignored.
+    pub fn from_name(name: &str) -> Option<Scenario> {
+        let norm = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+        let wanted = norm(name);
+        [Scenario::Closed, Scenario::SessionList, Scenario::ApprovalCard, Scenario::QuestionCard, Scenario::CompletionCard, Scenario::LongCompletionCard].into_iter().find(|s| norm(s.as_str()) == wanted)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Scenario::Closed => "closed",
@@ -1399,5 +1406,20 @@ mod tests {
         assert_eq!(h.coord.surface.session_id(), Some("w1"));
         h.on_ipc(&json!({"t":"openCard","id":"c1"}), NOW + 5);
         assert_eq!(h.coord.surface.session_id(), Some("w1"), "a running session has no card");
+    }
+}
+
+#[cfg(test)]
+mod scenario_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_harness_names_a_scenario_in_any_case() {
+        assert_eq!(Scenario::from_name("approvalCard"), Some(Scenario::ApprovalCard));
+        assert_eq!(Scenario::from_name("APPROVAL_CARD"), Some(Scenario::ApprovalCard));
+        assert_eq!(Scenario::from_name("long-completion-card"), Some(Scenario::LongCompletionCard));
+        assert_eq!(Scenario::from_name("closed"), Some(Scenario::Closed));
+        assert_eq!(Scenario::from_name("nope"), None);
+        assert_eq!(Scenario::from_name(""), None);
     }
 }

@@ -549,12 +549,14 @@ function agentRow() {
   const install = h("button", { class: "btn", type: "button" }, "Install hooks");
   const remove = h("button", { class: "btn", type: "button" }, "Remove");
   const repair = h("button", { class: "btn primary", type: "button" }, "Repair");
-  const actions = h("div", { class: "actions" }, repair, install, remove);
+  const reveal = h("button", { class: "btn", type: "button" }, IS_MAC ? "Show in Finder" : "Show file");
+  const actions = h("div", { class: "actions" }, repair, install, remove, reveal);
   const el = h("div", { class: "row", style: "align-items:flex-start" }, h("div", { class: "grow" }, h("div", { class: "hline" }, name, det, act, integ, hpill), detail, issues, howto), actions);
   let id = null;
   repair.addEventListener("click", () => send({ t: "repairHooks", agent: id }));
   install.addEventListener("click", () => send({ t: "installIntegration", agent: id }));
   remove.addEventListener("click", () => send({ t: "removeIntegration", agent: id }));
+  reveal.addEventListener("click", () => send({ t: "revealConfig", agent: id }));
   const IS = { configured: ["Configured", "green"], notConfigured: ["Not configured", "orange"], manual: ["Manual setup", "accent"], error: ["Error", "red"] };
   el.upd = a => {
     id = a.id; const i = a.integration || {};
@@ -573,7 +575,8 @@ function agentRow() {
     setText(howto, i.howTo); toggleHidden(howto, i.state !== "manual" || !i.howTo);
     toggleHidden(install, !(i.canInstall && i.state !== "configured"));
     toggleHidden(remove, !(i.canInstall && i.state === "configured"));
-    toggleHidden(actions, install.hidden && remove.hidden && repair.hidden);
+    toggleHidden(reveal, !(i.canInstall && i.state === "configured"));
+    toggleHidden(actions, install.hidden && remove.hidden && repair.hidden && reveal.hidden);
   };
   return el;
 }
@@ -598,12 +601,190 @@ function paneAgents() {
     setText(hsum, !hl.checked ? "Not checked yet." : hl.problems ? hl.problems + (hl.problems === 1 ? " connection needs attention." : " connections need attention.") : "Every connected agent is healthy.");
     toggleHidden(hfix, !hl.repairable);
   });
-  return h("div", { class: "stack" }, banners(), list, empty,
+  const allBtns = adminAllRow();
+  return h("div", { class: "stack" }, banners(), list, empty, allBtns,
     section("Connection health", group(
       h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Hook health"), hsum), h("div", { class: "actions" }, hfix, hcheck)),
       switchRow("Repair hooks automatically", "If Vibe Play was moved, or an agent update removed its hooks, Vibe Play puts them back. Only for agents you connected; a hook you removed stays removed.", "autoRepairHooks"))),
+    claudeDirSection(),
+    remoteSection(),
+    phoneSection(),
     group(h("div", { class: "row" }, dot, h("div", { class: "grow" }, bridge),
       h("button", { class: "btn", type: "button", onclick: () => send({ t: "revealLogs" }) }, (IS_MAC ? "Show log file in Finder" : "Show log file in Explorer")))));
+}
+
+/* ---------- the administration the app does for the page (admin.rs, remote_admin.rs): everything under runtime.admin ---------- */
+const adm = () => runtime().admin || {};
+function copyText(text) {
+  const fallback = () => { const t = h("textarea", { style: "position:fixed;left:-9999px;top:0", "aria-hidden": "true" }); t.value = text; document.body.append(t); t.select(); try { document.execCommand("copy"); } catch (e) {} t.remove(); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(fallback); else fallback();
+}
+function copyBtn(label, text) {
+  const b = h("button", { class: "btn", type: "button" }, label);
+  b.addEventListener("click", () => { copyText(typeof text === "function" ? text() : text); setText(b, "Copied"); setTimeout(() => setText(b, label), 1500); });
+  return b;
+}
+const monoBlock = () => h("pre", { class: "howto", translate: "no" });
+
+/* Open Island's "Install all": every detected agent that is not connected yet, or every connected one, at once */
+function adminAllRow() {
+  const desc = h("div", { class: "rdesc" });
+  const add = h("button", { class: "btn primary", type: "button", onclick: () => send({ t: "installAll" }) }, "Install all");
+  const del = h("button", { class: "btn", type: "button", onclick: () => send({ t: "removeAll" }) }, "Remove all");
+  reg(() => {
+    const b = adm().bulk || { installable: 0, removable: 0 };
+    setText(desc, b.installable ? b.installable + (b.installable === 1 ? " detected agent is not connected yet." : " detected agents are not connected yet.") : "Every detected agent is connected.");
+    add.disabled = !b.installable; del.disabled = !b.removable;
+  });
+  return section("All agents", group(h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Connect everything"), desc, h("div", { class: "rdesc" }, "Agents that are set up by hand are never touched.")), h("div", { class: "actions" }, add, del))));
+}
+
+/* the folder Claude Code keeps its configuration in (Open Island's updateClaudeConfigDirectory) */
+function claudeDirSection() {
+  const path = h("div", { class: "rdesc", translate: "no", style: "word-break:break-all" }), note = h("div", { class: "rdesc", style: "color:var(--orange)" });
+  const choose = h("button", { class: "btn", type: "button", onclick: () => send({ t: "chooseClaudeDir" }) }, "Choose\u2026");
+  const reset = h("button", { class: "btn", type: "button", onclick: () => send({ t: "resetClaudeDir" }) }, "Use default");
+  reg(() => {
+    const d = adm().claudeDir || {};
+    setText(path, d.path || ""); setText(note, d.note || ""); toggleHidden(note, !d.note); toggleHidden(reset, !d.custom);
+  });
+  return section("Claude Code configuration folder", group(
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Folder"), path, note), h("div", { class: "actions" }, reset, choose))),
+    h("div", { class: "rdesc" }, "Only needed when Claude Code keeps its configuration somewhere else (CLAUDE_CONFIG_DIR). Hooks, usage numbers and transcripts are read from this folder. Hooks in the old folder are not removed."));
+}
+
+/* Claude Code on other machines over SSH (Open Island's Remote section) */
+const TUNNEL = { off: ["Not kept open", ""], starting: ["Connecting\u2026", "accent"], up: ["Connected", "green"], down: ["Not connected", "red"] };
+function remoteCard() {
+  const name = h("span", { class: "rtitle", translate: "no" }), tpill = pillEl("");
+  const msg = h("div", { class: "rdesc" }), tdetail = h("div", { class: "rdesc", style: "color:var(--orange)" });
+  let target = null;
+  const hostNow = () => ((adm().remote || {}).hosts || []).find(x => x.target === target) || {};
+  const btn = (label, cls, fn) => h("button", { class: "btn" + (cls ? " " + cls : ""), type: "button", onclick: fn }, label);
+  const setup = btn("Set up", "primary", () => send({ t: "remoteSetup", target }));
+  const test = btn("Test", "", () => send({ t: "remoteTest", target }));
+  const uninstall = btn("Remove hooks", "", () => send({ t: "remoteUninstall", target }));
+  const drop = btn("Forget", "danger", () => send({ t: "remoteRemove", target }));
+  const keep = switchBtn("Keep connected", () => !!hostNow().tunnel, v => send({ t: "remoteTunnel", target, on: v }));
+  const cmd = monoBlock(), conf = monoBlock();
+  const copyCmd = copyBtn("Copy", () => cmd.textContent), copyConf = copyBtn("Copy", () => conf.textContent);
+  const manual = h("details", { class: "more" }, h("summary", {}, "Manual connection"),
+    h("div", { class: "rdesc" }, "Instead of Keep connected, open the forward yourself:"), cmd, copyCmd,
+    h("div", { class: "rdesc", style: "margin-top:8px" }, "Or add this to ~/.ssh/config (the forward then opens whenever you ssh to it):"), conf, copyConf);
+  const el = h("div", { class: "row", style: "align-items:flex-start" },
+    h("div", { class: "grow" }, h("div", { class: "hline" }, name, tpill), msg, tdetail,
+      h("div", { class: "hline", style: "margin-top:6px" }, keep.el, h("span", { class: "rdesc" }, "Keep connected")), manual),
+    h("div", { class: "actions", style: "flex-wrap:wrap;justify-content:flex-end" }, setup, test, uninstall, drop));
+  el.upd = x => {
+    target = x.target; setText(name, x.target);
+    const t = x.tunnelState || { state: "off" }, tp = TUNNEL[t.state] || TUNNEL.off;
+    setPill(tpill, tp[0], tp[1]);
+    setText(tdetail, t.detail || ""); toggleHidden(tdetail, !t.detail);
+    keep.update();
+    const op = x.op, busy = !!op && op.state === "busy";
+    setText(msg, !op ? "Press Set up to put the hook client on this machine, then Test." : busy ? "Working\u2026" : op.message);
+    msg.style.color = !op || busy ? "" : op.state === "ok" ? "var(--green)" : "var(--orange)";
+    for (const b of [setup, test, uninstall]) b.disabled = busy;
+    setText(cmd, x.command || ""); setText(conf, x.config || "");
+  };
+  return el;
+}
+function remoteSection() {
+  const input = h("input", { type: "text", class: "field", placeholder: "user@host", "aria-label": "Machine to add", spellcheck: "false", autocomplete: "off", autocapitalize: "off", translate: "no", style: "flex:1" });
+  const addBtn = h("button", { class: "btn primary", type: "button" }, "Add");
+  const doAdd = () => { const v = input.value.trim(); if (!v) return; send({ t: "remoteAdd", target: v }); input.value = ""; };
+  addBtn.addEventListener("click", doAdd);
+  input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } });
+  const list = h("div", { class: "group" }), status = h("span", { class: "rdesc" }), sshWarn = h("div", { class: "rdesc", style: "color:var(--orange)" }, "ssh was not found on this computer. Install the OpenSSH client to use remote machines.");
+  const tokenNote = h("div", { class: "rdesc" });
+  const renew = h("button", { class: "btn", type: "button", onclick: () => send({ t: "remoteRotateToken" }) }, "Renew access token");
+  const note = h("div", { class: "rdesc" });
+  reg(() => {
+    const r = adm().remote || {}, hosts = r.hosts || [];
+    reconcile(list, hosts, x => x.target, remoteCard, (el, x) => el.upd(x));
+    toggleHidden(list, !hosts.length);
+    const n = r.sessions || 0;
+    setText(status, n ? n + (n === 1 ? " remote session is active." : " remote sessions are active.") : "No remote sessions right now.");
+    toggleHidden(sshWarn, r.ssh !== false);
+    setText(tokenNote, r.tokenSet ? "Machines are let in with an access token that stays on this computer and on the machines you set up. It never opens anything but the hook relay." : "An access token is created the first time you set up a machine.");
+    setText(note, r.note || ""); toggleHidden(note, !r.note);
+    toggleHidden(renew, !r.tokenSet);
+    input.disabled = hosts.length >= (r.max || 16);
+  });
+  return section("Remote machines (SSH)", group(
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Claude Code on other machines"),
+      h("div", { class: "rdesc" }, "Add a machine you reach with ssh. Vibe Play puts a small hook client on it and forwards a port back to this computer, so its sessions and permission requests show up here. It uses your ssh keys; it never asks for a password."), status, sshWarn)),
+    h("div", { class: "row" }, input, addBtn)),
+    list,
+    group(h("div", { class: "row" }, h("div", { class: "grow" }, tokenNote), renew), h("div", { class: "row" }, note)));
+}
+
+/* phone notifications (Open Island's Watch pane): the relay on the local network, its pairing code and the phones paired with it */
+function phoneSection() {
+  const w = () => adm().watch || {};
+  const dot = h("span", { class: "dot" }), stat = h("span", { class: "rdesc" });
+  const urls = h("div", { class: "group" });
+  const code = h("span", { class: "rtitle", translate: "no", style: "font:600 26px/1 Consolas,'Cascadia Mono',ui-monospace,monospace;letter-spacing:.2em" });
+  const left = h("div", { class: "rdesc" });
+  const fresh = h("button", { class: "btn", type: "button", onclick: () => send({ t: "watchCode" }) }, "New code");
+  const devices = h("div", { class: "rdesc" });
+  const forget = h("button", { class: "btn danger", type: "button", onclick: () => send({ t: "watchRevoke" }) }, "Forget all phones");
+  const body = h("div", { class: "stack" },
+    group(h("div", { class: "row" }, dot, h("div", { class: "grow" }, stat))),
+    urls,
+    group(
+      h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Pairing code"), h("div", { class: "rdesc" }, "Type it on your phone to pair. It is valid for two minutes."), left), code, fresh),
+      h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Paired phones"), devices), forget)),
+    h("div", { class: "rdesc" }, "Your phone must be on the same network. Open the address above in its browser, type the code, and it can approve, deny or answer from there and is told when a task finishes. Nothing leaves your network."));
+  let urlSig = "";
+  const tick = () => {
+    const x = w(), secs = typeof x.codeExpiresInSecs === "number" ? Math.max(0, Math.round(x.codeExpiresInSecs - (Date.now() - (x.fetchedAt || Date.now())) / 1000)) : 0;
+    setText(left, x.code ? "Changes in " + secs + " s" : "");
+  };
+  reg(() => {
+    const x = w(), on = !!settings().watchRelay;
+    toggleHidden(body, !on);
+    dot.className = "dot " + (x.running ? "entertainment" : x.error ? "error" : "paused");
+    setText(stat, x.running ? "Listening on port " + x.port + "." : x.error ? x.error : "Starting\u2026");
+    const list = x.running ? (x.urls || []) : [], sig = list.join("|");
+    if (sig !== urlSig) {
+      urlSig = sig; urls.textContent = "";
+      for (const u of list) urls.append(h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Open on your phone"), h("div", { class: "rdesc", translate: "no", style: "user-select:text" }, u)), copyBtn("Copy", u)));
+    }
+    toggleHidden(urls, !list.length);
+    setText(code, x.running && x.code ? x.code : "\u2014 \u2014 \u2014 \u2014");
+    fresh.disabled = !x.running; forget.disabled = !(x.pairedTokens > 0);
+    setText(devices, (x.devices || 0) + " connected now, " + (x.pairedTokens || 0) + " paired");
+    tick();
+  });
+  setInterval(() => { if (S && current === "agents" && !body.hidden) tick(); }, 1000);
+  return section("Phone notifications", group(switchRow("Notify my phone", "Sends approval requests, questions and finished tasks to a phone on the same network, which can answer them. Off until you turn it on.", "watchRelay")), body);
+}
+
+/* Open Island's display diagnostics: which display the island is on, and how it is laid out there */
+function placementRows() {
+  const screen = h("span", { class: "rdesc", translate: "no" }), mode = h("span", { class: "rdesc" });
+  reg(() => {
+    const p = runtime().placement || {};
+    setText(screen, p.screen || "Not placed yet");
+    setText(mode, p.mode === "notch" ? "Notch style, top centre" : "Floating pill, in a corner");
+  });
+  return [h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Current display"), screen), h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Layout"), mode)];
+}
+
+/* what a support request needs (the harness artifacts of Open Island's HarnessArtifactRecorder): versions, settings, connection health and the end
+   of the log in one folder, with no prompts, code, folders or account details */
+function diagnosticsGroup() {
+  const exp = h("button", { class: "btn", type: "button", onclick: () => send({ t: "exportDiagnostics" }) }, "Export diagnostics");
+  const show = h("button", { class: "btn", type: "button", onclick: () => send({ t: "revealDiagnostics" }) }, IS_MAC ? "Show in Finder" : "Show in Explorer");
+  const st = h("div", { class: "rdesc", style: "user-select:text" });
+  reg(() => {
+    const d = adm().diagnostics || {};
+    setText(st, d.busy ? "Saving\u2026" : d.error ? "Could not save: " + d.error : d.last ? "Saved to " + d.last : "Saves what a support request needs. Nothing is sent anywhere.");
+    exp.disabled = !!d.busy; toggleHidden(show, !d.last);
+  });
+  return h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" },
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Diagnostics"), st), h("div", { class: "actions" }, show, exp)));
 }
 
 /* which display the widget is on: automatic, the main one, the one with the pointer, the one with the window in front, or one display by
@@ -653,7 +834,7 @@ function paneWidget() {
   return h("div", { class: "stack" },
     group(enable),
     section("Position", group(h("div", {}, picker))),
-    section("Display", group(displayRow())),
+    section("Display", group(displayRow(), placementRows())),
     group(switchRow("Compact", "A smaller pill with just the status.", "widgetCompact"), switchRow("Show status text", null, "widgetShowStatus")),
     section("Companion", group(
       switchRow("Show the animated companion", "A small character in the island that wakes up, works, celebrates and sleeps with your agents.", "mascot"),
@@ -701,7 +882,7 @@ function paneSessions() {
     for (const r of rows) {
       const t = r.since && r.act === "working" ? fmtDur(Date.now() - r.since) : (r.durMs ? fmtDur(r.durMs) : r.age);
       list.append(h("div", { class: "srow2" }, h("span", { class: "sdot " + r.act }),
-        h("div", { class: "grow" }, h("div", { class: "rtitle" }, r.tool), h("div", { class: "rdesc", translate: "no" }, [r.headline, r.activityLine].filter(Boolean).join(" \u00b7 ") || (r.terminal ? "Terminal: " + r.terminal : ""))),
+        h("div", { class: "grow" }, h("div", { class: "hline" }, h("span", { class: "rtitle" }, r.tool), r.remote ? pillEl("SSH", "accent") : null), h("div", { class: "rdesc", translate: "no" }, [r.headline, r.activityLine].filter(Boolean).join(" \u00b7 ") || (r.terminal ? "Terminal: " + r.terminal : ""))),
         h("span", { class: "rdesc" }, ACT_TEXT[r.act] || ""), h("span", { class: "rtitle" }, t)));
     }
   });
@@ -881,6 +1062,7 @@ function fmtAgo(ms) {
 function usageCard(key) {
   const title = h("div", { class: "rtitle" }), sub = h("div", { class: "rdesc" });
   const btn = h("button", { class: "btn", type: "button", onclick: () => send({ t: "usageEnable" }) });
+  const off = h("button", { class: "btn", type: "button", onclick: () => send({ t: "usageDisable" }) }, "Disconnect");
   const bars = USAGE_WINDOWS.map(([k, label]) => {
     const fill = h("div", { class: "fill" }), hv = h("span", { class: "hv" });
     return { k, fill, hv, el: h("div", { class: "hbar" }, h("span", { class: "rtitle" }, label), h("div", { class: "track" }, fill), hv) };
@@ -896,6 +1078,7 @@ function usageCard(key) {
     setText(sub, u.available ? bits.join(" \u00b7 ") : "Not available");
     setText(btn, u.action === "repair" ? "Repair" : "Enable");
     toggleHidden(btn, !u.action);
+    toggleHidden(off, !(key === "claude" && u.statusLine === "ours"));
     for (const b of bars) {
       const w = (u.windows || []).find(x => x.key === b.k) || {};
       const known = typeof w.used === "number";
@@ -914,7 +1097,7 @@ function usageCard(key) {
     setText(note, u.note || "");
     toggleHidden(note, !u.note);
   });
-  return group(h("div", { class: "row" }, h("div", { class: "grow" }, title, sub), btn), bars.map(b => b.el), reason, note);
+  return group(h("div", { class: "row" }, h("div", { class: "grow" }, title, sub), h("div", { class: "actions" }, off, btn)), bars.map(b => b.el), reason, note);
 }
 function paneUsage() {
   const when = h("div", { class: "grow rdesc" });
@@ -1035,6 +1218,7 @@ function paneAbout() {
     h("div", { class: "links" }, web, sup),
     h("div", { class: "upd" }, h("div", { class: "actions" }, check, view), upd),
     h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" }, switchRow("Check for updates automatically", "About once a day. Vibe Play only tells you and opens the release page; it never downloads or installs anything.", "updateChecks")),
+    diagnosticsGroup(),
     islandDebug(),
     quit);
 }
