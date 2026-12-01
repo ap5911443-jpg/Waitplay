@@ -110,9 +110,11 @@ fn name_of(agent: &str) -> String {
     }
 }
 
-/// `--hooks-binary`, else `WAITPLAY_HOOKS_BINARY`, else the running executable.
+/// `--hooks-binary`, else `WAITPLAY_HOOKS_BINARY` (Open Island's `OPEN_ISLAND_HOOKS_BINARY` and Vibe Island's `VIBE_ISLAND_HOOKS_BINARY`
+/// work too), else the running executable.
 fn hooks_binary(options: &Options, var: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    let path = match (&options.hooks_binary, var("WAITPLAY_HOOKS_BINARY").filter(|v| !v.is_empty())) {
+    let from_env = ["WAITPLAY_HOOKS_BINARY", "OPEN_ISLAND_HOOKS_BINARY", "VIBE_ISLAND_HOOKS_BINARY"].iter().find_map(|k| var(k).filter(|v| !v.is_empty()));
+    let path = match (&options.hooks_binary, from_env) {
         (Some(p), _) => p.clone(),
         (None, Some(p)) => PathBuf::from(p),
         (None, None) => std::env::current_exe().map_err(|e| format!("cannot locate the hooks binary: {}", e))?,

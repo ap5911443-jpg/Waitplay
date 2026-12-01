@@ -915,7 +915,8 @@ impl AgentSession {
 
 // ── Gemini completion body (the hook appends a duplicate copy of the final answer, often differing only in whitespace)
 
-fn extract_gemini_completion_body(body: &str) -> Option<String> {
+/// What the completion card shows of a Gemini answer: its last paragraph block without the duplicated tail. `None` when nothing is left.
+pub fn extract_gemini_completion_body(body: &str) -> Option<String> {
     let normalized = normalize_gemini_blank_lines(body);
     let collapsed = collapse_newline_runs(&normalized);
     let last = collapsed.split("\n\n\n").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).last()?;
@@ -1879,6 +1880,47 @@ mod tests {
     #[test]
     fn hook_managed_conductor_session_liveness_follows_reported_alive_set() {
         liveness_contract("conductor-1", Some(JumpTarget::new("Conductor", "demo", "Claude")));
+    }
+
+    fn grok_session(id: &str, phase: SessionPhase) -> AgentSession {
+        let mut s = AgentSession::new(id, "Grok \u{b7} demo", AgentTool::GrokBuild, phase, "Working", 1_000_000);
+        s.is_hook_managed = true;
+        s.is_process_alive = true;
+        s
+    }
+
+    /// Port of GrokHooksTests.liveGrokProcessKeepsHookManagedSessionAcrossMissThreshold: three polls that report the process alive.
+    #[test]
+    fn a_live_grok_process_keeps_a_hook_managed_session_across_polls() {
+        let mut state = SessionState::new(vec![grok_session("grok-live-1", SessionPhase::Running)]);
+        for _ in 0..3 {
+            state.mark_process_liveness(&set(&["grok-live-1"]), false);
+        }
+        assert!(!state.get("grok-live-1").unwrap().is_session_ended);
+        assert!(state.get("grok-live-1").unwrap().is_visible_in_island());
+    }
+
+    /// Port of GrokHooksTests.missingGrokProcessEventuallyEndsHookManagedSessionWithoutSessionEnd.
+    #[test]
+    fn a_missing_grok_process_ends_a_hook_managed_session_after_two_misses() {
+        let mut state = SessionState::new(vec![grok_session("grok-orphan-1", SessionPhase::Running)]);
+        state.mark_process_liveness(&set(&[]), false);
+        assert!(!state.get("grok-orphan-1").unwrap().is_session_ended);
+        state.mark_process_liveness(&set(&[]), false);
+        assert!(state.get("grok-orphan-1").unwrap().is_session_ended);
+        assert!(!state.get("grok-orphan-1").unwrap().is_visible_in_island());
+    }
+
+    /// Port of GrokHooksTests.explicitlyEndedGrokSessionIsNotResurrectedByAliveProcessSet.
+    #[test]
+    fn an_ended_grok_session_is_not_resurrected_by_the_alive_set() {
+        let mut ended = grok_session("grok-ended-1", SessionPhase::Completed);
+        ended.is_session_ended = true;
+        let mut state = SessionState::new(vec![ended]);
+        state.mark_process_liveness(&set(&["grok-ended-1"]), false);
+        state.mark_process_liveness(&set(&["grok-ended-1"]), false);
+        assert!(state.get("grok-ended-1").unwrap().is_session_ended);
+        assert!(!state.get("grok-ended-1").unwrap().is_visible_in_island());
     }
 
     #[test]

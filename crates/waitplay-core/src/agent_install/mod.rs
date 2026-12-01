@@ -13,11 +13,14 @@
 //! | kimi        | `~/.kimi/config.toml`, `~/.kimi-code/config.toml`    | `[[hooks]]` tables behind a marker comment      |
 //! | hermes      | `~/.hermes/config.yaml`                              | entries under the top-level `hooks:` mapping    |
 //! | pi          | `~/.pi/agent/extensions/waitplay.ts`                 | a small extension that runs the hook program    |
+//! | omp         | `~/.omp/agent/extensions/waitplay.ts`                | the same extension for Oh My Pi                 |
+//! | cursor      | `~/.cursor/hooks.json`                               | six `{"command": ...}` events, no matcher       |
 //!
 //! Every installer is idempotent, keeps everything the user wrote, remembers its own entries by the hook program's name and the
 //! agent argument (so an app that moved is recognised and updated), and never overwrites a file it cannot read: the first rewrite of
 //! a file also leaves a `.waitplay-backup` copy next to it.
 
+mod cursor;
 mod factory;
 mod hermes;
 mod kimi;
@@ -25,10 +28,12 @@ pub mod manifest;
 mod pi;
 mod zcode;
 
+use cursor::*;
 use factory::*;
 use hermes::*;
 use kimi::*;
 use pi::*;
+pub use pi::extension_installed;
 use zcode::*;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -65,24 +70,47 @@ const fn ev_timeout(name: &'static str, timeout: u32) -> Ev {
 
 const GEMINI: [Ev; 7] = [ev_all("SessionStart"), ev_all("SessionEnd"), ev_all("BeforeAgent"), ev_all("AfterAgent"), ev_all("BeforeTool"), ev_all("AfterTool"), ev_all("Notification")];
 
-// Qwen Code reads matchers as regular expressions, so none are written (no matcher = every tool). The permission hook waits up to
-// 55 s for the island's answer; the agent is told to allow it 70 s.
-const QWEN: [Ev; 9] = [
+// Open Island installs `ClaudeHookInstaller.eventSpecs` (the Claude Code event set) for every Claude Code fork (Qoder, Qwen Code,
+// CodeBuddy; Factory is the exception below). The permission hook waits up to 55 s for the island's answer; the agent is told to
+// wait 70 s so it never kills the hook first.
+
+// Qwen Code reads matchers as regular expressions, so none are written (no matcher = every tool). It has no `PermissionDenied`.
+const QWEN: [Ev; 12] = [
     ev("SessionStart"),
     ev("SessionEnd"),
     ev("UserPromptSubmit"),
     ev("PreToolUse"),
     ev("PostToolUse"),
+    ev("PostToolUseFailure"),
     ev("Stop"),
     ev("StopFailure"),
+    ev("SubagentStart"),
+    ev("SubagentStop"),
     ev("Notification"),
     ev_timeout("PermissionRequest", 70),
 ];
 
-const CODEBUDDY: [Ev; 8] = [ev("SessionStart"), ev("SessionEnd"), ev("UserPromptSubmit"), ev_all("PreToolUse"), ev_all("PostToolUse"), ev("Stop"), ev("StopFailure"), ev_all("Notification")];
+const CLAUDE_FORK: [Ev; 14] = [
+    ev("UserPromptSubmit"),
+    ev("SessionStart"),
+    ev("SessionEnd"),
+    ev("Stop"),
+    ev("StopFailure"),
+    ev("SubagentStart"),
+    ev("SubagentStop"),
+    ev_all("Notification"),
+    ev_all("PreToolUse"),
+    Ev { name: "PermissionRequest", matcher: Some("*"), timeout: Some(70) },
+    ev_all("PostToolUse"),
+    ev_all("PostToolUseFailure"),
+    ev_all("PermissionDenied"),
+    ev("PreCompact"),
+];
+
+const CODEBUDDY: [Ev; 14] = CLAUDE_FORK;
 
 /// Qoder is a Claude Code fork: the same hook events and settings file layout as CodeBuddy.
-const QODER: [Ev; 8] = CODEBUDDY;
+const QODER: [Ev; 14] = CLAUDE_FORK;
 
 // Droid has no StopFailure and rejects unknown event names with a warning, so only its own events are written.
 const FACTORY: [Ev; 7] = [ev_all("PreToolUse"), ev_all("PostToolUse"), ev("UserPromptSubmit"), ev_all("Notification"), ev("Stop"), ev("SessionStart"), ev("SessionEnd")];
@@ -104,8 +132,16 @@ const GROK: [Ev; 12] = [
     ev_timeout("SubagentStop", 45),
 ];
 
-// Kimi refuses to load a config that names an event it does not know, so only events every Kimi version has are written.
-const KIMI: [Ev; 6] = [ev_timeout("SessionStart", 45), ev_timeout("UserPromptSubmit", 45), ev_timeout("Stop", 45), ev_timeout("Notification", 45), ev_timeout("PreToolUse", 45), ev_timeout("PostToolUse", 45)];
+// Kimi refuses to load a config that names an event it does not know, so only events every Kimi version has are written. A session
+// start is registered for `startup|resume` only: a compaction restart is not a new session.
+const KIMI: [Ev; 6] = [
+    Ev { name: "SessionStart", matcher: Some("startup|resume"), timeout: Some(45) },
+    ev_timeout("UserPromptSubmit", 45),
+    ev_timeout("Stop", 45),
+    ev_timeout("Notification", 45),
+    ev_timeout("PreToolUse", 45),
+    ev_timeout("PostToolUse", 45),
+];
 
 const HERMES: [&str; 7] = ["on_session_start", "on_session_end", "post_llm_call", "subagent_stop", "pre_tool_call", "pre_approval_request", "pre_api_request"];
 
@@ -124,6 +160,7 @@ pub fn note(id: &str) -> &'static str {
         "codebuddy" => " CodeBuddy may ask you to review the new hooks in its /hooks panel.",
         "qoder" => " Restart Qoder if it is already running.",
         "pi" => " Restart Pi to load it.",
+        "omp" => " Restart Oh My Pi to load it.",
         _ => " Restart the agent if it is already running.",
     }
 }
@@ -338,6 +375,20 @@ fn settings_remove(path: &Path, agent: &str) -> Result<(), String> {
     write_json(path, &root)
 }
 
+/// Open Island's Claude Code fork installer (`ClaudeHookInstaller.uninstallSettingsJSON`) deletes a settings file that held nothing
+/// but its hooks; an empty `{}` left in the fork's folder serves nobody either.
+fn fork_remove(path: &Path, agent: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let ours = read_json(path)?.get("hooks").and_then(Value::as_object).is_some_and(|m| any_ours(m, agent));
+    settings_remove(path, agent)?;
+    if ours && read_json(path)?.as_object().is_some_and(Map::is_empty) {
+        std::fs::remove_file(path).map_err(|e| format!("cannot remove {}: {}", path.display(), e))?;
+    }
+    Ok(())
+}
+
 fn settings_state(path: &Path, specs: &[Ev], agent: &str, command: &str) -> State {
     let root = match read_json(path) {
         Ok(v) => v,
@@ -442,7 +493,8 @@ pub fn locations(id: &str, home: &Path) -> Vec<PathBuf> {
         "grok" => vec![home.join(".grok").join("hooks").join("waitplay.json")],
         "kimi" => kimi_configs(home),
         "hermes" => vec![hermes_config(home)],
-        "pi" => vec![home.join(".pi").join("agent").join("extensions").join("waitplay.ts")],
+        "cursor" => vec![cursor_hooks_file(home)],
+        "pi" | "omp" => vec![pi_location(id, home)],
         _ => Vec::new(),
     }
 }
@@ -465,7 +517,7 @@ fn worst(states: Vec<State>) -> State {
 pub fn state(id: &str, home: &Path, exe: &Path) -> State {
     let command = match id {
         "hermes" => shlex_command(exe, "hermes"),
-        "pi" => Ok(String::new()),
+        "pi" | "omp" => Ok(String::new()),
         other => command_line(exe, other),
     };
     let command = match command {
@@ -483,7 +535,8 @@ pub fn state(id: &str, home: &Path, exe: &Path) -> State {
         "grok" => settings_state(&locations(id, home)[0], &GROK, id, &command),
         "kimi" => worst(kimi_configs(home).iter().map(|p| kimi_state(p, &command)).collect()),
         "hermes" => hermes_state(&locations(id, home)[0], &command),
-        "pi" => pi_state(&locations(id, home)[0], exe),
+        "cursor" => cursor_state(&locations(id, home)[0], &command),
+        "pi" | "omp" => pi_state(id, &locations(id, home)[0], exe),
         _ => State::Error(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -492,7 +545,7 @@ pub fn state(id: &str, home: &Path, exe: &Path) -> State {
 pub fn hook_command_text(id: &str, exe: &Path) -> Result<String, String> {
     match id {
         "hermes" => shlex_command(exe, id),
-        "pi" => Ok(exe.to_string_lossy().replace('\\', "/")),
+        "pi" | "omp" => Ok(exe.to_string_lossy().replace('\\', "/")),
         other => command_line(exe, other),
     }
 }
@@ -502,6 +555,8 @@ pub fn manifest_dirs(id: &str, home: &Path) -> Vec<PathBuf> {
     let parent = |p: &PathBuf| p.parent().map(Path::to_path_buf).unwrap_or_else(|| home.to_path_buf());
     match id {
         "grok" => vec![home.join(".grok")],
+        // Open Island keeps the Pi manifest in the runtime's agent folder, not between the extensions
+        "pi" | "omp" => vec![pi_agent_dir(id, home)],
         other => locations(other, home).iter().map(parent).collect(),
     }
 }
@@ -548,7 +603,8 @@ fn install_files(id: &str, home: &Path, exe: &Path) -> Result<(), String> {
             loc.iter().try_for_each(|p| kimi_install(p, &command))
         }
         "hermes" => hermes_install(&loc[0], &shlex_command(exe, "hermes")?),
-        "pi" => pi_install(&loc[0], exe),
+        "cursor" => cursor_install(&loc[0], &command_line(exe, id)?),
+        "pi" | "omp" => pi_install(id, &loc[0], exe),
         _ => Err(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -562,13 +618,15 @@ pub fn remove(id: &str, home: &Path) -> Result<(), String> {
 fn remove_files(id: &str, home: &Path) -> Result<(), String> {
     let loc = locations(id, home);
     match id {
-        "gemini" | "qwen" | "codebuddy" | "qoder" => settings_remove(&loc[0], id),
+        "gemini" => settings_remove(&loc[0], id),
+        "qwen" | "codebuddy" | "qoder" => fork_remove(&loc[0], id),
         "factory" => factory_remove(&home.join(".factory")),
         "zcode" => zcode_remove(&loc[0]),
         "grok" => grok_remove(&loc[0]),
         "kimi" => loc.iter().try_for_each(|p| kimi_remove(p)),
         "hermes" => hermes_remove(&loc[0]),
-        "pi" => pi_remove(&loc[0]),
+        "cursor" => cursor_remove(&loc[0]),
+        "pi" | "omp" => pi_remove(&loc[0]),
         _ => Err(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -702,7 +760,11 @@ mod tests {
 
     #[test]
     fn qwen_code_hooks_include_the_permission_request_with_a_longer_timeout() {
-        check_json_agent("qwen", ".qwen/settings.json", &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "Notification", "PermissionRequest"]);
+        check_json_agent(
+            "qwen",
+            ".qwen/settings.json",
+            &["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "Notification", "PermissionRequest"],
+        );
         let home = scratch("qwp");
         install("qwen", &home, exe()).unwrap();
         let v = json_of(&home.join(".qwen/settings.json"));
@@ -712,8 +774,32 @@ mod tests {
     }
 
     #[test]
-    fn codebuddy_hooks() {
-        check_json_agent("codebuddy", ".codebuddy/settings.json", &["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "StopFailure", "Notification"]);
+    fn codebuddy_and_qoder_register_the_whole_claude_event_set() {
+        let all = ["UserPromptSubmit", "SessionStart", "SessionEnd", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "Notification", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PreCompact"];
+        check_json_agent("codebuddy", ".codebuddy/settings.json", &all);
+        check_json_agent("qoder", ".qoder/settings.json", &all);
+        let home = scratch("qod");
+        install("qoder", &home, exe()).unwrap();
+        let v = json_of(&home.join(".qoder/settings.json"));
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 70);
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "*");
+        assert!(v["hooks"]["Stop"][0].get("matcher").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_fork_settings_file_that_held_only_our_hooks_is_deleted_on_uninstall() {
+        let home = scratch("frk");
+        install("qoder", &home, exe()).unwrap();
+        let f = home.join(".qoder/settings.json");
+        assert!(f.is_file());
+        remove("qoder", &home).unwrap();
+        assert!(!f.exists());
+        // a file with other settings stays, and an untouched empty one is not ours to delete
+        std::fs::write(&f, "{}").unwrap();
+        remove("qoder", &home).unwrap();
+        assert!(f.is_file());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -891,7 +977,7 @@ mod tests {
         assert!(home.join(".kimi/config.toml").exists() && home.join(".kimi-code/config.toml").exists());
         assert_eq!(state("kimi", &home, exe()), State::Configured);
         remove("kimi", &home).unwrap();
-        assert_eq!(std::fs::read_to_string(home.join(".kimi-code/config.toml")).unwrap().trim(), "");
+        assert!(!home.join(".kimi-code/config.toml").exists() && !home.join(".kimi/config.toml").exists(), "a file that held only our blocks goes away");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -978,40 +1064,6 @@ mod tests {
         assert!(matches!(state("hermes", &home, exe()), State::Error(_)));
         assert!(install("hermes", &home, exe()).is_err());
         assert_eq!(std::fs::read(&f).unwrap(), vec![0xff, 0xfe, 0x00, 0x41]);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    // ── Pi ──
-
-    #[test]
-    fn pi_extension_is_written_refreshed_and_removed() {
-        let home = scratch("pi");
-        let f = home.join(".pi/agent/extensions/waitplay.ts");
-        assert_eq!(state("pi", &home, exe()), State::NotConfigured);
-        install("pi", &home, exe()).unwrap();
-        assert_eq!(state("pi", &home, exe()), State::Configured);
-        let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with(PI_MARK));
-        assert!(text.contains("const HOOK: string = \"C:/Program Files/WaitPlay/waitplay-hook.exe\";"), "{}", text);
-        assert!(!text.contains(PI_PLACEHOLDER));
-        for ev in ["session_start", "before_agent_start", "tool_execution_start", "tool_execution_end", "agent_settled", "session_shutdown"] {
-            assert!(text.contains(ev), "{}", ev);
-        }
-        let moved = Path::new("/old/waitplay-hook");
-        assert_eq!(state("pi", &home, moved), State::Outdated);
-        install("pi", &home, moved).unwrap();
-        install("pi", &home, exe()).unwrap();
-        assert!(!std::fs::read_to_string(&f).unwrap().contains("/old/"));
-        remove("pi", &home).unwrap();
-        assert!(!f.exists());
-        assert_eq!(state("pi", &home, exe()), State::NotConfigured);
-        // somebody else's file with that name is not ours to overwrite or delete
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        std::fs::write(&f, "export default () => {}").unwrap();
-        assert!(matches!(state("pi", &home, exe()), State::Error(_)));
-        assert!(install("pi", &home, exe()).is_err());
-        remove("pi", &home).unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "export default () => {}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

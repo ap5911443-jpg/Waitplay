@@ -189,6 +189,19 @@ impl SessionManager {
                 Gate::Go => claude_meta = payload.event != AgentEvent::Heartbeat,
             }
         }
+        // Any other agent's hook reporting something that only adds to a session that is not working (a notification, a late tool
+        // result): the record learns it and the status stays, like Open Island's `activityUpdated` that keeps the phase.
+        if payload.agent != AgentType::ClaudeCode
+            && payload.event == AgentEvent::TaskRunning
+            && event_data.get("passive").and_then(serde_json::Value::as_bool) == Some(true)
+            && !matches!(machine.get_status(), AgentStatus::Working | AgentStatus::GameActive | AgentStatus::WaitingForInput)
+        {
+            if event_data.contains_key("claudeHook") {
+                self.absorb_hook_meta(&machine, payload.event, &event_data, now_ms());
+            }
+            self.liveness.observe(&machine.get_session(), AgentEvent::Heartbeat);
+            return (machine.get_session(), machine.get_status());
+        }
         let status = machine.handle_event(payload.event, Some(payload.timestamp), Some(&event_data), Some(payload.agent));
         if claude_meta {
             self.absorb_claude(&machine, &payload.session_id, payload.event, &mut event_data, now_ms());

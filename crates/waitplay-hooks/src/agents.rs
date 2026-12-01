@@ -40,10 +40,10 @@ pub const PROFILES: [Profile; 10] = [
     Profile { cmd: "grok", name: "Grok Build", approvals: false, idle_cancels: true, claude_format: false },
     Profile { cmd: "hermes", name: "Hermes Agent", approvals: false, idle_cancels: false, claude_format: false },
     Profile { cmd: "factory", name: "Factory", approvals: false, idle_cancels: true, claude_format: true },
-    Profile { cmd: "codebuddy", name: "CodeBuddy", approvals: false, idle_cancels: false, claude_format: true },
+    Profile { cmd: "codebuddy", name: "CodeBuddy", approvals: true, idle_cancels: false, claude_format: true },
     Profile { cmd: "zcode", name: "ZCode", approvals: false, idle_cancels: false, claude_format: true },
     Profile { cmd: "pi", name: "Pi", approvals: false, idle_cancels: false, claude_format: false },
-    Profile { cmd: "qoder", name: "Qoder", approvals: false, idle_cancels: false, claude_format: true },
+    Profile { cmd: "qoder", name: "Qoder", approvals: true, idle_cancels: false, claude_format: true },
 ];
 
 /// Open Island's `--source droid` is the same agent as `--source factory`.
@@ -75,6 +75,9 @@ pub enum Plan {
     End,
     /// Qwen Code asks whether a tool may run.
     Permission,
+    /// A report that only adds to what the session record says (a notification, a late tool result): it never changes the status
+    /// of a session that is not working, and keeps a working one working (Open Island's `activityUpdated`).
+    Note,
     Ignore,
 }
 
@@ -101,15 +104,15 @@ fn camel(key: &str) -> String {
 }
 
 /// A field of the payload by its snake_case name; Grok sends the same fields in camelCase.
-fn get<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
     data.get(key).or_else(|| data.get(camel(key)))
 }
 
-fn text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
     get(data, key).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
 }
 
-fn event_key(data: &Value) -> String {
+pub(crate) fn event_key(data: &Value) -> String {
     ["hook_event_name", "hookEventName", "event"].iter().find_map(|k| data.get(*k).and_then(Value::as_str)).map(norm).unwrap_or_default()
 }
 
@@ -118,24 +121,19 @@ fn clip(s: &str, max: usize) -> String {
     one_line.chars().take(max).collect()
 }
 
-/// The words the widget shows next to "needs you" for a Hermes question or approval.
-fn hermes_clarify(data: &Value) -> Option<String> {
-    let q = get(data, "tool_input")?.get("questions")?.as_array()?.first()?;
-    let text = q.get("question").and_then(Value::as_str).or_else(|| q.as_str())?;
-    Some(clip(text, 300)).filter(|t| !t.is_empty())
-}
-
-fn hermes_approval(data: &Value) -> String {
-    let extra = data.get("extra");
-    let pick = |k: &str| extra.and_then(|e| e.get(k)).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
-    match pick("command").or_else(|| pick("description")).or_else(|| text(data, "tool_name")) {
-        Some(t) => format!("Hermes needs your approval: {}", clip(t, 240)),
-        None => "Hermes needs your approval".to_string(),
-    }
-}
-
 /// Maps one payload onto a [`Plan`].
 pub fn classify(p: &Profile, data: &Value) -> Plan {
+    // an agent whose events Open Island decodes with a payload of its own classifies them in its module
+    let own = match p.cmd {
+        "gemini" => crate::gemini::classify(data),
+        "grok" => crate::grok::classify(data),
+        "hermes" => crate::hermes::classify(data),
+        "pi" => crate::pi_agent::classify(data),
+        _ => None,
+    };
+    if let Some(plan) = own {
+        return plan;
+    }
     let tool = || text(data, "tool_name").map(str::to_string);
     match event_key(data).as_str() {
         "sessionstart" | "onsessionstart" => {
@@ -147,19 +145,11 @@ pub fn classify(p: &Profile, data: &Value) -> Plan {
             }
         }
         "userpromptsubmit" | "beforeagent" => Plan::Start { prompt: common::prompt_100(get(data, "prompt")) },
-        // Hermes has no prompt hook; every model call of a turn announces itself instead
-        "preapirequest" | "subagentstart" => Plan::Working { tool: None, opens_turn: true },
-        "pretooluse" | "beforetool" | "pretoolcall" => {
-            // Hermes' `clarify` tool is the agent asking the user something
-            if p.cmd == "hermes" && tool().as_deref() == Some("clarify") {
-                return Plan::Waiting { prompt: hermes_clarify(data).unwrap_or_else(|| "Hermes has a question for you".to_string()) };
-            }
-            Plan::Working { tool: tool(), opens_turn: true }
-        }
+        "subagentstart" => Plan::Working { tool: None, opens_turn: true },
+        "pretooluse" | "beforetool" | "pretoolcall" => Plan::Working { tool: tool(), opens_turn: true },
         "posttooluse" | "aftertool" | "posttoolusefailure" | "posttoolcall" | "subagentstop" | "subagentend" | "precompact" | "postcompact" | "permissiondenied" => {
             Plan::Working { tool: tool(), opens_turn: false }
         }
-        "preapprovalrequest" => Plan::Waiting { prompt: hermes_approval(data) },
         "permissionrequest" if p.approvals => Plan::Permission,
         "stop" | "afteragent" | "postllmcall" => {
             // Grok also reports the end of a model step; only `end_turn` (or no reason at all) ends the turn
@@ -242,7 +232,10 @@ fn post(p: &Profile, session: &str, event: &str, data: &Value, extra: Map<String
 pub fn meta_for(p: &Profile, data: &Value) -> Map<String, Value> {
     match p.cmd {
         _ if p.claude_format => claude_format_meta(p, data),
-        // per-agent arms: each agent's module returns the keys its payload carries
+        "gemini" => crate::gemini::meta(data),
+        "grok" => crate::grok::meta(data),
+        "hermes" => crate::hermes::meta(data),
+        "pi" => crate::pi_agent::meta(data),
         _ => Map::new(),
     }
 }
@@ -276,12 +269,12 @@ fn beat_file(session: &str) -> PathBuf {
 }
 
 /// Is a turn open? The marker file exists and some hook touched it recently.
-fn turn_open(session: &str) -> bool {
+pub fn turn_open(session: &str) -> bool {
     std::fs::metadata(beat_file(session)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(false, |age| age < STALL_AFTER)
 }
 
 /// A hook fired during an open turn: the marker's modification time is the "last seen" clock.
-fn touch_turn(session: &str) {
+pub fn touch_turn(session: &str) {
     let file = beat_file(session);
     if let Ok(token) = std::fs::read_to_string(&file) {
         let _ = waitplay_core::paths::write_atomic(&file, token.as_bytes());
@@ -322,7 +315,7 @@ pub fn run_beat(p: &Profile, args: &[String]) {
 // ── running a hook ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// The turn begins: remember it, keep the bridge informed while the agent is quiet, and let the app open the entertainment window.
-fn begin_turn(p: &Profile, session: &str) -> i64 {
+pub fn begin_turn(p: &Profile, session: &str) -> i64 {
     let prompt_time = now_ms();
     signals::clear_dismissal(session);
     open_turn(p, session, prompt_time);
@@ -332,14 +325,19 @@ fn begin_turn(p: &Profile, session: &str) -> i64 {
     prompt_time
 }
 
-fn finish_turn(session: &str) {
+pub fn finish_turn(session: &str) {
     close_turn(session);
     signals::clear_dismissal(session);
 }
 
 pub fn execute(p: &Profile, data: &Value) {
     let session = session_for(p, data);
-    match classify(p, data) {
+    let plan = classify(p, data);
+    // Open Island's `handleGrokHook` ignores everything but SessionStart for a session that has ended
+    if p.cmd == "grok" && !crate::grok::admit(&session, &plan) {
+        return;
+    }
+    match plan {
         Plan::SessionStart => post(p, &session, "session_started", data, Map::new()),
         Plan::Start { prompt } => {
             let prompt_time = begin_turn(p, &session);
@@ -388,6 +386,13 @@ pub fn execute(p: &Profile, data: &Value) {
             post(p, &session, "session_ended", data, Map::new());
         }
         Plan::Permission => run_permission(p, &session, data),
+        Plan::Note => {
+            if turn_open(&session) {
+                touch_turn(&session);
+            }
+            // `passive`: the bridge adds the words to the record without waking a session that is not working
+            post(p, &session, "task_running", data, obj(vec![("passive", Value::Bool(true))]));
+        }
         Plan::Ignore => {}
     }
 }
@@ -401,7 +406,7 @@ pub fn parse_stdin(input: &str) -> Value {
 }
 
 /// Reads all of stdin, giving up after `limit`.
-fn read_stdin_with_timeout(limit: Duration) -> Option<String> {
+pub fn read_stdin_with_timeout(limit: Duration) -> Option<String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -416,7 +421,12 @@ pub fn run(p: &Profile, args: &[String]) {
         return run_beat(p, &args[1..]);
     }
     let Some(input) = read_stdin_with_timeout(Duration::from_millis(1000)) else { return };
-    execute(p, &parse_stdin(&input));
+    let data = parse_stdin(&input);
+    // `OPEN_ISLAND_HOOK_DEBUG=1`: the payload as decoded goes to stderr (never stdout: the agents read stdout as an answer)
+    if p.cmd == "hermes" && ["WAITPLAY_HOOK_DEBUG", "OPEN_ISLAND_HOOK_DEBUG"].iter().any(|k| std::env::var(k).as_deref() == Ok("1")) {
+        eprintln!("{}", data);
+    }
+    execute(p, &data);
 }
 
 // ── approve from the widget (Qwen Code) ──────────────────────────────────────────────────────────────────────────────────
@@ -506,15 +516,14 @@ mod tests {
     fn gemini_events() {
         let g = p("gemini");
         assert_eq!(classify(g, &json!({"hook_event_name":"SessionStart","session_id":"s","cwd":"/w","source":"startup"})), Plan::SessionStart);
-        assert_eq!(classify(g, &json!({"hook_event_name":"SessionStart","source":"compact"})), Plan::Ignore);
+        // Open Island's `handleGeminiHook` turns every SessionStart into `sessionStarted`, whatever its source
+        assert_eq!(classify(g, &json!({"hook_event_name":"SessionStart","source":"compact"})), Plan::SessionStart);
         assert_eq!(classify(g, &json!({"hook_event_name":"BeforeAgent","prompt":"fix the build"})), Plan::Start { prompt: "fix the build".into() });
         assert_eq!(classify(g, &json!({"hook_event_name":"BeforeTool","tool_name":"run_shell_command"})), Plan::Working { tool: Some("run_shell_command".into()), opens_turn: true });
         assert_eq!(classify(g, &json!({"hook_event_name":"AfterTool","tool_name":"read_file"})), Plan::Working { tool: Some("read_file".into()), opens_turn: false });
         assert_eq!(classify(g, &json!({"hook_event_name":"AfterAgent","prompt_response":"done"})), Plan::Stop);
-        assert_eq!(
-            classify(g, &json!({"hook_event_name":"Notification","notification_type":"ToolPermission","message":"Please approve running ls"})),
-            Plan::Waiting { prompt: "Please approve running ls".into() }
-        );
+        // a permission Notification is only words in Open Island (`activityUpdated`, phase kept): nothing tells the session the user answered
+        assert_eq!(classify(g, &json!({"hook_event_name":"Notification","notification_type":"ToolPermission","message":"Please approve running ls"})), Plan::Note);
         assert_eq!(classify(g, &json!({"hook_event_name":"SessionEnd","reason":"exit"})), Plan::End);
         assert_eq!(classify(g, &json!({"hook_event_name":"PreCompress"})), Plan::Ignore);
     }
@@ -535,7 +544,9 @@ mod tests {
 
     #[test]
     fn agents_without_a_decision_hook_ignore_permission_requests() {
-        assert_eq!(classify(p("codebuddy"), &json!({"hook_event_name":"PermissionRequest","tool_name":"Bash"})), Plan::Ignore);
+        // CodeBuddy runs Claude Code's hooks (its PermissionRequest reads a decision); Kimi, Hermes and Gemini have no decision hook
+        assert_eq!(classify(p("codebuddy"), &json!({"hook_event_name":"PermissionRequest","tool_name":"Bash"})), Plan::Permission);
+        assert_eq!(classify(p("kimi"), &json!({"hook_event_name":"PermissionRequest","tool_name":"Bash"})), Plan::Ignore);
         assert_eq!(classify(p("gemini"), &json!({"hook_event_name":"PermissionRequest"})), Plan::Ignore);
     }
 
@@ -567,23 +578,13 @@ mod tests {
     }
 
     #[test]
-    fn hermes_events() {
+    fn hermes_events_are_classified_by_the_hermes_module() {
+        // the full decoding (summaries, clarify / approval cards, on_session_end semantics) is tested in `hermes.rs`
         let h = p("hermes");
-        assert_eq!(classify(h, &json!({"hook_event_name":"on_session_start","session_id":"20260101_120000_ab12cd","extra":{"model":"hermes-4","platform":"cli"}})), Plan::SessionStart);
-        assert_eq!(classify(h, &json!({"hook_event_name":"pre_api_request","extra":{}})), Plan::Working { tool: None, opens_turn: true });
-        assert_eq!(classify(h, &json!({"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"ls"}})), Plan::Working { tool: Some("terminal".into()), opens_turn: true });
-        assert_eq!(
-            classify(h, &json!({"hook_event_name":"pre_tool_call","tool_name":"clarify","tool_input":{"questions":[{"question":"Which database?","header":"DB","options":[{"label":"pg"}]}]}})),
-            Plan::Waiting { prompt: "Which database?".into() }
-        );
-        assert_eq!(classify(h, &json!({"hook_event_name":"pre_tool_call","tool_name":"clarify","tool_input":null})), Plan::Waiting { prompt: "Hermes has a question for you".into() });
-        assert_eq!(
-            classify(h, &json!({"hook_event_name":"pre_approval_request","tool_name":"terminal","extra":{"command":"rm -rf build","description":"dangerous"}})),
-            Plan::Waiting { prompt: "Hermes needs your approval: rm -rf build".into() }
-        );
+        assert_eq!(classify(h, &json!({"hook_event_name":"on_session_start","session_id":"20260101_120000_ab12cd","extra":{"model":"hermes-4","platform":"cli"}})), Plan::Working { tool: None, opens_turn: true });
         assert_eq!(classify(h, &json!({"hook_event_name":"post_llm_call","extra":{"assistant_response":"ok"}})), Plan::Stop);
-        assert_eq!(classify(h, &json!({"hook_event_name":"subagent_stop","extra":{"child_role":"leaf"}})), Plan::Working { tool: None, opens_turn: false });
-        assert_eq!(classify(h, &json!({"hook_event_name":"on_session_end"})), Plan::End);
+        assert_eq!(classify(h, &json!({"hook_event_name":"on_session_end"})), Plan::Cancel);
+        assert_eq!(classify(h, &json!({"hook_event_name":"Stop"})), Plan::Ignore, "another agent's event name is not a Hermes event");
         assert_eq!(model_of(&json!({"extra":{"model":"hermes-4"}})).as_deref(), Some("hermes-4"));
     }
 

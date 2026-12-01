@@ -2,7 +2,8 @@
 //!
 //! Hooks (short-lived, read their input, talk to the bridge once, always exit 0, never block the agent):
 //!   claude-code <start|tool|tool_done|stop|notify|end|beat>      Claude Code hook (JSON on stdin)
-//!   cursor|antigravity <start|tool|stop> [a] [b]  IDE hooks
+//!   cursor                                        Cursor hooks (hooks.json; JSON on stdin; <start|tool|stop> [a] [b] is the older form)
+//!   antigravity <start|tool|stop> [a] [b]         Antigravity IDE hooks
 //!   codex-hook                                    Codex hook (hooks.json; JSON on stdin)
 //!   codex-notify [codex args...]                  Codex `notify` turn-end hook
 //!   statusline                                    Claude Code status line command (keeps its rate-limit numbers for the app)
@@ -20,14 +21,21 @@
 //!   setup <install|uninstall|status|list> [agent]  connect or disconnect an agent from the command line (see `setup.rs`)
 
 mod agents;
+mod gemini;
+mod grok;
+mod hermes;
+mod pi_agent;
 mod claude;
 mod cline;
 mod codex;
 mod codex_app_server;
 mod codex_rollout;
 mod common;
+mod cursor;
 mod env;
 mod ide;
+#[cfg(test)]
+mod kimi_zcode;
 mod mcp;
 mod omp;
 mod opencode;
@@ -40,7 +48,7 @@ const USAGE: &str = "Usage: waitplay-hook <command> [args]
 
 Hooks:
   claude-code <start|tool|tool_done|stop|notify|end|beat>
-  cursor <start|tool|stop> [model|tool] [task]
+  cursor                   (Cursor hooks.json command; hook JSON on stdin; also <start|tool|stop> [model|tool] [task])
   antigravity <start|tool|stop> [model|tool] [task]
   codex-hook [beat ...]    (Codex hooks.json command; hook JSON on stdin)
   codex-notify [args...]
@@ -78,7 +86,7 @@ fn main() {
         "setup" => std::process::exit(setup::run(rest)),
         "statusline" => statusline::run(),
         "claude-code" => claude::run(rest),
-        "cursor" => ide::run(&ide::CURSOR, rest),
+        "cursor" => cursor::run(rest),
         "antigravity" => ide::run(&ide::ANTIGRAVITY, rest),
         "codex-hook" => codex::run_hook(rest),
         "codex-notify" => codex::run_notify(rest),
@@ -104,12 +112,14 @@ fn main() {
 /// by turning it into the command word of the same agent.
 fn source_spelling(args: &mut Vec<String>) {
     let Some(at) = args.iter().position(|a| a == "--source") else { return };
-    let Some(source) = args.get(at + 1).cloned() else { return };
-    args.drain(at..=at + 1);
+    // Open Island: a missing or unknown source is a Codex hook (`HookSource(rawValue:) ?? .codex`)
+    let source = args.get(at + 1).cloned().unwrap_or_default();
+    args.drain(at..=(at + 1).min(args.len() - 1));
     let cmd = match source.as_str() {
         "claude" => "claude-code",
-        "codex" => "codex-hook",
-        other => other,
+        "cursor" | "antigravity" => source.as_str(),
+        other if agents::profile(other).is_some() => other,
+        _ => "codex-hook",
     };
     args.insert(0, cmd.to_string());
 }
