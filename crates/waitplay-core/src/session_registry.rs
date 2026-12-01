@@ -325,4 +325,29 @@ mod tests {
         assert_eq!(load(&path), recs);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // OpenCodeSessionRegistryTests.saveAndLoad
+    #[test]
+    fn an_opencode_record_keeps_its_metadata_through_the_file() {
+        let dir = std::env::temp_dir().join(format!("waitplay-registry-opencode-{}", std::process::id()));
+        let path = dir.join("opencode-session-registry.json");
+        let mut s = session("opencode-1", AgentTool::OpenCode, 5_000);
+        s.summary = "Testing OpenCode persistence".into();
+        s.attachment_state = SessionAttachmentState::Attached;
+        s.open_code_metadata = Some(OpenCodeSessionMetadata { initial_user_prompt: Some("Hello".into()), model: Some("gpt-4".into()), ..OpenCodeSessionMetadata::default() });
+        save(&path, &[TrackedSessionRecord::from_session(&s)]).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].session_id, "opencode-1");
+        assert_eq!(loaded[0].open_code_metadata.as_ref().and_then(|m| m.initial_user_prompt.as_deref()), Some("Hello"));
+        assert_eq!(loaded[0].session().open_code_metadata, s.open_code_metadata);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // OpenCodeSessionRegistryTests.loadEmpty
+    #[test]
+    fn a_missing_opencode_registry_loads_empty() {
+        let path = std::env::temp_dir().join(format!("waitplay-registry-missing-{}", std::process::id())).join("opencode-session-registry.json");
+        assert!(load(&path).is_empty());
+    }
 }

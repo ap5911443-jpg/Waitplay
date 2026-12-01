@@ -3,7 +3,8 @@
 //!
 //! * Claude Code: hooks in `%USERPROFILE%\.claude\settings.json` (installed and removed here, idempotently, preserving everything
 //!   else). Hooks written by the earlier Node-based integration (`waitplay-hook.cjs`) are recognised as Vibe Play's own and replaced.
-//! * OpenCode, Codex, OMP, Cline: a watcher (`waitplay-hook <agent>-watch`) that Vibe Play runs while the agent is present.
+//! * Codex, OMP, Cline: a watcher (`waitplay-hook <agent>-watch`) that Vibe Play runs while the agent is present.
+//! * OpenCode: a plugin written into OpenCode's configuration (`agent_hooks`), plus the same kind of watcher until the plugin runs.
 //! * Cursor, Antigravity: IDE hooks the user wires up by hand (instructions shown in Settings).
 //! * Gemini CLI, Qwen Code, Kimi CLI, Grok Build, Hermes Agent, Factory, CodeBuddy, ZCode, Pi: hooks or an extension written into the
 //!   agent's own configuration (`agent_hooks`).
@@ -22,6 +23,10 @@ pub enum Kind {
     /// Codex: hooks and the `hooks` feature flag written by Vibe Play (`codex_install`), plus the rollout watcher `waitplay-hook <command>`
     /// that Vibe Play supervises (the hooks add approve and deny, the watcher follows what a turn is doing).
     CodexHooks(&'static str),
+    /// OpenCode: a plugin that Vibe Play writes into the agent's own configuration (`agent_hooks`) and that reports and answers
+    /// permissions itself, plus the database watcher `waitplay-hook <command>` that Vibe Play supervises and that stands down while
+    /// the plugin runs.
+    PluginHooks(&'static str),
     /// Hooks, a config entry or an extension that Vibe Play writes for the agent (see `agent_hooks`).
     Hooks,
 }
@@ -36,7 +41,7 @@ pub struct AgentSpec {
 
 pub const AGENTS: [AgentSpec; 17] = [
     AgentSpec { id: "claude-code", name: "Claude Code", detect: &[".claude"], kind: Kind::ClaudeHooks },
-    AgentSpec { id: "opencode", name: "OpenCode", detect: &[".local/share/opencode", ".config/opencode"], kind: Kind::Watcher("opencode-watch") },
+    AgentSpec { id: "opencode", name: "OpenCode", detect: &[".local/share/opencode", ".config/opencode"], kind: Kind::PluginHooks("opencode-watch") },
     AgentSpec { id: "codex", name: "Codex", detect: &[".codex"], kind: Kind::CodexHooks("codex-watch") },
     AgentSpec { id: "omp", name: "OMP", detect: &[".omp"], kind: Kind::Watcher("omp-watch") },
     AgentSpec { id: "cline", name: "Cline", detect: &[".cline"], kind: Kind::Watcher("cline-watch") },
@@ -68,7 +73,7 @@ impl Kind {
     /// The `waitplay-hook` command of the watcher this agent keeps while it is on.
     pub fn watcher_command(self) -> Option<&'static str> {
         match self {
-            Kind::Watcher(cmd) | Kind::CodexHooks(cmd) => Some(cmd),
+            Kind::Watcher(cmd) | Kind::CodexHooks(cmd) | Kind::PluginHooks(cmd) => Some(cmd),
             _ => None,
         }
     }
@@ -386,10 +391,10 @@ mod tests {
         for a in waitplay_core::AgentType::ALL {
             assert!(spec(a.as_str()).is_some(), "{} has no row in the agents table", a.as_str());
         }
-        for a in AGENTS.iter().filter(|a| a.kind == Kind::Hooks) {
+        for a in AGENTS.iter().filter(|a| a.kind == Kind::Hooks || matches!(a.kind, Kind::PluginHooks(_))) {
             assert!(crate::agent_hooks::handles(a.id), "{} has no installer", a.id);
         }
-        assert_eq!(AGENTS.iter().filter(|a| a.kind == Kind::Hooks).count(), crate::agent_hooks::IDS.len());
+        assert_eq!(AGENTS.iter().filter(|a| a.kind == Kind::Hooks || matches!(a.kind, Kind::PluginHooks(_))).count(), crate::agent_hooks::IDS.len());
         let home = scratch("h");
         std::fs::create_dir_all(home.join(".gemini")).unwrap();
         std::fs::create_dir_all(home.join("AppData/Local/hermes")).unwrap();
@@ -403,6 +408,8 @@ mod tests {
     fn codex_is_connected_through_hooks_and_keeps_its_watcher() {
         let c = spec("codex").unwrap();
         assert_eq!(c.kind, Kind::CodexHooks("codex-watch"));
+        assert_eq!(spec("opencode").unwrap().kind, Kind::PluginHooks("opencode-watch"));
+        assert_eq!(spec("opencode").unwrap().kind.watcher_command(), Some("opencode-watch"));
         assert_eq!(c.kind.watcher_command(), Some("codex-watch"));
         assert_eq!(spec("omp").unwrap().kind.watcher_command(), Some("omp-watch"));
         assert_eq!(spec("gemini").unwrap().kind.watcher_command(), None);

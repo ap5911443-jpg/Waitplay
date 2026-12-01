@@ -1,4 +1,4 @@
-//! `waitplay-hook <gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi>`: one hook for every agent that runs a command with a
+//! `waitplay-hook <gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi|omp>`: one hook for every agent that runs a command with a
 //! JSON event on stdin. The agents name their events differently (`BeforeAgent`, `UserPromptSubmit`, `on_session_start`,
 //! `post_llm_call`, ...); [`classify`] maps every one of them onto the same few things the widget cares about, and [`execute`]
 //! turns that into bridge events (session_started, task_started, task_running, waiting_for_input, task_completed, task_failed,
@@ -33,16 +33,17 @@ pub struct Profile {
     pub claude_format: bool,
 }
 
-pub const PROFILES: [Profile; 10] = [
+pub const PROFILES: [Profile; 11] = [
     Profile { cmd: "gemini", name: "Gemini CLI", approvals: false, idle_cancels: false, claude_format: false },
     Profile { cmd: "qwen", name: "Qwen Code", approvals: true, idle_cancels: false, claude_format: true },
     Profile { cmd: "kimi", name: "Kimi CLI", approvals: false, idle_cancels: false, claude_format: true },
-    Profile { cmd: "grok", name: "Grok Build", approvals: false, idle_cancels: true, claude_format: false },
+    Profile { cmd: "grok", name: "Grok Build", approvals: false, idle_cancels: false, claude_format: false },
     Profile { cmd: "hermes", name: "Hermes Agent", approvals: false, idle_cancels: false, claude_format: false },
     Profile { cmd: "factory", name: "Factory", approvals: false, idle_cancels: true, claude_format: true },
     Profile { cmd: "codebuddy", name: "CodeBuddy", approvals: true, idle_cancels: false, claude_format: true },
     Profile { cmd: "zcode", name: "ZCode", approvals: false, idle_cancels: false, claude_format: true },
     Profile { cmd: "pi", name: "Pi", approvals: false, idle_cancels: false, claude_format: false },
+    Profile { cmd: "omp", name: "Oh My Pi", approvals: false, idle_cancels: false, claude_format: false },
     Profile { cmd: "qoder", name: "Qoder", approvals: true, idle_cancels: false, claude_format: true },
 ];
 
@@ -78,6 +79,8 @@ pub enum Plan {
     /// A report that only adds to what the session record says (a notification, a late tool result): it never changes the status
     /// of a session that is not working, and keeps a working one working (Open Island's `activityUpdated`).
     Note,
+    /// The agent's own "still here" report (Open Island's `sessionHeartbeat`): it keeps a session alive and never changes its status.
+    Heartbeat,
     Ignore,
 }
 
@@ -128,7 +131,7 @@ pub fn classify(p: &Profile, data: &Value) -> Plan {
         "gemini" => crate::gemini::classify(data),
         "grok" => crate::grok::classify(data),
         "hermes" => crate::hermes::classify(data),
-        "pi" => crate::pi_agent::classify(data),
+        "pi" | "omp" => crate::pi_agent::classify(p.cmd, data),
         _ => None,
     };
     if let Some(plan) = own {
@@ -151,13 +154,7 @@ pub fn classify(p: &Profile, data: &Value) -> Plan {
             Plan::Working { tool: tool(), opens_turn: false }
         }
         "permissionrequest" if p.approvals => Plan::Permission,
-        "stop" | "afteragent" | "postllmcall" => {
-            // Grok also reports the end of a model step; only `end_turn` (or no reason at all) ends the turn
-            match text(data, "reason") {
-                Some(r) if p.cmd == "grok" && r != "end_turn" => Plan::Working { tool: None, opens_turn: false },
-                _ => Plan::Stop,
-            }
-        }
+        "stop" | "afteragent" | "postllmcall" => Plan::Stop,
         "stopfailure" => Plan::Fail { error: text(data, "error").or_else(|| text(data, "message")).map(|e| clip(e, 200)).unwrap_or_else(|| format!("{} stopped with an error", p.name)) },
         "stopcancelled" | "interrupt" => Plan::Cancel,
         "notification" => {
@@ -235,7 +232,7 @@ pub fn meta_for(p: &Profile, data: &Value) -> Map<String, Value> {
         "gemini" => crate::gemini::meta(data),
         "grok" => crate::grok::meta(data),
         "hermes" => crate::hermes::meta(data),
-        "pi" => crate::pi_agent::meta(data),
+        "pi" | "omp" => crate::pi_agent::meta(p.cmd, data),
         _ => Map::new(),
     }
 }
@@ -333,8 +330,13 @@ pub fn finish_turn(session: &str) {
 pub fn execute(p: &Profile, data: &Value) {
     let session = session_for(p, data);
     let plan = classify(p, data);
-    // Open Island's `handleGrokHook` ignores everything but SessionStart for a session that has ended
-    if p.cmd == "grok" && !crate::grok::admit(&session, &plan) {
+    // Open Island's `handleGrokHook` ignores everything but SessionStart for a session that has ended; `handlePiHook` ignores a heartbeat
+    let admitted = match p.cmd {
+        "grok" => crate::grok::admit(&session, &plan),
+        "pi" | "omp" => crate::pi_agent::admit(&session, &plan),
+        _ => true,
+    };
+    if !admitted {
         return;
     }
     match plan {
@@ -393,6 +395,8 @@ pub fn execute(p: &Profile, data: &Value) {
             // `passive`: the bridge adds the words to the record without waking a session that is not working
             post(p, &session, "task_running", data, obj(vec![("passive", Value::Bool(true))]));
         }
+        // the bridge's own silence watchdog is fed by the agent's report; the turn marker is not (a heartbeat is no hook of a turn)
+        Plan::Heartbeat => post(p, &session, "heartbeat", data, Map::new()),
         Plan::Ignore => {}
     }
 }
@@ -509,7 +513,7 @@ mod tests {
         for pr in &PROFILES {
             assert!(waitplay_core::AgentType::parse(pr.cmd).is_some(), "{} is not a protocol agent", pr.cmd);
         }
-        assert_eq!(PROFILES.len() + 7, waitplay_core::AgentType::ALL.len());
+        assert_eq!(PROFILES.len() + 6, waitplay_core::AgentType::ALL.len());
     }
 
     #[test]
@@ -569,9 +573,9 @@ mod tests {
         assert_eq!(classify(g, &json!({"hookEventName":"preToolUse","toolName":"edit"})), Plan::Working { tool: Some("edit".into()), opens_turn: true });
         assert_eq!(classify(g, &json!({"hookEventName":"Stop","reason":"end_turn"})), Plan::Stop);
         assert_eq!(classify(g, &json!({"hookEventName":"Stop"})), Plan::Stop);
-        assert_eq!(classify(g, &json!({"hookEventName":"Stop","reason":"tool_use"})), Plan::Working { tool: None, opens_turn: false });
+        assert_eq!(classify(g, &json!({"hookEventName":"Stop","reason":"shutdown"})), Plan::Note);
         assert_eq!(classify(g, &json!({"hookEventName":"StopCancelled","reason":"user_interrupt","cancelledBy":"user"})), Plan::Cancel);
-        assert_eq!(classify(g, &json!({"hookEventName":"StopFailure","error":"boom"})), Plan::Fail { error: "boom".into() });
+        assert_eq!(classify(g, &json!({"hookEventName":"StopFailure","error":"boom"})), Plan::Fail { error: "Grok turn failed: boom".into() });
         assert_eq!(classify(g, &json!({"hookEventName":"Notification","notificationType":"idle_prompt"})), Plan::Cancel);
         assert_eq!(classify(g, &json!({"hookEventName":"SessionEnd"})), Plan::End);
         assert_eq!(cwd_of(&json!({"workspaceRoot":"/w"})).as_deref(), Some("/w"));

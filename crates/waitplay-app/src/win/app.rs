@@ -992,6 +992,14 @@ impl App {
                         self.settings.watchers.iter().any(|w| w == a.id),
                         self.supervisor.watcher_error(a.id).as_deref(),
                     ),
+                    integrations::Kind::PluginHooks(_) => crate::agent_hooks::opencode_integration_json(
+                        detected,
+                        &h,
+                        &hook_exe,
+                        "PC",
+                        self.settings.watchers.iter().any(|w| w == a.id),
+                        self.supervisor.watcher_error(a.id).as_deref(),
+                    ),
                     integrations::Kind::Watcher(_) => {
                         let on = self.settings.watchers.iter().any(|w| w == a.id);
                         if !detected {
@@ -1976,6 +1984,18 @@ impl App {
             integrations::Kind::CodexHooks(_) => {
                 // connecting Codex means its hooks (approve and deny) and its watcher (turns); disconnecting removes both
                 crate::codex_install::apply(&home(), install, &paths::sibling_exe("waitplay-hook")).and_then(|()| {
+                    let mut list = self.settings.watchers.clone();
+                    list.retain(|w| w != id);
+                    if install {
+                        list.push(id.to_string());
+                    }
+                    self.settings.watchers = list;
+                    self.settings.save().map_err(|e| e.to_string())
+                })
+            }
+            integrations::Kind::PluginHooks(_) => {
+                // connecting OpenCode means its plugin (reports, approve, deny, answer) and its watcher (until the plugin runs); disconnecting removes both
+                crate::agent_hooks::apply(id, install, &home(), &paths::sibling_exe("waitplay-hook")).and_then(|()| {
                     let mut list = self.settings.watchers.clone();
                     list.retain(|w| w != id);
                     if install {

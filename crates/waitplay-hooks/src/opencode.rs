@@ -265,8 +265,27 @@ impl OpencodeWatcher {
     }
 }
 
+impl OpencodeWatcher {
+    /// The plugin is reporting: everything the database gains meanwhile is the plugin's, so the next poll starts after it.
+    fn fast_forward(&mut self) {
+        let Some(conn) = self.conn.as_ref() else { return };
+        let newest = |table: &str| conn.query_row(&format!("SELECT MAX(time_created) FROM {}", table), [], |r| r.get::<_, Option<i64>>(0)).ok().flatten();
+        if let Some(t) = newest("message") {
+            self.last_message_time = self.last_message_time.max(t);
+        }
+        if let Some(t) = newest("part") {
+            self.last_part_time = self.last_part_time.max(t);
+        }
+    }
+}
+
 impl Watcher for OpencodeWatcher {
     fn poll(&mut self, env: &mut dyn Env) {
+        // the plugin reports every turn itself: following the database as well would count each one twice
+        if plugin_is_running(env.now_ms()) {
+            self.fast_forward();
+            return;
+        }
         if self.conn.is_none() {
             if self.db_path.is_file() {
                 self.connect(env);
@@ -296,6 +315,48 @@ impl Watcher for OpencodeWatcher {
 
 pub fn db_path() -> PathBuf {
     common::env_path_or("WAITPLAY_OPENCODE_DB", || common::home_dir().join(".local").join("share").join("opencode").join("opencode.db"))
+}
+
+// ── the plugin and the watcher ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The file the plugin rewrites every 15 s while OpenCode runs it (`MARKER_FILE` of the plugin).
+const PLUGIN_MARKER: &str = ".waitplay-opencode-plugin";
+/// Three missed rewrites: the plugin is gone (OpenCode closed, or crashed) and the watcher follows the database again.
+const PLUGIN_FRESH_MS: i64 = 45_000;
+
+/// Is the marker's text (`{"pid":N,"at":MS}`) a sign of life at `now`?
+fn marker_is_fresh(text: &str, now: i64) -> bool {
+    serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("at").and_then(Value::as_i64)).map_or(false, |at| now - at <= PLUGIN_FRESH_MS && at - now <= PLUGIN_FRESH_MS)
+}
+
+/// The plugin writes its marker into every temp folder a runtime may call "the" one (`TMPDIR`, `TMP`, `TEMP`); any fresh one counts.
+fn plugin_is_running(now: i64) -> bool {
+    let mut dirs: Vec<PathBuf> = ["TMPDIR", "TMP", "TEMP"].iter().filter_map(|k| std::env::var_os(k)).filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("waitplay")).collect();
+    dirs.push(waitplay_core::paths::signal_dir());
+    dirs.iter().any(|d| std::fs::read_to_string(d.join(PLUGIN_MARKER)).map_or(false, |t| marker_is_fresh(&t, now)))
+}
+
+/// `waitplay-hook opencode-turn <start|end> --session=ID [--promptTime=MS] [--parentPid=PID]`: what the plugin cannot do from inside
+/// OpenCode. A turn that starts opens the companion window (unless Vibe Play is off or the window was dismissed for this prompt); a turn
+/// that ends closes it.
+pub fn run_turn(args: &[String]) {
+    let arg = |k: &str| args.iter().skip(1).find_map(|a| a.strip_prefix(&format!("--{}=", k))).map(str::to_string);
+    let Some(session) = arg("session").filter(|s| !s.is_empty()) else { return };
+    match args.first().map(String::as_str) {
+        Some("start") => {
+            waitplay_core::signals::clear_dismissal(&session);
+            if waitplay_core::state::is_enabled() && !waitplay_core::signals::is_prompt_dismissed(&session) {
+                // OpenCode 2 runs its plugins in a shared background service: the plugin has no terminal process of its own to name
+                let parent_pid = arg("parentPid").and_then(|p| p.parse().ok()).unwrap_or(0);
+                common::spawn_app(&PopRequest { session, terminal: None, prompt_time: arg("promptTime").and_then(|p| p.parse().ok()), parent_pid });
+            }
+        }
+        Some("end") => {
+            waitplay_core::signals::write_close_signal(&session);
+            waitplay_core::signals::clear_dismissal(&session);
+        }
+        _ => {}
+    }
 }
 
 pub fn run_watch() -> ! {
@@ -436,5 +497,60 @@ mod tests {
         drop(w);
         drop(rw);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plugins_marker_is_fresh_for_three_rewrites() {
+        let now = 1_000_000;
+        assert!(marker_is_fresh(&format!("{{\"pid\":42,\"at\":{}}}", now - 15_000), now));
+        assert!(marker_is_fresh(&format!("{{\"pid\":42,\"at\":{}}}", now - 45_000), now));
+        assert!(!marker_is_fresh(&format!("{{\"pid\":42,\"at\":{}}}", now - 45_001), now), "OpenCode is gone: the watcher follows the database again");
+        // a clock far in the future is no sign of life either
+        assert!(!marker_is_fresh(&format!("{{\"pid\":42,\"at\":{}}}", now + 3_600_000), now));
+        assert!(!marker_is_fresh("", now));
+        assert!(!marker_is_fresh("{\"pid\":42}", now));
+        assert!(!marker_is_fresh("not json", now));
+    }
+
+    #[test]
+    fn while_the_plugin_reports_the_watcher_skips_what_the_database_gains() {
+        let dir = std::env::temp_dir().join(format!("waitplay-opencode-ff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opencode.db");
+        let _ = std::fs::remove_file(&path);
+        let rw = Connection::open(&path).unwrap();
+        rw.execute_batch(
+            "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+             CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+             CREATE TABLE session (id TEXT, model TEXT, time_updated INTEGER);
+             INSERT INTO message VALUES ('m0', 's', 100, 100, '{\"role\":\"user\"}');
+             INSERT INTO part VALUES ('p0', 'm0', 's', 100, 100, '{\"type\":\"text\",\"text\":\"hi\"}');",
+        )
+        .unwrap();
+        let mut env = MockEnv::new();
+        let mut w = OpencodeWatcher::new(path.clone());
+        w.fast_forward(); // not connected yet: nothing to do
+        w.poll(&mut env); // baseline
+        rw.execute_batch(
+            "INSERT INTO message VALUES ('m1', 's', 200, 200, '{\"role\":\"user\"}');
+             INSERT INTO part VALUES ('p1', 'm1', 's', 250, 250, '{\"type\":\"tool\",\"tool\":\"read\"}');",
+        )
+        .unwrap();
+        w.fast_forward();
+        assert_eq!((w.last_message_time, w.last_part_time), (200, 250));
+        w.poll(&mut env);
+        assert!(env.posts.is_empty(), "what the plugin already reported is not replayed when it goes away");
+        drop(w);
+        drop(rw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_turn_command_ignores_what_it_does_not_know() {
+        // no session, an unknown action, no action: nothing happens and nothing panics
+        run_turn(&[]);
+        run_turn(&["start".to_string()]);
+        run_turn(&["bogus".to_string(), "--session=opencode-turn-test".to_string()]);
+        run_turn(&["end".to_string(), "--session=".to_string()]);
     }
 }

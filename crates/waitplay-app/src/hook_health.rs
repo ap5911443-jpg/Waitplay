@@ -61,7 +61,7 @@ fn config_of(spec: &integ::AgentSpec, home: &Path, exe: &Path) -> (Config, Optio
             integ::ClaudeState::Outdated => (Config::Outdated, None),
             integ::ClaudeState::Error(e) => (Config::Invalid, Some(e)),
         },
-        integ::Kind::Hooks => match crate::agent_hooks::state(spec.id, home, exe) {
+        integ::Kind::Hooks | integ::Kind::PluginHooks(_) => match crate::agent_hooks::state(spec.id, home, exe) {
             State::NotConfigured => (Config::NotConfigured, None),
             State::Configured => (Config::Configured, None),
             State::Outdated => (Config::Outdated, None),
@@ -79,7 +79,7 @@ fn config_of(spec: &integ::AgentSpec, home: &Path, exe: &Path) -> (Config, Optio
 
 fn mode_of(spec: &integ::AgentSpec) -> Mode {
     match spec.kind {
-        integ::Kind::ClaudeHooks | integ::Kind::Hooks | integ::Kind::CodexHooks(_) => Mode::Hooks,
+        integ::Kind::ClaudeHooks | integ::Kind::Hooks | integ::Kind::CodexHooks(_) | integ::Kind::PluginHooks(_) => Mode::Hooks,
         integ::Kind::Watcher(_) => Mode::Watcher,
         _ => Mode::Manual,
     }

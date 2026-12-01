@@ -15,6 +15,7 @@
 //! | pi          | `~/.pi/agent/extensions/waitplay.ts`                 | a small extension that runs the hook program    |
 //! | omp         | `~/.omp/agent/extensions/waitplay.ts`                | the same extension for Oh My Pi                 |
 //! | cursor      | `~/.cursor/hooks.json`                               | six `{"command": ...}` events, no matcher       |
+//! | opencode    | `~/.config/opencode/plugins/waitplay.js`             | a plugin listed in `config.json` (`plugin`)     |
 //!
 //! Every installer is idempotent, keeps everything the user wrote, remembers its own entries by the hook program's name and the
 //! agent argument (so an app that moved is recognised and updated), and never overwrites a file it cannot read: the first rewrite of
@@ -25,6 +26,7 @@ mod factory;
 mod hermes;
 mod kimi;
 pub mod manifest;
+mod opencode;
 mod pi;
 mod zcode;
 
@@ -32,6 +34,8 @@ use cursor::*;
 use factory::*;
 use hermes::*;
 use kimi::*;
+use opencode::*;
+pub use opencode::{opencode_integration_json, OPENCODE_PLUGIN_FILE};
 use pi::*;
 pub use pi::extension_installed;
 use zcode::*;
@@ -146,7 +150,7 @@ const KIMI: [Ev; 6] = [
 const HERMES: [&str; 7] = ["on_session_start", "on_session_end", "post_llm_call", "subagent_stop", "pre_tool_call", "pre_approval_request", "pre_api_request"];
 
 /// Agents this module connects.
-pub const IDS: [&str; 10] = ["gemini", "qwen", "kimi", "grok", "hermes", "factory", "codebuddy", "zcode", "pi", "qoder"];
+pub const IDS: [&str; 11] = ["gemini", "qwen", "kimi", "grok", "hermes", "factory", "codebuddy", "zcode", "pi", "qoder", "opencode"];
 
 pub fn handles(id: &str) -> bool {
     IDS.contains(&id)
@@ -160,6 +164,7 @@ pub fn note(id: &str) -> &'static str {
         "codebuddy" => " CodeBuddy may ask you to review the new hooks in its /hooks panel.",
         "qoder" => " Restart Qoder if it is already running.",
         "pi" => " Restart Pi to load it.",
+        "opencode" => " Restart OpenCode to load it. Approve, deny and answer from the island.",
         "omp" => " Restart Oh My Pi to load it.",
         _ => " Restart the agent if it is already running.",
     }
@@ -495,6 +500,7 @@ pub fn locations(id: &str, home: &Path) -> Vec<PathBuf> {
         "hermes" => vec![hermes_config(home)],
         "cursor" => vec![cursor_hooks_file(home)],
         "pi" | "omp" => vec![pi_location(id, home)],
+        "opencode" => vec![opencode_location(home)],
         _ => Vec::new(),
     }
 }
@@ -517,7 +523,7 @@ fn worst(states: Vec<State>) -> State {
 pub fn state(id: &str, home: &Path, exe: &Path) -> State {
     let command = match id {
         "hermes" => shlex_command(exe, "hermes"),
-        "pi" | "omp" => Ok(String::new()),
+        "pi" | "omp" | "opencode" => Ok(String::new()),
         other => command_line(exe, other),
     };
     let command = match command {
@@ -537,6 +543,7 @@ pub fn state(id: &str, home: &Path, exe: &Path) -> State {
         "hermes" => hermes_state(&locations(id, home)[0], &command),
         "cursor" => cursor_state(&locations(id, home)[0], &command),
         "pi" | "omp" => pi_state(id, &locations(id, home)[0], exe),
+        "opencode" => opencode_state(home, exe),
         _ => State::Error(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -545,7 +552,7 @@ pub fn state(id: &str, home: &Path, exe: &Path) -> State {
 pub fn hook_command_text(id: &str, exe: &Path) -> Result<String, String> {
     match id {
         "hermes" => shlex_command(exe, id),
-        "pi" | "omp" => Ok(exe.to_string_lossy().replace('\\', "/")),
+        "pi" | "omp" | "opencode" => Ok(exe.to_string_lossy().replace('\\', "/")),
         other => command_line(exe, other),
     }
 }
@@ -557,6 +564,8 @@ pub fn manifest_dirs(id: &str, home: &Path) -> Vec<PathBuf> {
         "grok" => vec![home.join(".grok")],
         // Open Island keeps the Pi manifest in the runtime's agent folder, not between the extensions
         "pi" | "omp" => vec![pi_agent_dir(id, home)],
+        // Open Island keeps the OpenCode manifest in the configuration folder, not between the plugins
+        "opencode" => vec![opencode_dir(home)],
         other => locations(other, home).iter().map(parent).collect(),
     }
 }
@@ -605,6 +614,7 @@ fn install_files(id: &str, home: &Path, exe: &Path) -> Result<(), String> {
         "hermes" => hermes_install(&loc[0], &shlex_command(exe, "hermes")?),
         "cursor" => cursor_install(&loc[0], &command_line(exe, id)?),
         "pi" | "omp" => pi_install(id, &loc[0], exe),
+        "opencode" => opencode_install(home, exe),
         _ => Err(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -627,6 +637,7 @@ fn remove_files(id: &str, home: &Path) -> Result<(), String> {
         "hermes" => hermes_remove(&loc[0]),
         "cursor" => cursor_remove(&loc[0]),
         "pi" | "omp" => pi_remove(&loc[0]),
+        "opencode" => opencode_remove(home),
         _ => Err(format!("{} is not an agent Vibe Play writes hooks for", id)),
     }
 }
@@ -1073,6 +1084,6 @@ mod tests {
         assert_eq!(locations("gemini", home), vec![home.join(".gemini").join("settings.json")]);
         assert_eq!(locations("zcode", home), vec![home.join(".zcode").join("cli").join("config.json")]);
         assert!(handles("pi") && handles("hermes") && !handles("claude-code"));
-        assert_eq!(IDS.len(), 10);
+        assert_eq!(IDS.len(), 11);
     }
 }

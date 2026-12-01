@@ -7,8 +7,9 @@
 //!   codex-hook                                    Codex hook (hooks.json; JSON on stdin)
 //!   codex-notify [codex args...]                  Codex `notify` turn-end hook
 //!   statusline                                    Claude Code status line command (keeps its rate-limit numbers for the app)
-//!   gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi   Hook of that agent (JSON on stdin)
+//!   gemini|qwen|kimi|grok|hermes|factory|codebuddy|zcode|pi|omp   Hook of that agent (JSON on stdin)
 //!   qoder (also `droid` for factory)              the same, the Claude Code fork Qoder
+//!   opencode-turn <start|end> --session=ID        the OpenCode plugin opens / closes the companion window around a turn
 //!   Open Island spelling: `--source <claude|codex|cursor|gemini|...>` instead of the command word
 //!   WAITPLAY_SKIP_HOOKS=1 (or OPEN_ISLAND_SKIP_HOOKS / VIBE_ISLAND_SKIP) turns every hook above into a no-op for that process
 //! Watchers (long-running):
@@ -53,10 +54,11 @@ Hooks:
   codex-hook [beat ...]    (Codex hooks.json command; hook JSON on stdin)
   codex-notify [args...]
   statusline
-  gemini|qwen|kimi|grok|hermes|factory|droid|codebuddy|zcode|pi|qoder   (hook JSON on stdin; `<agent> beat ...` is its heartbeat helper)
+  gemini|qwen|kimi|grok|hermes|factory|droid|codebuddy|zcode|pi|omp|qoder   (hook JSON on stdin; `<agent> beat ...` is its heartbeat helper)
   --source <agent> works in place of the command word (Open Island's spelling); WAITPLAY_SKIP_HOOKS=1 makes every hook a no-op
 Watchers:
   codex-watch    cline-watch    opencode-watch    omp-watch
+  opencode-turn <start|end> --session=ID   (run by the OpenCode plugin around a turn)
 Other:
   mcp            MCP server over stdio
   simulate       25 second end-to-end test mode
@@ -72,7 +74,7 @@ fn main() {
         std::process::exit(1);
     };
     let rest = &args[1..];
-    let is_hook = matches!(cmd.as_str(), "claude-code" | "cursor" | "antigravity" | "codex-hook" | "codex-notify" | "statusline") || agents::profile(cmd).is_some();
+    let is_hook = matches!(cmd.as_str(), "claude-code" | "cursor" | "antigravity" | "codex-hook" | "codex-notify" | "statusline" | "opencode-turn") || agents::profile(cmd).is_some();
     if is_hook {
         // The release profile aborts on panic, which would fail (and for Claude Code possibly block) the agent. A hook must
         // never do that: whatever goes wrong, leave quietly with success.
@@ -95,6 +97,7 @@ fn main() {
         "popup" => std::process::exit(codex::run_popup(rest)),
         "cline-watch" => cline::run_watch(),
         "opencode-watch" => opencode::run_watch(),
+        "opencode-turn" => opencode::run_turn(rest),
         "omp-watch" => omp::run_watch(),
         "mcp" => mcp::run(),
         "simulate" => simulate::run(),
