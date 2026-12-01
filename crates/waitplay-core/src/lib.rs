@@ -6,6 +6,7 @@ pub mod claude;
 pub mod claude_transcript;
 pub mod claude_install;
 pub mod client;
+pub mod codex_prompt;
 pub mod companion_state;
 pub mod codex_install;
 pub mod hook_health;

@@ -83,6 +83,7 @@ fn patch_session(s: &mut AgentSessionInfo, patch: &Patch, live_pids: &HashSet<u3
         apply_jump_target(s, target);
     }
     s.process_alive = Some(patch.process_alive);
+    s.attachment_state = Some(patch.attachment_state);
     s.discovered = patch.discovered;
     let Some(p) = &patch.process else { return };
     if let Some(pid) = p.pid {
@@ -310,9 +311,10 @@ impl SessionManager {
         }
         for (info, process) in applied.created {
             let id = info.session_id.clone();
+            let attachment_state = info.attachment_state.unwrap_or_default();
             if self.insert_machine(info, true) {
                 if let Some(machine) = self.machine(&id) {
-                    let patch = Patch { id: id.clone(), jump_target: None, process_alive: true, discovered: true, process };
+                    let patch = Patch { id: id.clone(), jump_target: None, process_alive: true, attachment_state, discovered: true, process };
                     machine.patch(|s| patch_session(s, &patch, &applied.live_pids));
                 }
             }

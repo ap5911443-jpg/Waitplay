@@ -246,11 +246,6 @@ fn live_matches(target: Option<&JumpTarget>, agent_pid: Option<u32>) -> bool {
     foreground_window_matches(target, agent_pid, &foreground, &tree)
 }
 
-/// `matches(session:)` against the live foreground.
-pub fn matches_session(session: &AgentSession) -> bool {
-    matches_jump_target(session.jump_target.as_ref())
-}
-
 /// `matches(jumpTarget:)` against the live foreground.
 pub fn matches_jump_target(target: Option<&JumpTarget>) -> bool {
     #[cfg(target_os = "macos")]
@@ -268,11 +263,116 @@ pub fn matches_jump_target(target: Option<&JumpTarget>) -> bool {
     }
 }
 
-/// Windows: `matches_jump_target` with the agent's process id, so a terminal window that hosts the agent counts even when its title says
-/// nothing about the session.
+// ── which sessions the user is looking at right now (`suppressFrontmostNotifications`) ───────────────────────────────────────────
+
+/// One session the island may announce: its handle id, resolved jump target, agent process and whether its own terminal window is
+/// the window in front.
+pub struct Candidate<'a> {
+    pub id: &'a str,
+    pub target: Option<&'a JumpTarget>,
+    pub pid: u32,
+    pub window_in_front: bool,
+}
+
+/// How long an answer of the AppleScript probe is used before it is asked again.
+#[cfg(target_os = "macos")]
+const ANSWER_FRESH_MS: i64 = 1_500;
+
+/// macOS: the last answers of the probe per session (`id` to answer time and answer) and the sessions being asked right now. The
+/// probe runs AppleScript (up to a second), so it never runs where the island decides: a worker asks, the next decision reads.
+#[cfg(target_os = "macos")]
+static ANSWERS: std::sync::Mutex<Option<std::collections::HashMap<String, (i64, bool)>>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+static ASKING: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+impl ForegroundTerminalSessionProbe {
+    /// Whether the frontmost application is one this probe can ask for its focused tab (Ghostty, Terminal.app, iTerm2). For any other
+    /// application (an editor, Warp, ...) the probe's "no" says nothing.
+    pub fn can_tell_tabs(&self) -> bool {
+        matches!((self.frontmost_bundle_identifier_provider)().as_deref(), Some("com.mitchellh.ghostty" | "com.apple.Terminal" | "com.googlecode.iterm2"))
+    }
+}
+
+/// The sessions the user is looking at: the ones whose terminal the foreground shows. This is where Open Island's
+/// `ForegroundTerminalSessionProbe.matches(session:)` decides whether a finished session is announced.
+/// * macOS: a session whose own window is in front is in front itself unless the terminal in front is one that can name its focused
+///   tab (Ghostty, Terminal.app, iTerm2): then only the session in that tab is. The tab is asked on a worker thread; until the
+///   first answer arrives the window decides.
+/// * Windows: a session whose own window is in front, or one the foreground window hosts (see [`foreground_window_matches`]).
+pub fn sessions_in_front(candidates: &[Candidate]) -> std::collections::HashSet<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac_sessions_in_front(candidates)
+    }
+    #[cfg(windows)]
+    {
+        windows_sessions_in_front(candidates)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        candidates.iter().filter(|c| c.window_in_front).map(|c| c.id.to_string()).collect()
+    }
+}
+
 #[cfg(windows)]
-pub fn matches_agent(target: Option<&JumpTarget>, agent_pid: u32) -> bool {
-    live_matches(target, (agent_pid != 0).then_some(agent_pid))
+fn windows_sessions_in_front(candidates: &[Candidate]) -> std::collections::HashSet<String> {
+    let mut front: std::collections::HashSet<String> = candidates.iter().filter(|c| c.window_in_front).map(|c| c.id.to_string()).collect();
+    // the hosting application is looked up once for all sessions
+    let others: Vec<&Candidate> = candidates.iter().filter(|c| !c.window_in_front && c.target.is_some()).collect();
+    if others.is_empty() {
+        return front;
+    }
+    let (Some(foreground), Some(tree)) = (foreground_window(), crate::terminal_probe::capture_process_tree()) else { return front };
+    for c in others {
+        if foreground_window_matches(c.target, (c.pid != 0).then_some(c.pid), &foreground, &tree) {
+            front.insert(c.id.to_string());
+        }
+    }
+    front
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sessions_in_front(candidates: &[Candidate]) -> std::collections::HashSet<String> {
+    let probe = ForegroundTerminalSessionProbe::live();
+    let asks_tabs = candidates.iter().any(|c| c.window_in_front && c.target.is_some()) && probe.can_tell_tabs();
+    let now = waitplay_core::now_ms();
+    let mut front = std::collections::HashSet::new();
+    for c in candidates.iter().filter(|c| c.window_in_front) {
+        let Some(target) = c.target.filter(|_| asks_tabs) else {
+            front.insert(c.id.to_string());
+            continue;
+        };
+        let known = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(c.id).copied());
+        if known.is_none_or(|(at, _)| now - at > ANSWER_FRESH_MS) {
+            ask_in_background(c.id, target.clone());
+        }
+        // no answer yet: the window decides
+        if known.is_none_or(|(_, answer)| answer) {
+            front.insert(c.id.to_string());
+        }
+    }
+    front
+}
+
+#[cfg(target_os = "macos")]
+fn ask_in_background(id: &str, target: JumpTarget) {
+    {
+        let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        if !asking.get_or_insert_with(Default::default).insert(id.to_string()) {
+            return;
+        }
+    }
+    let id = id.to_string();
+    let name = id.clone();
+    let spawned = std::thread::Builder::new().name("wp-foreground".into()).spawn(move || {
+        let answer = ForegroundTerminalSessionProbe::live().matches_jump_target(Some(&target));
+        ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(id.clone(), (waitplay_core::now_ms(), answer));
+        ASKING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).remove(&id);
+    });
+    if spawned.is_err() {
+        ASKING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).remove(&name);
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +385,20 @@ mod tests {
 
     fn probe(bundle: &'static str, answer: &'static str) -> ForegroundTerminalSessionProbe {
         ForegroundTerminalSessionProbe::new(move || Some(bundle.to_string()), move |_| Ok(answer.to_string()))
+    }
+
+    #[test]
+    fn sessions_in_front_follow_the_window_in_front() {
+        let target = jump("Ghostty", "proj", "x");
+        let candidates = [
+            Candidate { id: "front", target: None, pid: 0, window_in_front: true },
+            Candidate { id: "away", target: None, pid: 0, window_in_front: false },
+            Candidate { id: "away-with-target", target: Some(&target), pid: 0, window_in_front: false },
+        ];
+        let front = sessions_in_front(&candidates);
+        assert!(front.contains("front"));
+        assert!(!front.contains("away"));
+        assert!(!front.contains("away-with-target"), "a window that is not in front never counts for a target the foreground does not host");
     }
 
     #[test]

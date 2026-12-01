@@ -488,6 +488,14 @@ impl CodexSessionMetadata {
     pub fn is_empty(&self) -> bool {
         opt_all_none!(self, transcript_path, initial_user_prompt, last_user_prompt, last_assistant_message, current_tool, current_command_preview)
     }
+
+    /// `sanitizedPrompts`: both prompts reduced to what the user typed; a prompt that is only injected context is dropped.
+    pub fn sanitized_prompts(&self) -> CodexSessionMetadata {
+        let mut metadata = self.clone();
+        metadata.initial_user_prompt = self.initial_user_prompt.as_deref().and_then(crate::codex_prompt::user_visible_prompt_segment);
+        metadata.last_user_prompt = self.last_user_prompt.as_deref().and_then(crate::codex_prompt::user_visible_prompt_segment);
+        metadata
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]

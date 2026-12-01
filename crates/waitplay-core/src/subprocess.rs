@@ -26,6 +26,7 @@ pub struct Outcome {
     /// The exit code; `None` when the child was killed (by the deadline or by a signal).
     pub status: Option<i32>,
     pub stdout: String,
+    pub stderr: String,
     /// The deadline passed and the child was killed.
     pub timed_out: bool,
 }
@@ -70,8 +71,7 @@ pub fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Dur
     }
     let mut child = cmd.spawn().ok()?;
     let out = drain(child.stdout.take()?);
-    // stderr is read (so the child never blocks on it) and dropped
-    let _err = child.stderr.take().map(drain);
+    let err = child.stderr.take().map(drain);
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
@@ -93,7 +93,8 @@ pub fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Dur
         }
     };
     let bytes = out.recv_timeout(DRAIN_GRACE).unwrap_or_default();
-    Some(Outcome { status, stdout: String::from_utf8_lossy(&bytes).into_owned(), timed_out })
+    let error_bytes = err.and_then(|rx| rx.recv_timeout(DRAIN_GRACE).ok()).unwrap_or_default();
+    Some(Outcome { status, stdout: String::from_utf8_lossy(&bytes).into_owned(), stderr: String::from_utf8_lossy(&error_bytes).into_owned(), timed_out })
 }
 
 /// The trimmed standard output of `program`; `None` when it cannot be started, exits with an error, takes longer than `timeout` or

@@ -179,72 +179,47 @@ pub fn find_window_for_agent(_agent_name: &str) -> WindowId {
     NO_WINDOW
 }
 
-/// The macOS half of a jump (see `jump.rs` for what is decided and why). `target` is the application the agent's process tree
-/// leads to, `NO_WINDOW` when it leads to none (an agent under a tmux server).
-struct MacHost {
-    target: WindowId,
+/// The macOS half of replying (see `text_send.rs`): a tmux pane or the scripting of Ghostty, iTerm2 and Terminal.
+struct MacHost;
+
+/// The bundle identifier of the application that hosts window `window` (the one `find_top_window_for_pid` found).
+fn bundle_of(window: WindowId) -> String {
+    if window == NO_WINDOW {
+        return String::new();
+    }
+    running_app(window as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default()
 }
 
-impl MacHost {
-    fn open(&self, args: &[&str]) -> bool {
-        Command::new("/usr/bin/open").args(args).status().map(|s| s.success()).unwrap_or(false)
-    }
-}
-
-impl jump::Host for MacHost {
-    fn run(&mut self, cmd: &jump::Cmd) -> Option<String> {
-        let tool = jump::resolve_tool(jump::Os::Mac, cmd.tool)?;
-        jump::run_capture(&tool, &cmd.args, Duration::from_secs(4))
-    }
-
-    fn applescript(&mut self, script: &str) -> Option<String> {
-        jump::run_capture(Path::new("/usr/bin/osascript"), &["-e".to_string(), script.to_string()], Duration::from_secs(6))
-    }
-
-    fn open_folder(&mut self, host: &str, folder: &str) -> bool {
-        self.open(&["-b", host, folder])
-    }
-
-    fn activate(&mut self, host: &str) -> bool {
-        if self.target != NO_WINDOW {
-            focus_window(self.target);
-            return true;
-        }
-        !host.is_empty() && self.open(&["-b", host])
-    }
-
-    fn cmux(&mut self, socket: Option<&str>, surface: &str) -> bool {
-        jump::cmux_focus(socket, surface)
-    }
-
-    /// The application that owns the terminal the device belongs to: from any process on the device up to a regular application.
-    fn host_of_tty(&mut self, tty: &str) -> Option<String> {
-        let bare = tty.strip_prefix("/dev/").unwrap_or(tty);
-        let listing = jump::run_capture(Path::new("/bin/ps"), &["-t".to_string(), bare.to_string(), "-o".to_string(), "pid=".to_string()], Duration::from_secs(3))?;
-        let window = listing.split_whitespace().filter_map(|p| p.parse::<u32>().ok()).map(find_top_window_for_pid).find(|w| *w != NO_WINDOW)?;
-        self.target = window;
-        running_app(window as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string())
-    }
-}
-
-/// Brings the place of the agent running as `pid` to the front. The resolved `jump_target` goes to `jump_service::jump` first (the
-/// port of Open Island's jump: AppleScript for Terminal / iTerm2 / Ghostty, tmux, Zellij, WezTerm, Warp, editors, ...); a session
-/// without a target, or one the service could not place, falls to the plan based chain (see `jump::plan`): the exact tab, pane or
-/// window of its terminal or editor where the terminal allows it, otherwise the hosting application. `false` when nothing could be
-/// brought forward.
+/// Brings the place of the agent running as `pid` to the front through `jump_service` (the port of Open Island's
+/// `TerminalJumpService`: AppleScript for Terminal / iTerm2 / Ghostty, tmux, Zellij, WezTerm, Warp, editors, ...). The session's
+/// resolved `jump_target` is used when there is one; a session no probe has placed yet gets the target its hook environment, folder,
+/// terminal device and process tree describe. When the service cannot place the session, or nothing but the application that hosts
+/// the agent is known, that application's window comes forward. `false` when nothing could be brought forward.
 pub fn jump_to_session(pid: u32, cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
-    if let Some(t) = jump_target {
-        match crate::jump_service::jump(t) {
-            Ok(done) => {
-                crate::wp_info!("jump: {}", done);
-                return true;
+    let window = find_top_window_for_pid(pid);
+    let target = match jump_target {
+        Some(t) => t.clone(),
+        None => crate::jump_service::target_from_env(jump::Os::Mac, term_env, cwd, tty, &bundle_of(window), None),
+    };
+    // nothing is known but the window of the host: the service would only open the folder in Finder
+    if window != NO_WINDOW && target.terminal_app.eq_ignore_ascii_case("unknown") {
+        focus_window(window);
+        return true;
+    }
+    match crate::jump_service::jump_with(&target, term_env.clone(), Box::new(crate::jump_service::NoWinOps)) {
+        Ok(done) => {
+            crate::wp_info!("jump: {}", done);
+            true
+        }
+        Err(e) => {
+            crate::wp_warn!("jump: {}", e);
+            if window == NO_WINDOW {
+                return false;
             }
-            Err(e) => crate::wp_warn!("jump: {}", e),
+            focus_window(window);
+            true
         }
     }
-    let target = find_top_window_for_pid(pid);
-    let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
-    jump::execute(jump::Os::Mac, term_env, cwd, tty, &bundle, &mut MacHost { target })
 }
 
 impl crate::text_send::Host for MacHost {
@@ -266,10 +241,11 @@ impl crate::text_send::Host for MacHost {
 /// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: into its tmux pane, or the exact session of
 /// Ghostty, iTerm2 or Terminal through their scripting (the first use asks for the Automation permission). `false` when it could not
 /// be delivered.
-pub fn send_text_to_session(pid: u32, _cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, _jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
-    let target = find_top_window_for_pid(pid);
-    let bundle = if target == NO_WINDOW { String::new() } else { running_app(target as u32).and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default() };
-    crate::text_send::execute(jump::Os::Mac, term_env, tty, &bundle, text, &mut MacHost { target })
+pub fn send_text_to_session(pid: u32, _cwd: &str, tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
+    let bundle = bundle_of(find_top_window_for_pid(pid));
+    // the resolved jump target (tmux pane, Ghostty terminal, iTerm2 session, terminal device) completes what the hook reported
+    let (env, tty) = crate::text_send::with_jump_target(jump::Os::Mac, term_env, tty, jump_target);
+    crate::text_send::execute(jump::Os::Mac, &env, &tty, &bundle, text, &mut MacHost)
 }
 
 fn lrect(r: objc2_foundation::NSRect) -> LRect {

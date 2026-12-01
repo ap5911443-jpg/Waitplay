@@ -309,60 +309,28 @@ fn first_window_of_stem(stem: &str) -> WindowId {
     found
 }
 
-/// The Windows half of a jump (see `jump.rs`). `window` is the window of the application hosting the agent, `NO_WINDOW` when none.
-struct WinHost {
-    window: WindowId,
-}
-
-impl crate::jump::Host for WinHost {
-    fn run(&mut self, cmd: &crate::jump::Cmd) -> Option<String> {
-        let tool = crate::jump::resolve_tool(crate::jump::Os::Windows, cmd.tool)?;
-        crate::jump::run_capture(&tool, &cmd.args, std::time::Duration::from_secs(5))
+/// The editor's own program started with the folder: it hands the folder to the running instance, which focuses the window that has it
+/// open (or opens one). The program is the one that owns the host window `window`, so it is the editor the user is working in.
+fn open_folder_with_window(window: WindowId, folder: &str) -> bool {
+    if window == NO_WINDOW {
+        return false;
     }
-
-    fn applescript(&mut self, _script: &str) -> Option<String> {
-        None
+    let Some(exe) = process_image(window_pid(window)) else { return false };
+    // a batch file would be run by cmd.exe, which reads the folder name as commands
+    if !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return false;
     }
-
-    /// The editor's own program started with the folder: it hands the folder to the running instance, which focuses the window that
-    /// has it open (or opens one). The program is the one that owns the host window, so it is the editor the user is working in.
-    fn open_folder(&mut self, _host: &str, folder: &str) -> bool {
-        if self.window == NO_WINDOW {
-            return false;
-        }
-        let Some(exe) = process_image(window_pid(self.window)) else { return false };
-        // a batch file would be run by cmd.exe, which reads the folder name as commands
-        if !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-            return false;
-        }
-        // the editor may take the foreground for the window it focuses
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY) };
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new(exe)
-            .arg(folder)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .spawn()
-            .is_ok()
-    }
-
-    fn activate(&mut self, _host: &str) -> bool {
-        if self.window == NO_WINDOW {
-            return false;
-        }
-        focus_window(self.window);
-        true
-    }
-
-    fn cmux(&mut self, _socket: Option<&str>, _surface: &str) -> bool {
-        false
-    }
-
-    fn host_of_tty(&mut self, _tty: &str) -> Option<String> {
-        None
-    }
+    // the editor may take the foreground for the window it focuses
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY) };
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(exe)
+        .arg(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .is_ok()
 }
 
 /// Restores `id` if minimized and brings it to the foreground. Windows only lets the process that owns the foreground window (or one
@@ -436,7 +404,7 @@ impl crate::jump_service::WinOps for WinJump {
     }
 
     fn open_folder_with_host(&self, folder: &str) -> bool {
-        crate::jump::Host::open_folder(&mut WinHost { window: self.window }, "", folder)
+        open_folder_with_window(self.window, folder)
     }
 
     fn open_url(&self, url: &str) -> bool {
@@ -462,23 +430,41 @@ fn session_host(pid: u32, term_env: &waitplay_core::term_env::TermEnv) -> (Windo
     (window, host)
 }
 
-/// Brings the place of the agent running as `pid` to the front. The resolved `jump_target` goes to `jump_service` first (WSL tmux and
-/// Zellij panes, WezTerm panes, an editor's project, the window of the terminal or app that owns the session); a session without one,
-/// or one the service could not place, falls to the plan based chain (see `jump::plan`): the window of the terminal (a terminal's
-/// tabs share one window, so the window, not the tab), the project's window of a code editor. `false` when nothing could be brought
-/// forward.
+/// Brings the place of the agent running as `pid` to the front through `jump_service` (the port of Open Island's
+/// `TerminalJumpService`, Windows branch: WSL tmux and Zellij panes, WezTerm panes, an editor's project, the window of the terminal or
+/// app that owns the session). The session's resolved `jump_target` is used when there is one; a session no probe has placed yet gets
+/// the target its hook environment, folder and process tree describe. When the service cannot place the session, or nothing but the
+/// window that hosts the agent is known, that window comes forward (a terminal's tabs share one window). `false` when nothing could be
+/// brought forward.
 pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
     let (window, host) = session_host(pid, term_env);
-    if let Some(t) = jump_target {
-        match crate::jump_service::jump_with(t, term_env.clone(), Box::new(WinJump { window })) {
-            Ok(done) => {
-                crate::wp_info!("jump: {}", done);
-                return true;
+    raise_session(window, &host, cwd, term_env, jump_target)
+}
+
+/// [`jump_to_session`] for a session whose host window and executable are known.
+fn raise_session(window: WindowId, host: &str, cwd: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
+    let target = match jump_target {
+        Some(t) => t.clone(),
+        None => crate::jump_service::target_from_env(crate::jump::Os::Windows, term_env, cwd, "", host, None),
+    };
+    if window != NO_WINDOW && target.terminal_app.eq_ignore_ascii_case("unknown") {
+        focus_window(window);
+        return true;
+    }
+    match crate::jump_service::jump_with(&target, term_env.clone(), Box::new(WinJump { window })) {
+        Ok(done) => {
+            crate::wp_info!("jump: {}", done);
+            true
+        }
+        Err(e) => {
+            crate::wp_warn!("jump: {}", e);
+            if window == NO_WINDOW {
+                return false;
             }
-            Err(e) => crate::wp_warn!("jump: {}", e),
+            focus_window(window);
+            true
         }
     }
-    crate::jump::execute(crate::jump::Os::Windows, term_env, cwd, "", &host, &mut WinHost { window })
 }
 
 /// The Windows half of sending text (see `text_send.rs`).
@@ -506,12 +492,8 @@ impl crate::text_send::Host for WinSend<'_> {
         if self.window == NO_WINDOW || !is_window(self.window) || window_pid(self.window) == current_pid() {
             return false;
         }
-        // the same raise as a click on "Jump": the service first (it knows the terminal and its pane), then the plan based chain
-        let raised = self
-            .jump_target
-            .is_some_and(|t| crate::jump_service::jump_with(t, self.term_env.clone(), Box::new(WinJump { window: self.window })).is_ok())
-            || crate::jump::execute(crate::jump::Os::Windows, self.term_env, self.cwd, "", &self.host, &mut WinHost { window: self.window });
-        if !raised {
+        // the same raise as a click on "Jump"
+        if !raise_session(self.window, &self.host, self.cwd, self.term_env, self.jump_target) {
             return false;
         }
         let target_pid = window_pid(self.window);
@@ -577,7 +559,9 @@ fn type_keys(keys: &[crate::text_send::Key]) -> bool {
 pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
     let (window, host) = session_host(pid, term_env);
     let mut h = WinSend { cwd, term_env, jump_target, window, host: host.clone() };
-    crate::text_send::execute(crate::jump::Os::Windows, term_env, "", &host, text, &mut h)
+    // the resolved jump target (a WezTerm pane, a tmux pane of the WSL distribution the hook named) completes what the hook reported
+    let (env, _) = crate::text_send::with_jump_target(crate::jump::Os::Windows, term_env, "", jump_target);
+    crate::text_send::execute(crate::jump::Os::Windows, &env, "", &host, text, &mut h)
 }
 
 pub fn find_window_for_agent(agent_name: &str) -> WindowId {

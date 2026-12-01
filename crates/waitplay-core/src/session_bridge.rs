@@ -98,7 +98,7 @@ pub fn session_from_info(info: &AgentSessionInfo) -> Option<AgentSession> {
     let mut s = AgentSession::new(&info.session_id, &title, tool, phase_of(info.status), &summary, info.last_event_at);
     s.origin = Some(SessionOrigin::Live);
     s.first_seen_at = info.started_at;
-    s.attachment_state = SessionAttachmentState::Stale;
+    s.attachment_state = info.attachment_state.unwrap_or(SessionAttachmentState::Stale);
     s.jump_target = Some(jump);
     s.claude_metadata = claude_metadata_of(info);
     s.is_remote = info.remote;
@@ -208,6 +208,7 @@ pub fn info_from_session(s: &AgentSession) -> Option<AgentSessionInfo> {
         claude: (!meta.is_empty()).then_some(meta),
         jump_target: s.jump_target.clone(),
         process_alive: Some(s.is_process_alive && !s.is_session_ended),
+        attachment_state: Some(s.attachment_state),
     })
 }
 

@@ -936,7 +936,8 @@ fn all_matching_paths(lsof_output: &str, fragment: &str, suffix: &str) -> Vec<St
 
 fn best_codex_transcript_path(lsof_output: &str) -> Option<String> {
     let paths = all_matching_paths(lsof_output, "/.codex/sessions/", ".jsonl");
-    paths.into_iter().max_by(|a, b| codex_rollout_sort_key(a).cmp(codex_rollout_sort_key(b)))
+    // the first of equal names, as Swift's `max(by:)` keeps it
+    paths.into_iter().rev().max_by(|a, b| codex_rollout_sort_key(a).cmp(codex_rollout_sort_key(b)))
 }
 
 /// `URL(fileURLWithPath:).deletingPathExtension().lastPathComponent`.
@@ -1005,7 +1006,7 @@ fn claude_session_id(command: &str) -> Option<String> {
         }
 
         if token.starts_with("--resume=") || token.starts_with("--session-id=") {
-            let value = token.rsplit_once('=').map(|(_, v)| v).unwrap_or("");
+            let value = token.split_once('=').map(|(_, v)| v).unwrap_or("");
             if let Some(session_id) = first_uuid(value) {
                 return Some(session_id);
             }
@@ -1723,6 +1724,8 @@ mod tests {
         assert_eq!(claude_session_id(&format!("claude --session-id={id}")).as_deref(), Some(id));
         assert_eq!(claude_session_id(&format!("claude --session-id {id}")).as_deref(), Some(id));
         assert_eq!(claude_session_id("claude"), None);
+        // everything after the first `=` is the value (`split("=", maxSplits: 1).last`)
+        assert_eq!(claude_session_id(&format!("claude --resume=x={id}")).as_deref(), Some(id));
     }
 
     #[test]

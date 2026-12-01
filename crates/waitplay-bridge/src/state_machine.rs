@@ -127,6 +127,7 @@ impl AgentStateMachine {
                 claude: None,
                 jump_target: None,
                 process_alive: None,
+                attachment_state: None,
             },
             options,
         )

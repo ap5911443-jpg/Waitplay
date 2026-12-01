@@ -26,7 +26,7 @@ use std::sync::{Mutex, MutexGuard};
 use waitplay_core::claude::workspace_name;
 use waitplay_core::process_monitoring::{
     merged_with_synthetic_claude_sessions, merged_with_synthetic_cursor_sessions, normalized_path_for_matching, process_identity_key, reconcile_session_liveness,
-    supported_terminal_app, unique_tracked_session_by_tty_cwd, MatchResult, ProcessSnapshot,
+    session_names_process_id, supported_terminal_app, unique_tracked_session_by_tty_cwd, MatchResult, ProcessSnapshot,
 };
 use waitplay_core::process_report::ProcessReport;
 use waitplay_core::session_bridge::{info_from_session, is_synthetic_id, session_from_info, SYNTHETIC_PREFIX};
@@ -59,6 +59,8 @@ pub struct Patch {
     pub id: String,
     pub jump_target: Option<JumpTarget>,
     pub process_alive: bool,
+    /// What the terminal probes made of the session's terminal place.
+    pub attachment_state: SessionAttachmentState,
     /// Listed because of a process rather than a hook.
     pub discovered: bool,
     /// The process the session belongs to, when the scan has one for it.
@@ -122,7 +124,7 @@ pub fn merged_with_generic_synthetic_sessions(existing: &[AgentSession], active:
     for p in processes {
         let Some(tool) = p.tool else { continue };
         let tracked: Vec<&AgentSession> = base.iter().filter(|s| s.tool == tool && !s.is_demo_session()).collect();
-        if let Some(by_id) = p.session_id.as_deref().and_then(|sid| tracked.iter().find(|s| s.id == sid && !claimed.contains(&s.id))) {
+        if let Some(by_id) = p.session_id.as_deref().and_then(|sid| tracked.iter().find(|s| session_names_process_id(s, sid) && !claimed.contains(&s.id))) {
             claimed.insert(by_id.id.clone());
             continue;
         }
@@ -162,7 +164,7 @@ fn with_placeholders(state: &SessionState, processes: &[ProcessSnapshot], sessio
 /// its hook reported, or that matches it alone by terminal device and folder.
 fn process_of<'a>(s: &AgentSession, processes: &'a [ProcessSnapshot], session_pids: &HashMap<String, u32>) -> Option<&'a ProcessSnapshot> {
     let of_tool = || processes.iter().filter(|p| p.tool == Some(s.tool));
-    if let Some(p) = of_tool().find(|p| p.session_id.as_deref() == Some(s.id.as_str())) {
+    if let Some(p) = of_tool().find(|p| p.session_id.as_deref().is_some_and(|sid| session_names_process_id(s, sid))) {
         return Some(p);
     }
     if is_synthetic_id(&s.id) {
@@ -242,7 +244,8 @@ impl Liveness {
                 }
             }
         }
-        // a hook that speaks is a process that lives
+        // a hook that speaks is a process that lives, and its terminal is there (`markSessionAttached`, `markSessionProcessAlive`)
+        g.state.reconcile_attachment_states(&HashMap::from([(info.session_id.clone(), SessionAttachmentState::Attached)]));
         g.state.mark_single_session_alive(&info.session_id, at);
     }
 
@@ -365,6 +368,7 @@ impl Liveness {
                     id: s.id.clone(),
                     jump_target: s.jump_target.clone(),
                     process_alive: s.is_process_alive && !s.is_session_ended,
+                    attachment_state: s.attachment_state,
                     discovered: !s.is_hook_managed,
                     process,
                 });
@@ -394,7 +398,9 @@ fn exempt_from_scan(s: &AgentSession, now: Millis) -> bool {
     s.is_hook_managed && !s.is_codex_app_session && (s.phase != SessionPhase::Completed || now - s.updated_at < RECENT_ACTIVITY_MS)
 }
 
-/// Oh My Pi (and Pi): the hook is a per-turn watcher, so the sessions end by process like other hook-managed ones. A session is
+/// Oh My Pi (and Pi): the hook is a per-turn watcher, not an extension that heartbeats (a hook event stamps `last_heartbeat_at`, which
+/// would end a Pi session that is merely quiet for 45 s, `expireStalePiHeartbeatSessions`), so the sessions end by process like other
+/// hook-managed ones. A session is
 /// alive when the pid its hook reported runs, or a process of its tool runs in its folder; Open Island's own pass skips Pi.
 fn count_pi_family(state: &mut SessionState, report: &ProcessReport, now: Millis) {
     let live_pids: HashSet<u32> = report.processes.iter().filter_map(|p| p.pid).collect();

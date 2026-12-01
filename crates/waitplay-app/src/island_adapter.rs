@@ -240,7 +240,10 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
     let pid = s.get("pid").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
     let tty = text(s, "tty", 40);
     let term_env = s.get("termEnv").and_then(Value::as_object).map(waitplay_core::term_env::sanitize).unwrap_or_default();
-    let can_reply = crate::text_send::session_can_reply(os, act_of(phase, failed), &term_env, &tty, pid != 0);
+    // the resolved jump target completes what the hook reported (a session found by its process has no hook environment)
+    let jump_target: Option<waitplay_core::session_state::JumpTarget> = s.get("jumpTarget").and_then(|j| serde_json::from_value(j.clone()).ok());
+    let (reply_env, reply_tty) = crate::text_send::with_jump_target(os, &term_env, &tty, jump_target.as_ref());
+    let can_reply = crate::text_send::session_can_reply(os, act_of(phase, failed), &reply_env, &reply_tty, pid != 0);
     let current_tool = if phase == Phase::Running { opt_text(s, "tool", 40) } else { pending.and_then(|p| (!p.tool.is_empty()).then(|| p.tool.clone())) };
     let subagents = claude
         .and_then(|c| c.get("subagents"))
@@ -293,7 +296,6 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
         last_error: opt_text(s, "lastError", 300),
         permission_mode: c("permissionMode", 30),
     };
-    let jump_target = s.get("jumpTarget").and_then(|j| serde_json::from_value(j.clone()).ok());
     let handle = Handle { agent, pid, cwd: text(s, "cwd", 400), tty, term_env, can_reply, jump_target };
     Some((session, handle, matches!(status.as_str(), "COMPLETED" | "FAILED")))
 }

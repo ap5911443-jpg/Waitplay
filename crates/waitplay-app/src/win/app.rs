@@ -647,10 +647,9 @@ impl App {
         if self.ticks == 15 || self.ticks % 3600 == 0 {
             self.check_updates(false);
         }
-        // the monitor loop (agent processes, desktop apps, terminal probes) reports to the bridge while the widget or the settings can be seen
-        if self.settings_win.is_some() || (self.widget.as_ref().is_some_and(|w| w.shown) && !self.fullscreen_busy) {
-            crate::process_monitor::on_tick(self.ticks);
-        }
+        // the monitor loop (agent processes, desktop apps, terminal probes) reports to the bridge for as long as the app runs, as Open Island's
+        // `startMonitoringIfNeeded` does: process discovery is the source of session liveness, whether or not the island is on screen
+        crate::process_monitor::on_tick(self.ticks);
         if self.ticks % REFRESH_EVERY == 0 {
             self.refresh_runtime(false);
             let busy = native::fullscreen_app_active();
@@ -1922,13 +1921,18 @@ impl App {
         self.render();
     }
 
-    /// Sessions whose own terminal window is in front right now: a finish the user is looking at is not announced (Open Island's setting).
+    /// Sessions whose terminal is in front right now (`ForegroundTerminalSessionProbe`: the window, and on macOS the tab of Ghostty, Terminal.app
+    /// and iTerm2): a finish the user is looking at is not announced (Open Island's setting).
     fn quiet_sessions(suppress: bool, handles: &HashMap<String, island_adapter::Handle>) -> std::collections::HashSet<String> {
         let fg = platform::foreground_window();
         if !suppress || fg == platform::NO_WINDOW {
             return Default::default();
         }
-        handles.iter().filter(|(_, h)| h.pid > 0 && platform::find_top_window_for_pid(h.pid) == fg).map(|(id, _)| id.clone()).collect()
+        let candidates: Vec<crate::foreground_probe::Candidate> = handles
+            .iter()
+            .map(|(id, h)| crate::foreground_probe::Candidate { id, target: h.jump_target.as_ref(), pid: h.pid, window_in_front: h.pid > 0 && platform::find_top_window_for_pid(h.pid) == fg })
+            .collect();
+        crate::foreground_probe::sessions_in_front(&candidates)
     }
 
     /// An update check: the automatic one (once a day, if the setting is on) or the button. The answer arrives as `Ev::Update`.

@@ -74,6 +74,55 @@ pub fn keys(text: &str) -> Vec<Key> {
     out
 }
 
+/// What the resolved jump target of a session (the one process discovery and the terminal resolver fill in, Open Island's
+/// `session.jumpTarget`) adds to what the hook reported: a session found by looking at the processes has no hook environment, but its
+/// target names the tmux pane, the Ghostty terminal, the iTerm2 session, the WezTerm pane and the terminal device. What the hook
+/// reported wins; every value goes through the same allow-list as the hook's ([`clean`], [`valid_tty`]). A tmux pane is only taken
+/// on macOS or in a WSL distribution the hook named (the pane of a Windows-side tmux cannot be told from here).
+pub fn with_jump_target(os: Os, env: &TermEnv, tty: &str, target: Option<&waitplay_core::session_state::JumpTarget>) -> (TermEnv, String) {
+    let mut out = env.clone();
+    let mut tty = tty.to_string();
+    let Some(t) = target else { return (out, tty) };
+    let mut fill = |key: &str, value: Option<&str>| {
+        if !out.contains_key(key) {
+            if let Some(v) = value.and_then(|v| clean(key, v)) {
+                out.insert(key.to_string(), v);
+            }
+        }
+    };
+    let non_empty = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let session_id = non_empty(&t.terminal_session_id);
+    let app = t.terminal_app.trim().to_ascii_lowercase();
+    let tmux_reachable = os == Os::Mac || env.contains_key("wslDistro");
+    if tmux_reachable {
+        fill("tmuxPane", non_empty(&t.tmux_target).as_deref());
+        fill("tmuxSocket", non_empty(&t.tmux_socket_path).as_deref());
+    }
+    match app.as_str() {
+        "ghostty" => fill("ghosttyTerminal", session_id.as_deref()),
+        "iterm" | "iterm2" | "iterm.app" => fill("itermSession", session_id.as_deref()),
+        "wezterm" => fill("weztermPane", session_id.as_deref()),
+        _ => {}
+    }
+    // the application the target names stands in for the one the hook's environment would name
+    if !env.contains_key("program") && !env.contains_key("bundle") {
+        let program = match app.as_str() {
+            "ghostty" => Some("ghostty"),
+            "iterm" | "iterm2" | "iterm.app" => Some("iTerm.app"),
+            "terminal" | "terminal.app" | "apple_terminal" => Some("Apple_Terminal"),
+            "wezterm" => Some("WezTerm"),
+            _ => None,
+        };
+        fill("program", program);
+    }
+    if valid_tty(&tty).is_none() {
+        if let Some(d) = non_empty(&t.terminal_tty).and_then(|d| valid_tty(&d)) {
+            tty = d;
+        }
+    }
+    (out, tty)
+}
+
 /// `s` as an AppleScript expression: a string literal, line breaks as `linefeed` (a literal may not be broken over lines safely).
 fn script_text(s: &str) -> String {
     s.split('\n').map(quote).collect::<Vec<_>>().join(" & linefeed & ")
@@ -414,5 +463,38 @@ mod tests {
         assert!(!execute(Os::Mac, &e, "", "com.mitchellh.ghostty", "hi", &mut f));
         f.script = Some("ok".into());
         assert!(execute(Os::Mac, &e, "", "com.mitchellh.ghostty", "hi", &mut f));
+    }
+
+    #[test]
+    fn the_jump_target_completes_the_environment_the_hook_reported() {
+        use waitplay_core::session_state::JumpTarget;
+        // a session found by its process: no hook environment, a target that names its tmux pane
+        let tmux = JumpTarget { tmux_target: Some("%12".into()), tmux_socket_path: Some("/tmp/tmux-1/default".into()), ..JumpTarget::new("iTerm", "p", "") };
+        let (e, _) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&tmux));
+        assert_eq!((e.get("tmuxPane").map(String::as_str), e.get("tmuxSocket").map(String::as_str)), (Some("%12"), Some("/tmp/tmux-1/default")));
+        assert!(can_reply(Os::Mac, &e, "", true));
+
+        // the terminals' own identifiers and the device
+        let ghostty = JumpTarget { terminal_session_id: Some("T-1".into()), ..JumpTarget::new("Ghostty", "p", "") };
+        let (e, _) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&ghostty));
+        assert_eq!(e.get("ghosttyTerminal").map(String::as_str), Some("T-1"));
+        assert!(matches!(plan(Os::Mac, &e, "", "", "x").as_slice(), [Via::Script(_)]));
+        let terminal = JumpTarget { terminal_tty: Some("ttys005".into()), ..JumpTarget::new("Terminal", "p", "") };
+        let (e, tty) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&terminal));
+        assert_eq!(tty, "/dev/ttys005");
+        assert!(matches!(plan(Os::Mac, &e, &tty, "", "x").as_slice(), [Via::Script(_)]));
+
+        // what the hook reported wins, and nothing that fails the allow-list gets in
+        let (e, tty) = with_jump_target(Os::Mac, &env(&[("tmuxPane", "%1")]), "/dev/ttys001", Some(&tmux));
+        assert_eq!((e.get("tmuxPane").map(String::as_str), tty.as_str()), (Some("%1"), "/dev/ttys001"));
+        let hostile = JumpTarget { tmux_target: Some("%1; rm -rf /".into()), terminal_session_id: Some("x\" & do shell script \"y".into()), ..JumpTarget::new("Ghostty", "p", "") };
+        let (e, _) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&hostile));
+        assert!(!e.contains_key("tmuxPane") && !e.contains_key("ghosttyTerminal"));
+
+        // a tmux pane of the Windows side cannot be told from here; one in a WSL distribution the hook named can
+        let (e, _) = with_jump_target(Os::Windows, &TermEnv::new(), "", Some(&tmux));
+        assert!(!e.contains_key("tmuxPane"));
+        let (e, _) = with_jump_target(Os::Windows, &env(&[("wslDistro", "Ubuntu")]), "", Some(&tmux));
+        assert_eq!(e.get("tmuxPane").map(String::as_str), Some("%12"));
     }
 }

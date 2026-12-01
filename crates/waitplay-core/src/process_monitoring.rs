@@ -375,7 +375,8 @@ fn modification_ms(path: Option<&str>) -> Option<i64> {
 }
 
 fn preferred_gemini_session<'a>(sessions: &[&'a AgentSession]) -> Option<&'a AgentSession> {
-    sessions.iter().copied().max_by(|l, r| {
+    // Swift's `max(by:)` keeps the first of equal elements; Rust's `max_by` the last, hence the reversal
+    sessions.iter().copied().rev().max_by(|l, r| {
         let ld = modification_ms(l.gemini_metadata.as_ref().and_then(|m| m.transcript_path.as_deref())).unwrap_or(i64::MIN);
         let rd = modification_ms(r.gemini_metadata.as_ref().and_then(|m| m.transcript_path.as_deref())).unwrap_or(i64::MIN);
         ld.cmp(&rd).then(l.updated_at.cmp(&r.updated_at))
@@ -508,10 +509,34 @@ fn unique_tracked_claude_session<'a>(process: &ProcessSnapshot, sessions: &[&'a 
             return Some(candidates[0]);
         }
         if candidates.len() > 1 {
-            return candidates.into_iter().max_by_key(|s| s.updated_at);
+            // the first of the equally recent ones (Swift's `max(by:)`)
+            return candidates.into_iter().rev().max_by_key(|s| s.updated_at);
         }
     }
     None
+}
+
+// ── which session a process names
+
+/// Whether `process_session_id` (what a process names: the UUID of the Codex rollout it has open, the UUID of the Claude transcript it
+/// has open or was resumed with) is the session `session`. Open Island's session ids ARE those UUIDs; Vibe Play's hooks wrap them
+/// (`codex-<thread id>`, `claude-code-<first 12 letters and digits of the conversation id>`), so those are compared through the wrapper.
+pub fn session_names_process_id(session: &AgentSession, process_session_id: &str) -> bool {
+    let wanted = process_session_id.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    if session.id == wanted {
+        return true;
+    }
+    match session.tool {
+        AgentTool::Codex => session.id.strip_prefix("codex-").is_some_and(|thread| thread.eq_ignore_ascii_case(wanted)),
+        AgentTool::ClaudeCode => session.id.strip_prefix("claude-code-").is_some_and(|short| {
+            let process_short: String = wanted.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+            !short.is_empty() && short.eq_ignore_ascii_case(&process_short)
+        }),
+        _ => false,
+    }
 }
 
 // ── liveness
@@ -548,7 +573,7 @@ pub fn session_ids_with_alive_processes(
     }
 
     // Codex CLI sessions: match by session id directly.
-    let codex_process_ids: HashSet<&str> = active_processes.iter().filter(|p| p.tool() == Some(AgentTool::Codex)).filter_map(|p| p.session_id.as_deref()).collect();
+    let codex_process_ids: Vec<&str> = active_processes.iter().filter(|p| p.tool() == Some(AgentTool::Codex)).filter_map(|p| p.session_id.as_deref()).collect();
     // Codex.app sessions: keep alive while the desktop app is running.
     for s in sessions.iter().filter(|s| s.tool == AgentTool::Codex && !s.is_demo_session()) {
         if s.is_codex_app_session {
@@ -558,7 +583,7 @@ pub fn session_ids_with_alive_processes(
             if app.codex_app && !is_stale(s, CODEX_APP_STALENESS_MS) {
                 alive.insert(s.id.clone());
             }
-        } else if codex_process_ids.contains(s.id.as_str()) {
+        } else if codex_process_ids.iter().any(|id| session_names_process_id(s, id)) {
             alive.insert(s.id.clone());
         }
     }
@@ -570,7 +595,7 @@ pub fn session_ids_with_alive_processes(
     // Pass 1: exact session id match.
     for p in &claude_processes {
         if let Some(sid) = &p.session_id {
-            if let Some(m) = tracked_claude.iter().find(|s| !claimed.contains(&s.id) && &s.id == sid) {
+            if let Some(m) = tracked_claude.iter().find(|s| !claimed.contains(&s.id) && session_names_process_id(s, sid)) {
                 alive.insert(m.id.clone());
                 claimed.insert(m.id.clone());
             }
@@ -768,7 +793,7 @@ fn represented_claude_process_keys(sessions: &[AgentSession], active: &[&Process
         if represented.contains(&process_identity_key(p)) {
             continue;
         }
-        if let Some(m) = tracked.iter().find(|s| !claimed.contains(&s.id) && &s.id == sid) {
+        if let Some(m) = tracked.iter().find(|s| !claimed.contains(&s.id) && session_names_process_id(s, sid)) {
             represented.insert(process_identity_key(p));
             claimed.insert(m.id.clone());
         }
@@ -1135,6 +1160,9 @@ mod tests {
         assert_eq!(monitoring_poll_interval(false, false), 300.0);
         assert_eq!(monitoring_wake_interval(false, true), 2.0);
         assert_eq!(monitoring_wake_interval(true, false), 2.0);
+        assert_eq!(monitoring_poll_interval(true, false), 2.0);
+        assert_eq!(monitoring_wake_interval(false, false), 2.0);
+        assert!(!should_perform_full_monitor_reconcile(10, 100, false, false, false));
         assert!(should_perform_full_monitor_reconcile(10, 100, true, false, false));
         assert!(should_perform_full_monitor_reconcile(10, 100, false, true, false));
         assert!(!should_perform_full_monitor_reconcile(10, 100, false, true, true));
@@ -1251,6 +1279,52 @@ mod tests {
 
     /// Port of GrokProcessLivenessTests: with no unique match the fallback keeps every non-ended Grok session alive while a Grok
     /// process runs; ended sessions never come back.
+    #[test]
+    fn grok_process_with_another_terminal_keeps_an_unmatched_session_alive() {
+        let state = SessionState::new(vec![tracked("grok-uuid-1", AgentTool::GrokBuild, Some("/tmp/work"), Some("/dev/ttys099"))]);
+        // no session id and a different TTY: no unique match
+        let procs = vec![snap(AgentTool::GrokBuild, None, Some("/tmp/other"), Some("/dev/ttys001"))];
+        assert!(alive(&state, &procs, AppRunning::default()).contains(&"grok-uuid-1".to_string()));
+    }
+
+    #[test]
+    fn grok_unique_tty_match_claims_the_single_session() {
+        let state = SessionState::new(vec![tracked("grok-uuid-tty", AgentTool::GrokBuild, Some("/tmp/work"), Some("/dev/ttys042"))]);
+        let procs = vec![snap(AgentTool::GrokBuild, None, Some("/tmp/work"), Some("/dev/ttys042"))];
+        assert_eq!(alive(&state, &procs, AppRunning::default()), vec!["grok-uuid-tty"]);
+    }
+
+    #[test]
+    fn an_ended_grok_session_is_not_kept_alive_by_process_presence() {
+        let mut ended = tracked("grok-uuid-ended", AgentTool::GrokBuild, Some("/tmp/work"), Some("/dev/ttys042"));
+        ended.phase = SessionPhase::Completed;
+        ended.is_session_ended = true;
+        let state = SessionState::new(vec![ended]);
+        let procs = vec![snap(AgentTool::GrokBuild, None, Some("/tmp/work"), Some("/dev/ttys042"))];
+        assert!(!alive(&state, &procs, AppRunning::default()).contains(&"grok-uuid-ended".to_string()));
+    }
+
+    #[test]
+    fn a_process_names_the_session_its_hook_wrapped_the_id_of() {
+        // Vibe Play's hooks name the session `codex-<thread id>` / `claude-code-<first 12 letters and digits>`; the process names the bare UUID
+        let codex = tracked("codex-0199abcd-1111-2222-3333-444455556666", AgentTool::Codex, Some("/elsewhere"), None);
+        let other_codex = tracked("codex-ffffffff-1111-2222-3333-444455556666", AgentTool::Codex, Some("/other"), None);
+        let claude = tracked("claude-code-11111111aaaa", AgentTool::ClaudeCode, Some("/nowhere"), Some("/dev/ttys099"));
+        let other_claude = tracked("claude-code-22222222bbbb", AgentTool::ClaudeCode, Some("/nowhere2"), Some("/dev/ttys098"));
+        let state = SessionState::new(vec![codex, other_codex, claude, other_claude]);
+        let procs = vec![
+            snap(AgentTool::Codex, Some("0199ABCD-1111-2222-3333-444455556666"), Some("/a"), Some("/dev/ttys001")),
+            snap(AgentTool::ClaudeCode, Some("11111111-aaaa-4bbb-8ccc-dddddddddddd"), Some("/b"), Some("/dev/ttys002")),
+        ];
+        assert_eq!(alive(&state, &procs, AppRunning::default()), vec!["claude-code-11111111aaaa", "codex-0199abcd-1111-2222-3333-444455556666"]);
+
+        let session = |id: &str, tool| tracked(id, tool, None, None);
+        assert!(session_names_process_id(&session("abc", AgentTool::Codex), "abc"));
+        assert!(!session_names_process_id(&session("codex-abc", AgentTool::ClaudeCode), "abc"));
+        assert!(!session_names_process_id(&session("claude-code-", AgentTool::ClaudeCode), "-"));
+        assert!(!session_names_process_id(&session("codex-abc", AgentTool::Codex), "  "));
+    }
+
     #[test]
     fn grok_fallback_keeps_non_ended_sessions_alive() {
         let a = tracked("g-a", AgentTool::GrokBuild, None, None);

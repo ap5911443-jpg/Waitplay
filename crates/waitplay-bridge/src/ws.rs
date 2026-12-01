@@ -62,6 +62,7 @@ pub fn sanitize_session(session: &AgentSessionInfo) -> AgentSessionInfo {
     out.term_env = None;
     out.claude = None; // prompts and answers say what the user works on
     out.jump_target = None; // where the user's terminal is
+    out.attachment_state = None;
     out
 }
 

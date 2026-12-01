@@ -100,6 +100,9 @@ fn merge_cursor(existing: &Option<CursorSessionMetadata>, discovered: &Option<Cu
 }
 
 fn merge_codex(existing: &Option<CodexSessionMetadata>, discovered: &Option<CodexSessionMetadata>) -> Option<CodexSessionMetadata> {
+    // `mergeCodexMetadata` reads both sides through `sanitizedPrompts`
+    let existing = &existing.as_ref().map(CodexSessionMetadata::sanitized_prompts);
+    let discovered = &discovered.as_ref().map(CodexSessionMetadata::sanitized_prompts);
     let Some(e) = existing else { return discovered.clone().filter(|m| !m.is_empty()) };
     let Some(d) = discovered else { return Some(e.clone()).filter(|m| !m.is_empty()) };
     let merged = CodexSessionMetadata {
@@ -315,6 +318,22 @@ mod tests {
         assert_eq!(m.last_user_prompt.as_deref(), Some("new"));
         assert_eq!((m.transcript_path.as_deref(), m.model.as_deref()), (Some("/t"), Some("m")));
         assert_eq!(merge_claude(&None, &Some(ClaudeSessionMetadata::default())), None);
+    }
+
+    #[test]
+    fn merging_codex_metadata_replaces_an_injected_cached_initial_prompt_only() {
+        let injected = "<environment_context>\n<cwd>/work</cwd>\n</environment_context>";
+        let existing = Some(CodexSessionMetadata { initial_user_prompt: Some(injected.into()), last_user_prompt: Some("keep me".into()), ..CodexSessionMetadata::default() });
+        let discovered = Some(CodexSessionMetadata { initial_user_prompt: Some("real first prompt".into()), last_user_prompt: Some("latest".into()), ..CodexSessionMetadata::default() });
+        let merged = merge_codex(&existing, &discovered).unwrap();
+        // the injected block is no prompt: the discovered first prompt takes its place; the newer last prompt wins as before
+        assert_eq!((merged.initial_user_prompt.as_deref(), merged.last_user_prompt.as_deref()), (Some("real first prompt"), Some("latest")));
+
+        // a discovered prompt that is only context is dropped, and what is cached stays
+        let context_only = Some(CodexSessionMetadata { last_user_prompt: Some(injected.into()), ..CodexSessionMetadata::default() });
+        let kept = merge_codex(&existing, &context_only).unwrap();
+        assert_eq!((kept.initial_user_prompt.as_deref(), kept.last_user_prompt.as_deref()), (None, Some("keep me")));
+        assert_eq!(merge_codex(&None, &context_only), None);
     }
 
     #[test]

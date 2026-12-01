@@ -123,7 +123,7 @@ impl TrackedSessionRecord {
         s.attachment_state = self.attachment_state;
         s.first_seen_at = self.first_seen_at.unwrap_or(self.updated_at);
         s.jump_target = self.jump_target.clone();
-        s.codex_metadata = self.codex_metadata.clone();
+        s.codex_metadata = self.codex_metadata.as_ref().map(CodexSessionMetadata::sanitized_prompts);
         s.claude_metadata = self.claude_metadata.clone();
         s.gemini_metadata = self.gemini_metadata.clone();
         s.open_code_metadata = self.open_code_metadata.clone();

@@ -12,8 +12,8 @@
 //! (a change of Codex.app's running state forces the full pass here, because the bridge, not the app, owns liveness), then sleep for
 //! `monitoring_wake_interval`. Everything slow runs on a worker thread; `on_tick` only decides whether to start one.
 //!
-//! Pi / Oh My Pi heartbeat expiry (`expireStalePiHeartbeatSessions`) works on the session state, so it runs in the bridge, which
-//! owns it (`SessionState::expire_stale_pi_heartbeats`).
+//! Pi / Oh My Pi heartbeat expiry (`expireStalePiHeartbeatSessions`) is not run: Vibe Play's Pi hook is a per-turn watcher, not an
+//! extension that heartbeats, so the bridge ends those sessions by process (`waitplay_bridge::liveness::count_pi_family`).
 
 use crate::jump_resolver;
 use crate::process_discovery::{self, ActiveAgentProcessDiscovery};
@@ -193,7 +193,8 @@ impl Monitor {
                     jump_targets.insert(id, corrected);
                 }
             }
-            // The resolver's targets are applied after the probe's corrections: they win.
+            // As in Open Island's monitor loop the resolver runs off the main actor on the sessions as they were listed (its targets are
+            // `preResolvedJumpTargets`), and they are applied after the probe's corrections: they win.
             jump_targets.extend(env.resolve_jump_targets(&live, &processes));
         }
 

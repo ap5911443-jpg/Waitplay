@@ -225,6 +225,10 @@ pub struct AgentSessionInfo {
     /// for and for a session no look at the processes has judged yet. Not free text: it also goes over the WebSocket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_alive: Option<bool>,
+    /// Whether the terminal probes found the session's terminal place (`AgentSession.attachmentState`): the probes weigh it against the
+    /// last pass (the grace for a session that was attached a moment ago). Local only, like `jump_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_state: Option<crate::session_state::SessionAttachmentState>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

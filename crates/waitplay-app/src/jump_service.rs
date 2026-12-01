@@ -4,18 +4,20 @@
 //! Port of `Sources/OpenIslandApp/TerminalJumpService.swift` (`TerminalJumpService`) and `KeystrokeInjector.swift`
 //! (`KeystrokeInjector`, `DefaultKeystrokeInjector`). The Swift initializer closures (application resolver, running-app check, `open`
 //! action, AppleScript runner, process runner, Warp readers and keystroker, frontmost check) are the fields of [`JumpEnv`], so a test
-//! runs the whole macOS dispatch on any system. The multiplexer, WezTerm, cmux and Rex helper programs go through the same
-//! `jump::Cmd` / `jump::resolve_tool` / `jump::run_capture` / `jump::cmux_focus` the plan based chain in `jump.rs` uses.
+//! runs the whole macOS dispatch on any system. The multiplexer, WezTerm, kitty, cmux and Rex helper programs go through
+//! `jump::Cmd` / `jump::resolve_tool` / `jump::run_capture` / `jump::cmux_focus`. A session no probe has placed yet gets its target from
+//! [`target_from_env`] (what Open Island's hooks record in `jumpTarget`).
 //!
 //! [`JumpService::jump`] dispatches on the operating system: [`Os::Mac`] is the Open Island flow; [`Os::Windows`] is its Windows
 //! counterpart (Windows has no bundle identifiers, TTYs or AppleScript): tmux / Zellij inside WSL through `wsl.exe`, WezTerm's `cli`,
 //! an editor's command line, and for every other terminal the window that owns the agent or its host application, raised through
-//! [`WinOps`] (implemented by `platform/windows.rs`). When nothing specific is known the result is an error and the caller falls back
-//! to `jump::execute`.
+//! [`WinOps`] (implemented by `platform/windows.rs`). When nothing specific is known the result is an error and the caller brings the
+//! window of the application that hosts the agent forward.
 
 #![allow(dead_code)] // each platform uses its own half of this module; the tests use all of it
 
 use crate::jump::{self, tmux_cmd, zellij_cmd, zellij_tab_of, Cmd, Os, Tool};
+use crate::tmux_pane::TmuxPaneResolving;
 use crate::platform::{WindowId, NO_WINDOW};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -254,6 +256,7 @@ const WARP_FRONTMOST_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const WARP_TAB_CYCLE_SETTLE_DELAY: Duration = Duration::from_millis(100);
 
 const WARP_BUNDLE_ID: &str = "dev.warp.Warp-Stable";
+const KITTY_BUNDLE_ID: &str = "net.kovidgoyal.kitty";
 
 // ------------------------------------------------------------------------------------------------------------------ environment
 
@@ -400,7 +403,12 @@ fn default_open_action(arguments: &[String]) -> Result<(), JumpError> {
 fn default_apple_script_runner(script: &str) -> Result<String, JumpError> {
     match subprocess::run("/usr/bin/osascript", &["-e", script], Duration::from_secs(10)) {
         Some(outcome) if outcome.success() => Ok(outcome.stdout.trim().to_string()),
-        _ => Err(JumpError::AppleScriptFailed(script.to_string())),
+        // the script's own error (Automation permission, a missing scripting dictionary) says more than the script does
+        Some(outcome) => {
+            let message = outcome.stderr.trim();
+            Err(JumpError::AppleScriptFailed(if message.is_empty() { script.to_string() } else { message.to_string() }))
+        }
+        None => Err(JumpError::AppleScriptFailed(script.to_string())),
     }
 }
 
@@ -553,6 +561,12 @@ impl JumpService {
             if pane_selected {
                 return Ok("Focused the matching tmux pane.".to_string());
             }
+        }
+
+        if target.terminal_app.trim().eq_ignore_ascii_case("kitty") {
+            let focused = self.jump_to_kitty_window(target);
+            self.open(&["-b", KITTY_BUNDLE_ID])?;
+            return Ok(if focused { "Focused the matching kitty window.".to_string() } else { "Activated kitty. Exact window targeting is still best-effort.".to_string() });
         }
 
         if let Some(host_app_name) = self.unrecognized_host_app_name(&target.terminal_app) {
@@ -898,12 +912,26 @@ return """#
 
     /// `wsl`: the WSL distribution tmux runs in (Windows), `None` for a tmux on this system.
     fn jump_to_tmux_pane(&self, target: &JumpTarget, wsl: Option<&str>) -> bool {
-        let Some(tmux_target) = target.tmux_target.as_deref().filter(|t| !t.is_empty()) else { return false };
+        let Some(reported) = target.tmux_target.as_deref().filter(|t| !t.is_empty()) else { return false };
 
         // tmuxTarget is "session:window.pane" (e.g. "oss-contributions:3.0"). From a GUI app (outside tmux) there is no "current
         // client": $TMUX is not set. We must explicitly find the client TTY and pass it via -c to switch-client.
         let socket = target.tmux_socket_path.as_deref().filter(|s| !s.is_empty());
         let t = |args: &[&str]| (self.env.tool_runner)(&tmux_cmd(wsl, socket, args));
+
+        // A hook only knows the pane id its shell was given ($TMUX_PANE, "%12"): ask tmux for the pane's "session:window.pane"
+        // (`TmuxPaneResolver.pane(forPaneID:)`). A pane tmux no longer knows cannot be jumped to.
+        let resolved;
+        let tmux_target = if reported.starts_with('%') {
+            let Some(out) = t(&["display-message", "-p", "-t", reported, "#{session_name}:#{window_index}.#{pane_index}"]) else { return false };
+            resolved = out.trim().to_string();
+            if resolved.is_empty() {
+                return false;
+            }
+            resolved.as_str()
+        } else {
+            reported
+        };
 
         // Extract "session:window" and "session" from "session:window.pane"
         let session_window = match tmux_target.rfind('.') {
@@ -1002,6 +1030,20 @@ return """#
         );
 
         Ok(self.run_apple_script(&script)? == "matched")
+    }
+
+    // ------------------------------------------------------------------------------------------------------ kitty (Vibe Play)
+
+    /// kitty has no entry in Open Island's table: its window is focused through remote control (`kitten @ focus-window`, over the
+    /// socket the hook's environment named), after which the application is brought forward. `terminal_session_id` is kitty's window id.
+    fn jump_to_kitty_window(&self, target: &JumpTarget) -> bool {
+        let Some(window) = target.terminal_session_id.as_deref().and_then(|id| clean("kittyWindow", id)) else { return false };
+        let mut args = jump::argv(&["@"]);
+        if let Some(listen) = self.env.term_env.get("kittyListen").and_then(|v| clean("kittyListen", v)) {
+            args.extend(["--to".to_string(), listen]);
+        }
+        args.extend(jump::argv(&["focus-window", "--match", &format!("id:{window}")]));
+        (self.env.tool_runner)(&Cmd { tool: Tool::Kitten, args }).is_some()
     }
 
     // ------------------------------------------------------------------------------------------ WezTerm family (Kaku / WezTerm)
@@ -1568,6 +1610,86 @@ fn path_key(os: Os, path: &str) -> String {
     if absolute { format!("/{joined}") } else { joined }
 }
 
+// ------------------------------------------------------------------------------------------------- a session no probe has placed yet
+
+/// The jump target of a session the terminal probes have not placed yet (a hook fired a second ago, the monitor has not run): what
+/// the hook's environment (`env`), the agent's folder and terminal device, and the application its process tree leads to (`host`: a
+/// bundle identifier on macOS, an executable name on Windows; empty when unknown) say, in the shape Open Island's hooks record it
+/// (`terminalApp`, `terminalSessionID`, `terminalTTY`, `tmuxTarget`, ...). `tmux` names a pane id's place and the terminal around it
+/// (`HermesHookPayload.withRuntimeContext`: a tmux pane overrides what a host terminal's environment leaked into it).
+pub fn target_from_env(os: Os, env: &TermEnv, cwd: &str, tty: &str, host: &str, tmux: Option<&dyn TmuxPaneResolving>) -> JumpTarget {
+    let get = |k: &str| env.get(k).and_then(|v| clean(k, v));
+    let host = jump::effective_host(os, host, env);
+    let kind = jump::kind_of(os, &host);
+    let mut app: Option<String> = match os {
+        Os::Mac => KNOWN_APPS
+            .iter()
+            .find(|d| d.all_bundle_identifiers().any(|b| b == host))
+            .map(|d| d.display_name.to_string())
+            .or_else(|| (kind == jump::Kind::Kitty).then(|| "kitty".to_string())),
+        Os::Windows => {
+            let stem = normalize_windows_app_name(&host);
+            resolve_windows_app(&stem).map(|a| a.display_name.to_string()).or_else(|| (!stem.is_empty()).then_some(stem))
+        }
+    };
+    let mut session_id = match kind {
+        jump::Kind::ITerm => get("itermSession"),
+        jump::Kind::Ghostty => get("ghosttyTerminal"),
+        jump::Kind::WezTerm | jump::Kind::Kaku => get("weztermPane"),
+        jump::Kind::Kitty => get("kittyWindow"),
+        jump::Kind::Cmux => get("cmuxSurface"),
+        _ => None,
+    };
+    let mut tmux_target = None;
+    let mut terminal_tty = if get("tmuxPane").is_some() || get("zellijPane").is_some() { None } else { jump::valid_tty(tty) };
+    if let Some(pane) = get("tmuxPane") {
+        // the terminal identifiers of a tmux pane's environment belong to the terminal that first started tmux, not to the pane
+        session_id = None;
+        tmux_target = Some(pane.clone());
+        if os == Os::Mac {
+            let socket = get("tmuxSocket");
+            let live;
+            let resolver: Option<&dyn TmuxPaneResolving> = match tmux {
+                Some(given) => Some(given),
+                None => {
+                    live = crate::tmux_pane::TmuxPaneResolver::resolve_tmux_path()
+                        .filter(|(_, launcher)| launcher.is_empty())
+                        .and_then(|(path, _)| crate::tmux_pane::TmuxPaneResolver::new(Some(&path), socket.as_deref()));
+                    live.as_ref().map(|r| r as &dyn TmuxPaneResolving)
+                }
+            };
+            if let Some((r, found)) = resolver.and_then(|r| r.pane_for_pane_id(&pane).map(|p| (r, p))) {
+                let session = found.target.split(':').next().map(str::to_string);
+                if let Some(host_terminal) = r.host_terminal_app(session.as_deref()) {
+                    app = Some(host_terminal);
+                }
+                terminal_tty = found.tty.clone().filter(|t| !t.is_empty());
+                tmux_target = Some(found.target);
+            }
+        }
+    } else if let Some(pane) = get("zellijPane") {
+        // Zellij is a multiplexer, not an application: the terminal around it is found when the jump runs
+        session_id = Some(match get("zellijSession") {
+            Some(session) => format!("{pane}:{session}"),
+            None => pane,
+        });
+        app = Some("zellij".to_string());
+    }
+    let workspace = cwd.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Workspace");
+    JumpTarget {
+        terminal_app: app.unwrap_or_else(|| "Unknown".to_string()),
+        workspace_name: workspace.to_string(),
+        pane_title: String::new(),
+        working_directory: Some(cwd.to_string()).filter(|c| !c.is_empty()),
+        terminal_session_id: session_id,
+        terminal_tty,
+        tmux_target,
+        tmux_socket_path: get("tmuxSocket"),
+        warp_pane_uuid: None,
+        codex_thread_id: None,
+    }
+}
+
 // --------------------------------------------------------------------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -2040,6 +2162,112 @@ end tell"#
 
         assert_eq!(result, "Focused the matching tmux pane.");
         assert!(!log.borrow().iter().any(|c| c.args.iter().any(|a| a == "switch-client")));
+    }
+
+    #[test]
+    fn tmux_jump_resolves_the_pane_id_a_hook_reported_before_selecting_it() {
+        let (mut env, _) = recording_env();
+        let log = tool_log(&mut env, |cmd| Some(if cmd.args.iter().any(|a| a == "display-message") { "work:3.1\n".to_string() } else { String::new() }));
+
+        let result = service(env).jump(&JumpTarget { tmux_target: Some("%12".into()), ..JumpTarget::new("Unknown", "p", "") }).unwrap();
+
+        assert_eq!(result, "Focused the matching tmux pane.");
+        let args: Vec<Vec<String>> = log.borrow().iter().map(|c| c.args.clone()).collect();
+        assert_eq!(args[0], strings(&["display-message", "-p", "-t", "%12", "#{session_name}:#{window_index}.#{pane_index}"]));
+        assert!(args.iter().any(|a| *a == strings(&["select-window", "-t", "work:3"])));
+        assert!(args.iter().any(|a| *a == strings(&["select-pane", "-t", "work:3.1"])));
+    }
+
+    #[test]
+    fn tmux_jump_to_a_pane_tmux_no_longer_knows_does_nothing() {
+        let (mut env, _) = recording_env();
+        let log = tool_log(&mut env, |_| None);
+
+        let result = service(env).jump(&JumpTarget { tmux_target: Some("%99".into()), ..JumpTarget::new("Unknown", "p", "") });
+
+        assert!(result.is_err());
+        assert_eq!(log.borrow().len(), 1, "only the lookup of the pane ran");
+    }
+
+    #[test]
+    fn kitty_jump_focuses_the_window_over_its_socket_then_activates_the_app() {
+        let (mut env, opened) = recording_env();
+        env.term_env.insert("kittyListen".into(), "unix:/tmp/kitty-77".into());
+        let log = tool_log(&mut env, |_| Some(String::new()));
+
+        let result = service(env).jump(&JumpTarget { terminal_session_id: Some("9".into()), ..JumpTarget::new("kitty", "p", "") }).unwrap();
+
+        assert_eq!(result, "Focused the matching kitty window.");
+        assert_eq!(log.borrow()[0].tool, Tool::Kitten);
+        assert_eq!(log.borrow()[0].args, strings(&["@", "--to", "unix:/tmp/kitty-77", "focus-window", "--match", "id:9"]));
+        assert_eq!(*opened.borrow(), vec![strings(&["-b", "net.kovidgoyal.kitty"])]);
+    }
+
+    struct StubTmux;
+
+    impl TmuxPaneResolving for StubTmux {
+        fn pane_for_tty(&self, _tty: &str) -> Option<crate::tmux_pane::TmuxPane> {
+            None
+        }
+        fn pane_for_pane_id(&self, pane_id: &str) -> Option<crate::tmux_pane::TmuxPane> {
+            (pane_id == "%7").then(|| crate::tmux_pane::TmuxPane::new("work:2.0", Some("/dev/ttys020")))
+        }
+        fn host_terminal_app(&self, session: Option<&str>) -> Option<String> {
+            (session == Some("work")).then(|| "VS Code".to_string())
+        }
+        fn socket_path(&self) -> Option<String> {
+            None
+        }
+    }
+
+    fn term_env(pairs: &[(&str, &str)]) -> TermEnv {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn the_target_of_an_unplaced_session_names_its_terminal_and_the_place_in_it() {
+        let ghostty = target_from_env(Os::Mac, &term_env(&[("ghosttyTerminal", "T-1")]), "/Users/u/proj", "ttys003", "com.mitchellh.ghostty", None);
+        assert_eq!((ghostty.terminal_app.as_str(), ghostty.workspace_name.as_str()), ("Ghostty", "proj"));
+        assert_eq!((ghostty.terminal_session_id.as_deref(), ghostty.terminal_tty.as_deref(), ghostty.working_directory.as_deref()), (Some("T-1"), Some("/dev/ttys003"), Some("/Users/u/proj")));
+
+        let iterm = target_from_env(Os::Mac, &term_env(&[("program", "iTerm.app"), ("itermSession", "AB-12")]), "/w", "", "", None);
+        assert_eq!((iterm.terminal_app.as_str(), iterm.terminal_session_id.as_deref()), ("iTerm", Some("AB-12")));
+
+        let kitty = target_from_env(Os::Mac, &term_env(&[("kittyWindow", "4")]), "/w", "", "", None);
+        assert_eq!((kitty.terminal_app.as_str(), kitty.terminal_session_id.as_deref()), ("kitty", Some("4")));
+
+        let nothing = target_from_env(Os::Mac, &TermEnv::new(), "/w", "", "", None);
+        assert_eq!(nothing.terminal_app, "Unknown");
+    }
+
+    #[test]
+    fn a_tmux_pane_overrides_the_terminal_environment_that_leaked_into_it() {
+        let env = term_env(&[("program", "iTerm.app"), ("itermSession", "LEAKED"), ("tmuxPane", "%7")]);
+        let target = target_from_env(Os::Mac, &env, "/w/app", "ttys001", "", Some(&StubTmux));
+        assert_eq!(target.terminal_app, "VS Code");
+        assert_eq!(target.tmux_target.as_deref(), Some("work:2.0"));
+        assert_eq!(target.terminal_tty.as_deref(), Some("/dev/ttys020"));
+        assert_eq!(target.terminal_session_id, None);
+
+        // a pane tmux does not know keeps its id, for the jump to resolve
+        let unknown = target_from_env(Os::Mac, &term_env(&[("tmuxPane", "%8"), ("tmuxSocket", "/tmp/tmux-1/default")]), "/w/app", "ttys001", "", Some(&StubTmux));
+        assert_eq!((unknown.tmux_target.as_deref(), unknown.tmux_socket_path.as_deref(), unknown.terminal_tty.as_deref()), (Some("%8"), Some("/tmp/tmux-1/default"), None));
+    }
+
+    #[test]
+    fn a_zellij_pane_is_named_by_pane_and_session() {
+        let target = target_from_env(Os::Mac, &term_env(&[("zellijPane", "7"), ("zellijSession", "calm-fox")]), "/w", "ttys001", "com.apple.Terminal", None);
+        assert_eq!((target.terminal_app.as_str(), target.terminal_session_id.as_deref(), target.terminal_tty.as_deref()), ("zellij", Some("7:calm-fox"), None));
+    }
+
+    #[test]
+    fn windows_hosts_are_named_by_their_executable() {
+        let terminal = target_from_env(Os::Windows, &term_env(&[("wtSession", "0b1f2a3c-1111")]), "C:\\work\\app", "", "", None);
+        assert_eq!((terminal.terminal_app.as_str(), terminal.workspace_name.as_str()), ("Windows Terminal", "app"));
+        let editor = target_from_env(Os::Windows, &TermEnv::new(), "C:\\work\\app", "", "code", None);
+        assert_eq!(editor.terminal_app, "VS Code");
+        let wsl = target_from_env(Os::Windows, &term_env(&[("wslDistro", "Ubuntu"), ("tmuxPane", "%3")]), "/home/u/app", "", "", None);
+        assert_eq!((wsl.tmux_target.as_deref(), wsl.terminal_app.as_str()), (Some("%3"), "Unknown"));
     }
 
     #[test]
