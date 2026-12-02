@@ -63,6 +63,8 @@ mod profile;
 mod single_instance;
 mod sites;
 #[cfg(any(target_os = "macos", windows, test))]
+mod claude_oauth;
+#[cfg(any(target_os = "macos", windows, test))]
 mod usage;
 #[cfg(any(target_os = "macos", windows, test))]
 mod warp_sqlite;

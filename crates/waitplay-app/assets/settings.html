@@ -281,6 +281,7 @@ input[type=range] { width: 160px; accent-color: var(--accent); }
 
 <script src="i18n.js"></script>
 <script src="mascot.js"></script>
+<script src="island_fx.js"></script>
 <script src="personalization_preview.js"></script>
 <script>
 "use strict";
@@ -925,7 +926,8 @@ function ppNotchPreview() {
   const paint = reg(() => {
     const p = profilePrefs();
     pill.update({ layout: editProfile() === "notch" ? "macbook" : "external", mode: pvMode, centerLabel: p.centerLabel, rightSlot: p.rightSlot, background: p.background,
-      mascot: { on: settings().mascot !== false, intensity: settings().mascotIntensity, reduce: !!settings().reduceMotion }, logo: appLogo });
+      mascot: { on: settings().mascot !== false, intensity: settings().mascotIntensity, reduce: !!settings().reduceMotion }, logo: appLogo,
+      activity: p[ACT_KEY[pvMode]], glow: p.glow, speed: speedOf(p), reduce: reduceOf() });
     setText(auto, pvAuto ? "auto \u2713" : "auto"); setAttr(auto, "aria-checked", pvAuto);
     modeBtns.forEach((b, i) => { setAttr(b, "aria-checked", !pvAuto && PV_MODES[i] === pvMode); });
   });
@@ -940,12 +942,67 @@ function ppSessionPreview() {
   const list = PP.sessionList();
   let sig = "";
   reg(() => {
-    const p = profilePrefs(), s = JSON.stringify([editProfile(), p]);
+    const p = profilePrefs(), reduce = reduceOf(), s = JSON.stringify([editProfile(), p, reduce]);
     if (s === sig) return;
     sig = s;
-    list.update({ profile: editProfile(), background: p.background, indicator: p.stateIndicator, group: p.sessionGroup, sort: p.sessionSort, threshold: p.completedStaleThreshold });
+    list.update({ profile: editProfile(), background: p.background, indicator: p.stateIndicator, group: p.sessionGroup, sort: p.sessionSort, threshold: p.completedStaleThreshold, fx: fxOf(p), speed: speedOf(p), reduce });
   });
+  // what the real island does each time it opens or a session finishes, once more
+  setInterval(() => { if (current === "personalization") list.replay(); }, 3600);
   return h("div", { class: "pp-sec" }, h("div", { class: "gtitle" }, "Session list preview"), h("div", { class: "pp-stage l" }, list.el));
+}
+
+/* ---------- Animations & graphics: what moves on the island, chosen for the profile being edited; every picture and the preview move as the island does ---------- */
+const ACT_KEY = { idle: "activityIdle", running: "activityRunning", waiting: "activityWaiting" };
+const fxOf = p => ({ dotPulse: p.dotPulse, shimmer: p.rowShimmer, needsGlow: p.needsGlow, flash: p.completionFlash, stagger: p.rowStagger, tick: p.tickNumbers });
+const speedOf = p => (p.animationSpeed || 100) / 100;
+const reduceOf = () => !!settings().reduceMotion;
+const ACT_OPTS = [["bars", "Bars"], ["waveform", "Waveform"], ["pulseRing", "Pulse ring"], ["orbit", "Orbit"], ["spinner", "Spinner"], ["typing", "Typing dots"], ["comet", "Comet"], ["scanline", "Scanline"], ["none", "None"]];
+const FX_SWITCHES = [
+  ["dotPulse", "State-dot pulse"], ["rowShimmer", "Running shimmer"], ["needsGlow", "Needs-you glow"],
+  ["completionFlash", "Completion flash"], ["rowStagger", "Staggered rows"], ["tickNumbers", "Number ticks"]
+];
+
+/* the island closing and opening by itself, with the choices of the profile being edited (the graphic follows the notch preview's state) */
+function ppMotionPreview() {
+  const mp = PP.motionPreview();
+  const replay = h("button", { class: "pp-chip", type: "button" }, "replay");
+  replay.addEventListener("click", () => mp.replay());
+  const note = h("div", { class: "note" }, "Reduce motion is on: nothing moves here or on the island.");
+  reg(() => {
+    mp.update(Object.assign({}, profilePrefs(), { profile: editProfile(), mode: pvMode, reduce: reduceOf(),
+      mascot: { on: settings().mascot !== false, intensity: settings().mascotIntensity, reduce: reduceOf() }, logo: appLogo }));
+    toggleHidden(note, !reduceOf());
+  });
+  return h("div", { class: "pp-sec" }, h("div", { class: "gtitle" }, "Motion preview"),
+    h("div", { class: "pp-stage m" }, mp.el, h("div", { class: "pp-chips" }, replay)), note);
+}
+
+/* the animation's speed: the preview follows the slider as it moves, the choice is kept when it is let go */
+function ppSpeed() {
+  const inp = h("input", { type: "range", min: "50", max: "200", step: "5", "aria-label": "Animation speed" }), val = h("b", {});
+  const put = v => ({ island: { [editProfile()]: { animationSpeed: v } } });
+  inp.addEventListener("input", () => { mergePatch(S.settings, put(+inp.value)); render(); });
+  inp.addEventListener("change", () => setProfile({ animationSpeed: +inp.value }));
+  reg(() => { const v = profilePrefs().animationSpeed; if (document.activeElement !== inp || +inp.value !== v) inp.value = String(v); setText(val, (v / 100).toFixed(2).replace(/0$/, "") + "\u00d7"); });
+  return h("div", { class: "pp-sec" }, h("div", { class: "gtitle" }, "Animation speed"),
+    h("div", { class: "note" }, "How fast everything on the island moves: the open and close animation, the graphics and the row effects."),
+    h("div", { class: "pp-speed" }, h("span", { class: "rdesc" }, "Slower"), inp, h("span", { class: "rdesc" }, "Faster"), val));
+}
+
+/* the row effects: one switch each, with its picture */
+function ppSwitches(title, note) {
+  const grid = h("div", { class: "pp-grid", role: "group", "aria-label": title });
+  grid.style.gridTemplateColumns = "repeat(3,minmax(0,1fr))";
+  const cards = FX_SWITCHES.map(([key, text]) => {
+    const state = h("div", { class: "pp-s" });
+    const b = h("button", { class: "pp-tg", type: "button", role: "switch" }, h("div", { class: "pp-ico" }, PP.icon(key)), h("div", { class: "pp-t" }, text), state);
+    b.addEventListener("click", () => setProfile({ [key]: !profilePrefs()[key] }));
+    grid.append(b);
+    return () => { const on = !!profilePrefs()[key]; setAttr(b, "aria-checked", on); setText(state, on ? "On" : "Off"); };
+  });
+  reg(() => cards.forEach(f => f()));
+  return h("div", { class: "pp-sec" }, h("div", { class: "gtitle" }, title), note && h("div", { class: "note" }, note), grid);
 }
 
 function ppReset() {
@@ -961,6 +1018,8 @@ function ppReset() {
 
 function panePersonalization() {
   const stale = [["twoMinutes", "2 min"], ["fiveMinutes", "5 min"], ["tenMinutes", "10 min"], ["twentyMinutes", "20 min"], ["never", "Never"]];
+  // nothing on the island or in the previews moves when the user asked for no motion
+  reg(() => document.documentElement.classList.toggle("fx-still", reduceOf()));
   return h("div", { class: "stack" },
     ppProfiles(),
     h("div", { class: "pp-box" }, h("div", { class: "pp-part" }, "Notch"),
@@ -969,6 +1028,15 @@ function panePersonalization() {
       ppChoice("02 \u00b7 Center label", "External displays only \u2014 the physical notch covers this space on MacBook.", "centerLabel",
         [["agentAction", "Agent \u00b7 action"], ["sessionName", "Session name"], ["off", "Off"]], { dim: () => editProfile() === "notch" }),
       ppChoice("03 \u00b7 Background", "Pure black blends the island into the MacBook's physical notch.", "background", [["graphite", "Graphite"], ["black", "Pure black"]])),
+    h("div", { class: "pp-box" }, h("div", { class: "pp-part" }, "Animations & graphics"),
+      ppMotionPreview(),
+      ppChoice("01 \u00b7 Idle graphic", "Next to the right slot of the closed island while nothing runs. The companion always keeps its own animation.", "activityIdle", ACT_OPTS, { cls: "pp-sw" }),
+      ppChoice("02 \u00b7 Running graphic", "While an agent is working.", "activityRunning", ACT_OPTS, { cls: "pp-sw" }),
+      ppChoice("03 \u00b7 Waiting graphic", "While an agent needs you.", "activityWaiting", ACT_OPTS, { cls: "pp-sw" }),
+      ppChoice("04 \u00b7 Open and close", "How the island grows into its list and folds back.", "openAnimation", [["spring", "Spring"], ["smooth", "Smooth"], ["bouncy", "Bouncy"], ["fade", "Fade"], ["instant", "Instant"]]),
+      ppSpeed(),
+      ppChoice("05 \u00b7 Glow", "The light the island casts around itself while an agent works or waits.", "glow", [["off", "Off"], ["subtle", "Subtle"], ["vivid", "Vivid"]]),
+      ppSwitches("06 \u00b7 Row effects", "What the rows of the session list do.")),
     h("div", { class: "pp-box" }, h("div", { class: "pp-part" }, "Session list"),
       ppSessionPreview(),
       ppChoice("02 \u00b7 Usage", "Controls whether the opened island shows compact agent usage.", "usageDisplay", [["hidden", "Hidden"], ["compact", "Compact"]]),
@@ -1198,6 +1266,7 @@ function usageCard(key) {
     const bits = [];
     if (u.capturedAt) bits.push("Updated " + fmtAgo(Date.now() - u.capturedAt));
     if (u.cached) bits.push("saved reading");
+    if (u.source === "live") bits.push("live from Anthropic");
     setText(sub, u.available ? bits.join(" \u00b7 ") : "Not available");
     setText(btn, u.action === "repair" ? "Repair" : "Enable");
     toggleHidden(btn, !u.action);
@@ -1224,7 +1293,22 @@ function usageCard(key) {
 }
 function paneUsage() {
   const when = h("div", { class: "grow rdesc" });
-  reg(() => setText(when, "Read from files on this " + THIS_PC + ", nothing is sent anywhere." + (S.usage && S.usage.refreshedAt ? " Checked " + fmtAgo(Date.now() - S.usage.refreshedAt) + "." : "")));
+  const liveOn = () => settings().claudeLiveUsage !== false;
+  reg(() => setText(when, (liveOn() ? "Read from files on this " + THIS_PC + " and, for Claude Code, from Anthropic." : "Read from files on this " + THIS_PC + ", nothing is sent anywhere.") + (S.usage && S.usage.refreshedAt ? " Checked " + fmtAgo(Date.now() - S.usage.refreshedAt) + "." : "")));
+  const LIVE_STATES = {
+    waiting: "Waiting for the first answer from Anthropic.",
+    expired: "Claude Code's sign-in has expired. Open Claude Code once and the live limits resume.",
+    noSignIn: "No Claude Code sign-in was found on this " + THIS_PC + ".",
+    limited: "Anthropic asked Vibe Play to slow down. It will try again shortly.",
+    rejected: "Anthropic did not accept Claude Code's sign-in. Open Claude Code to renew it.",
+    unavailable: "Anthropic could not be reached. It will try again shortly.",
+  };
+  const liveNote = h("div", { class: "rdesc", style: "padding:0 4px" });
+  reg(() => {
+    const st = settings().claudeLiveUsage === false ? "off" : ((S.usage && S.usage.claude && S.usage.claude.live && S.usage.claude.live.state) || "waiting");
+    setText(liveNote, LIVE_STATES[st] || "");
+    toggleHidden(liveNote, !LIVE_STATES[st]);
+  });
   const codexSec = section("Codex", usageCard("codex"));
   reg(() => toggleHidden(codexSec, settings().showCodexUsage === false));
   return h("div", { class: "stack" }, banners(),
@@ -1232,6 +1316,8 @@ function paneUsage() {
     section("Claude Code", usageCard("claude")),
     codexSec,
     group(switchRow("Show Codex limits", "Read from Codex's own session logs on this " + THIS_PC + ".", "showCodexUsage")),
+    group(switchRow("Read Claude's live limits from Anthropic (uses your Claude Code sign-in)", "Asks Anthropic for your current 5-hour and 7-day limits, even when no Claude session is running. Only Claude Code's sign-in token is sent, and only to api.anthropic.com. Off: only what Claude Code reports to its status line is used.", "claudeLiveUsage")),
+    liveNote,
     h("div", { class: "note" }, "Claude Code reports its limits through its status line, and only for Claude.ai Pro and Max plans. Vibe Play adds its status line only when you have none and never replaces yours. Codex limits come from its local session logs. Numbers are the last ones the agent reported."));
 }
 setInterval(() => { if (current === "usage" && !document.hidden) send({ t: "usageRefresh" }); }, 30000);
@@ -1737,7 +1823,7 @@ if (!window.ipc) {
       notifications: true, notificationSecs: 5, approveFromNotch: true, soundMuted: false, soundVolume: 70, soundName: "gentle", soundCustomFile: "",
       soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false },
       mascot: true, mascotIntensity: "subtle", mascotIdle: true, mascotPointer: true, reduceMotion: false,
-      autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true,
+      autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true, claudeLiveUsage: true,
       notificationEvents: { started: true, waiting: true, done: true, error: true, ready: true },
       platforms: { instagram: true, x: true, youtube: false }, preferredPlatform: "instagram", onFinish: "hide",
       island: { notch: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, pill: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, completionReply: true, autoExpand: true, cardSecs: 10, hoverOpen: true, debugTools: false },

@@ -15,7 +15,7 @@ const PersonalizationPreview = (function () {
 
   /* what Open Island's `IslandAppearancePreferences` start as in Vibe Play (island_prefs.rs `Appearance::default`); a page test keeps
      this line equal to the Rust defaults, so "Restore defaults" cannot drift from them */
-  const APPEARANCE_DEFAULTS = {"rightSlot":"none","centerLabel":"off","usageDisplay":"compact","stateIndicator":"animatedDot","sessionGroup":"none","sessionSort":"attention","completedStaleThreshold":"fiveMinutes","background":"graphite"};
+  const APPEARANCE_DEFAULTS = {"rightSlot":"none","centerLabel":"off","usageDisplay":"compact","stateIndicator":"animatedDot","sessionGroup":"none","sessionSort":"attention","completedStaleThreshold":"fiveMinutes","background":"graphite","activityIdle":"none","activityRunning":"none","activityWaiting":"none","glow":"subtle","openAnimation":"spring","animationSpeed":100,"dotPulse":true,"rowShimmer":false,"needsGlow":false,"completionFlash":false,"rowStagger":false,"tickNumbers":false};
 
   const MAC = /Macintosh|Mac OS X/.test(navigator.userAgent);
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "Cascadia Mono", monospace';
@@ -84,18 +84,18 @@ const PersonalizationPreview = (function () {
 
 /* the opened island with the session list */
 .pp-panel{position:relative;margin:0 auto;background:var(--pp-fill,#0d0d10);color:#fff;box-shadow:0 12px 22px rgba(0,0,0,.36);overflow:visible}
-.pp-panel[data-profile=pill]{width:min(520px,100%);border-radius:0 0 22px 22px}
-.pp-panel[data-profile=notch]{width:min(496px,calc(100% - 44px));border-radius:0 0 22px 22px}
+.pp-panel[data-profile=pill]{width:min(560px,100%);border-radius:0 0 22px 22px}
+.pp-panel[data-profile=notch]{width:min(516px,calc(100% - 44px));border-radius:0 0 22px 22px}
 .pp-panel[data-profile=notch]::before,.pp-panel[data-profile=notch]::after{content:"";position:absolute;top:0;width:22px;height:22px;pointer-events:none}
 .pp-panel[data-profile=notch]::before{right:100%;background:radial-gradient(circle farthest-side at 0 100%,transparent 97%,var(--pp-fill,#0d0d10) 100%)}
 .pp-panel[data-profile=notch]::after{left:100%;background:radial-gradient(circle farthest-side at 100% 100%,transparent 97%,var(--pp-fill,#0d0d10) 100%)}
 .pp-clip{border-radius:inherit;overflow:hidden}
 .pp-panel[data-profile=notch] .pp-clip{--in:24px}
 .pp-panel[data-profile=pill] .pp-clip{--in:16px}
-.pp-head{display:flex;align-items:center;gap:8px;height:42px;padding:0 var(--in);border-bottom:1px solid rgba(255,255,255,.05)}
+.pp-head{display:flex;align-items:center;gap:6px;height:42px;padding:0 var(--in);border-bottom:1px solid rgba(255,255,255,.05)}
 .pp-head .pp-glyph{width:24px;height:24px}
 .pp-eyebrow{font:600 10.5px/1 ${MONO};letter-spacing:.13em;text-transform:uppercase;color:rgba(255,255,255,.55);white-space:nowrap}
-.pp-metrics{display:flex;align-items:center;gap:9px;font:600 10.5px/1 ${MONO};color:rgba(255,255,255,.48);white-space:nowrap;min-width:0;overflow:hidden}
+.pp-metrics{display:flex;align-items:center;gap:6px;font:600 10.5px/1 ${MONO};color:rgba(255,255,255,.48);white-space:nowrap;min-width:0;overflow:hidden}
 .pp-metrics span{display:inline-flex;align-items:center;gap:4px}
 .pp-metrics i{width:5.5px;height:5.5px;border-radius:50%;display:block}
 .pp-metrics .tot{color:rgba(255,255,255,.34)}
@@ -147,18 +147,62 @@ const PersonalizationPreview = (function () {
 .pp-d2{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78)}
 .pp-cmd{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78);background:rgba(255,255,255,.045);border-radius:7px;padding:6px 10px}
 .pp-dh{display:flex;align-items:center;gap:10px;align-self:stretch;min-height:22px}
-.pp-jump{margin-left:auto;flex:none;padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.08);color:#fff;white-space:nowrap}
-.pp-jump.pp-solo{margin-left:0}
 .pp-note{font-size:11.2px;line-height:15px;color:rgba(255,255,255,.62)}
 .pp-btns{display:flex;gap:6px;align-self:stretch}
 .pp-pb{flex:1;height:26px;border-radius:13px;display:flex;align-items:center;justify-content:center;padding:0 14px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.08);color:#fff}
 .pp-pb.allow{background:rgba(47,210,139,.22);box-shadow:inset 0 0 0 1px rgba(47,210,139,.55)} .pp-pb.deny{background:rgba(255,97,89,.2);box-shadow:inset 0 0 0 1px rgba(255,97,89,.5)}
-.pp-btns .pp-pb:nth-child(3){flex:1.4;font-weight:500;color:rgba(255,255,255,.62)}
+.pp-btns .pp-pb:nth-child(3){flex:1.3;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)} .pp-btns .pp-pb:nth-child(4){flex:1.4;font-weight:500;color:rgba(255,255,255,.62)}
+.pp-qh{font:600 10.5px/1 ${MONO};letter-spacing:.02em;text-transform:uppercase;color:rgba(255,255,255,.62)} .pp-qq{font-size:12.5px;font-weight:600;margin-top:-3px}
+.pp-opts{display:flex;gap:6px} .pp-opts span{padding:6px 12px;border-radius:15px;font-size:12px;font-weight:600;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.pp-pb.dis{align-self:stretch;flex:none;opacity:.5;background:rgba(47,210,139,.12);box-shadow:inset 0 0 0 1px rgba(47,210,139,.3);color:rgba(255,255,255,.7)}
 .pp-reply{display:flex;align-items:center;gap:6px;align-self:stretch} .pp-reply .pp-pb{flex:none}
 .pp-input{flex:1;height:28px;border-radius:14px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:rgba(255,255,255,.55);background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
 .pp-usage{margin-left:auto;display:flex;gap:6px;flex:none}
 .pp-usage+.pp-gear{margin-left:0}
 .pp-uchip{display:inline-flex;align-items:center;gap:6px;font:600 10px/1 ${MONO};background:rgba(255,255,255,.08);border-radius:999px;padding:4px 8px;color:rgba(255,255,255,.62);white-space:nowrap}
+.pp-mute{width:22px;height:22px;margin-left:-4px;display:grid;place-items:center;flex:none;color:rgba(255,255,255,.8)} .pp-mute svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.3;stroke-linecap:round}
+.pp-actw{display:none;flex:none} .pp-actw:not(:empty){display:inline-flex}
+.pp-panel[data-dp="0"] .pp-dot{animation:none!important}
+/* the light round the island (Glow): subtle is the plain rim; off keeps a hairline; vivid is wider and breathes */
+.pp-pill[data-glow=off],.pp-ms[data-glow=off]{box-shadow:inset 1px 0 0 rgba(255,255,255,.08),inset -1px 0 0 rgba(255,255,255,.08),inset 0 -1px 0 rgba(255,255,255,.08)}
+.pp-pill[data-glow=vivid],.pp-ms[data-glow=vivid]{animation:pp-gp calc(2.8s / var(--spd,1)) ease-in-out infinite}
+@keyframes pp-gp{0%,100%{box-shadow:inset 1px 0 0 var(--pp-rim),inset -1px 0 0 var(--pp-rim),inset 0 -1px 0 var(--pp-rim),0 8px 20px -4px var(--pp-rim)}50%{box-shadow:inset 1px 0 0 var(--pp-rim),inset -1px 0 0 var(--pp-rim),inset 0 -1px 0 var(--pp-rim),0 10px 30px -2px var(--pp-rim)}}
+/* the motion preview: the island opening and folding with the chosen animation, speed, effects and light */
+.pp-stage.m{padding:14px 14px 18px;display:flex;flex-direction:column;align-items:center;gap:12px}
+.pp-m{position:relative;width:100%;height:240px}
+.pp-ms{position:absolute;top:0;left:50%;transform:translateX(-50%);overflow:hidden;background:var(--pp-fill,#0d0d10);border-radius:0 0 16px 16px;--pp-rim:rgba(255,255,255,.1);
+  box-shadow:inset 1px 0 0 var(--pp-rim),inset -1px 0 0 var(--pp-rim),inset 0 -1px 0 var(--pp-rim),0 6px 14px -7px var(--pp-rim);
+  transition:width var(--d,.7s) var(--c,ease),height var(--d,.7s) var(--c,ease),border-radius var(--d,.7s) var(--c,ease),box-shadow .4s ease}
+.pp-mc,.pp-mo{position:absolute;top:0;left:50%;transition:opacity .22s ease}
+.pp-mc{transform:translateX(-50%)} .pp-mo{width:560px;margin-left:-280px}
+.pp-ms:not(.open) .pp-mo,.pp-ms.open .pp-mc{opacity:0;pointer-events:none}
+.pp-ms.pop{animation:pp-pop calc(.3s / var(--spd,1)) ease both} @keyframes pp-pop{from{opacity:0}to{opacity:1}}
+.pp-mo .pp-panel{box-shadow:none;border-radius:0}
+/* the pictures on the cards of Animations & graphics (they move as the real thing does) */
+.pp-ico .fx-act{transform:scale(2)}
+.pp-oa{position:relative;width:96px;height:44px}
+.pp-oa i{position:absolute;top:0;left:50%;margin-left:-32px;width:64px;height:38px;border-radius:0 0 9px 9px;background:rgba(244,242,234,.88);transform-origin:50% 0;animation:pp-oa var(--t,2.3s) infinite}
+@keyframes pp-oa{0%{transform:scale(.42,.3);animation-timing-function:var(--oc,ease)}30%{transform:scale(1);animation-timing-function:step-end}60%{transform:scale(1);animation-timing-function:var(--oc,ease)}90%,100%{transform:scale(.42,.3)}}
+.pp-oa.fade i{animation-name:pp-of} @keyframes pp-of{0%,100%{opacity:0;transform:none}15%,70%{opacity:1;transform:none}}
+.pp-oa.instant i{animation-name:pp-oi} @keyframes pp-oi{0%,49.9%{transform:scale(.42,.3)}50%,100%{transform:scale(1)}}
+.pp-mini{position:relative;display:flex;align-items:center;gap:8px;width:104px;height:28px;padding:0 10px;border-radius:8px;background:rgba(255,255,255,.05);overflow:hidden}
+.pp-md{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dc,#2fd28b);box-shadow:0 0 5px color-mix(in srgb,var(--dc,#2fd28b) 50%,transparent)}
+.pp-mini.pulse .pp-md{animation:pp-pulse 1.4s ease-in-out infinite}
+.pp-ico .fx-ov .fl{animation-iteration-count:infinite;animation-duration:2.4s}
+.pp-stg{display:flex;flex-direction:column;gap:4px} .pp-stg i{display:block;width:80px;height:8px;border-radius:4px;background:rgba(244,242,234,.5);animation:pp-sg 2.4s infinite;animation-delay:calc(var(--i) * .16s)}
+@keyframes pp-sg{0%{opacity:0;transform:translateY(-8px)}18%,80%{opacity:1;transform:none}100%{opacity:0;transform:none}}
+.pp-tk{display:inline-block;font:600 15px/1 ${MONO};color:rgba(244,242,234,.9);animation:pp-tkl 2s infinite}
+@keyframes pp-tkl{0%,45%{opacity:1;transform:none}50%{opacity:0;transform:translateY(6px)}51%{opacity:0;transform:translateY(-6px)}58%,100%{opacity:1;transform:none}}
+.pp-gi{width:76px;height:22px;border-radius:0 0 11px 11px;background:#0d0d10;--pp-rim:rgba(255,176,46,.7);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.pp-gi[data-glow=subtle]{box-shadow:inset 1px 0 0 var(--pp-rim),inset -1px 0 0 var(--pp-rim),inset 0 -1px 0 var(--pp-rim),0 6px 14px -7px var(--pp-rim)}
+.pp-gi[data-glow=vivid]{animation:pp-gp 2.8s ease-in-out infinite}
+.pp-speed{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:14px;border:1px solid var(--sep);background:var(--card)}
+.pp-speed input{flex:1;min-width:0;accent-color:var(--accent)} .pp-speed b{font:600 13px/1 ${MONO};min-width:44px;text-align:right}
+.pp-tg{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:14px;border:1px solid var(--sep);background:var(--card);text-align:center;min-width:0}
+.pp-tg:hover{background:var(--hover)} .pp-tg[aria-checked="true"]{outline:2px solid var(--ink);outline-offset:-1px}
+.pp-tg .pp-ico{height:56px;border-radius:10px;background:#16161c;display:grid;place-items:center;overflow:hidden;color:#f4f2ea}
+.pp-tg .pp-t{font-size:12.5px;font-weight:500} .pp-tg .pp-s{font-size:11px;color:var(--label2)}
+html.fx-still .pp-ico *,html.fx-still .pp-ms *{animation:none!important}
 @media (max-width:640px){.pp-term{display:none}.pp-eyebrow{display:none}}
 `;
   (function () { const s = document.createElement("style"); s.textContent = CSS; document.head.append(s); })();
@@ -216,17 +260,26 @@ const PersonalizationPreview = (function () {
     const g = glyph();
     const label = el("span", "pp-label");
     const right = el("span", "pp-right");
-    const pill = el("div", "pp-pill", g.el, label, el("span", "pp-spacer"), right);
+    const act = el("span", "pp-actw");
+    const pill = el("div", "pp-pill", g.el, label, el("span", "pp-spacer"), act, right);
     const wrap = el("div", "pp-closed", el("div", "pp-hw"), pill);
-    let key = "";
+    let key = "", graphic = null;
     return {
       el: wrap,
-      /* layout: "external" | "macbook"; mode: "idle" | "running" | "waiting"; centerLabel / rightSlot / background: the island_prefs.rs values */
+      /* layout: "external" | "macbook"; mode: "idle" | "running" | "waiting"; centerLabel / rightSlot / background: the island_prefs.rs values;
+         activity: the graphic chosen for `mode` ("none" or one of island_fx.js); glow; speed: a factor; reduce: no motion */
       update(o) {
         wrap.dataset.layout = o.layout;
         pill.style.setProperty("--pp-fill", FILL[o.background] || FILL.graphite);
         pill.style.setProperty("--pp-rim", RIM[o.mode]);
+        pill.dataset.glow = o.glow || "subtle";
+        IslandFx.SPEED(pill, o.speed); pill.classList.toggle("fx-still", !!o.reduce);
         g.show(MASCOT_STATE[o.mode], o.mascot, o.logo);
+        // the activity graphic of this state, before the right slot
+        const kind = o.activity && o.activity !== "none" ? o.activity : "";
+        if (act.dataset.k !== kind) { act.dataset.k = kind; act.replaceChildren(); graphic = kind ? IslandFx.activity(kind) : null; if (graphic) act.append(graphic); }
+        if (graphic) graphic.dataset.mode = o.mode;
+        act.style.marginRight = kind && o.rightSlot !== "none" ? "6px" : "0";
         // the centre label: external displays only (a camera notch covers that space), and only while there is something to say
         let text = "";
         if (o.layout === "external" && o.centerLabel !== "off") {
@@ -240,8 +293,9 @@ const PersonalizationPreview = (function () {
           if (o.rightSlot === "count") right.append(el("span", "pp-count", "\u00d73"));
           else if (o.rightSlot === "agents") right.append(tiles(o.mode === "waiting" ? 1 : -1));
         }
-        const w = o.layout === "macbook" ? 44 + NOTCH_W + 44
-          : Math.max(70, PILL_H + 24 + (text ? 6 + labelWidth(text) : 0) + (o.rightSlot === "none" ? 0 : 6 + rightWidth(o.rightSlot)));
+        const room = kind ? 6 + 18 : 0;   // island_geometry.rs: the graphic's width and its gap; a camera notch's wings both grow by it
+        const w = o.layout === "macbook" ? 44 + NOTCH_W + 44 + 2 * room
+          : Math.max(70, PILL_H + 24 + (text ? 6 + labelWidth(text) : 0) + room + (o.rightSlot === "none" ? 0 : 6 + rightWidth(o.rightSlot)));
         pill.style.width = Math.round(w) + "px";
       },
     };
@@ -268,6 +322,7 @@ const PersonalizationPreview = (function () {
   const STALE_TEXT = { twoMinutes: "2 min", fiveMinutes: "5 min", tenMinutes: "10 min", twentyMinutes: "20 min", never: "Never" };
   const SECTIONS = [["approval", "Needs approval"], ["answer", "Needs answer"], ["running", "In progress"], ["done", "Just done"], ["idle", "Idle"]];
 
+  const PHASE = { approval: "approval", answer: "question", running: "running", done: "completed", idle: "inactive" };
   function sessionList() {
     const mc = glyph();
     mc.show("waiting", { on: true, intensity: "subtle" });
@@ -275,12 +330,13 @@ const PersonalizationPreview = (function () {
     const usage = el("div", "pp-usage", ...[["Cl", [["5h", 3, "#2fd28b"], ["7d", 50, "#2fd28b"]]], ["Cx", [["7d", 77, "#ffb02e"]]]].map(([n, ws]) => el("span", "pp-uchip", el("b", "", n), ...ws.map(([l, p, c]) => Object.assign(el("span", "", l + " " + p + "%"), { style: "color:" + c })))));
     const metrics = el("div", "pp-metrics", Object.assign(metric(5, null), { className: "tot" }), metric(2, "wait", TINT.approval), metric(1, "run", TINT.running), metric(1, "done", TINT.done), metric(1, "idle", TINT.idle));
     const gear = el("span", "pp-gear", icon16(P.gear));
-    const head = el("div", "pp-head", mc.el, el("span", "pp-eyebrow", "Sessions"), metrics, usage, gear);
+    const mute = el("span", "pp-mute", icon16(["M5.4 3.4v9.2M10.6 3.4v9.2"]));   // the sound button: Open Island's `||`
+    const head = el("div", "pp-head", mc.el, mute, el("span", "pp-eyebrow", "Sessions"), metrics, usage, gear);
     const body = el("div");
     const clip = el("div", "pp-clip", head, body, el("div", "pp-foot"));
     const panel = el("div", "pp-panel", clip);
     const opened = new Set(ITEMS.filter(i => i.phase !== "idle").map(i => i.id));   // like the island: every live row starts open
-    let last = null;
+    let last = null, rowEls = {};
 
     function indicator(it, ind) {
       if (ind === "bar" || ind === "tint") return null;
@@ -291,23 +347,21 @@ const PersonalizationPreview = (function () {
         : el("span", "pp-gl", Object.assign(el("i"), { style: "height:10px" }), Object.assign(el("i"), { style: "height:10px" }));
       return el("span", "pp-ind", g);
     }
-    /* the body of an open row, as the island draws it: the label (or what the session does) with the jump button on its line, then what
-       the session needs: the command with Allow / Deny, the question, the reply box */
+    /* the body of an open row, as the island draws it: what the session needs: the command with Allow / Deny / Always allow, the question
+       with its options, the reply box. (Clicking the row jumps to the session.) */
     function detail(it) {
       const d = el("div", "pp-detail");
       const dh = el("div", "pp-dh");
-      const jump = el("span", "pp-jump", "Jump to this session");
       const btns = (...names) => el("div", "pp-btns", ...names.map((n, i) => el("span", "pp-pb" + (i === 0 ? " allow" : i === 1 ? " deny" : ""), n)));
-      if (it.phase === "approval") d.append(dh, noTr(el("div", "pp-cmd", "$ npm run build")), btns("Allow", "Deny", "Ask in terminal")), dh.append(el("div", "pp-d1", "Tool permission requested"));
-      else if (it.phase === "answer") d.append(dh, el("div", "pp-note", "Which notification copy?"), el("span", "pp-jump pp-solo", "Answer\u2026")), dh.append(el("div", "pp-d1", "Pick or type an answer"));
+      if (it.phase === "approval") d.append(dh, noTr(el("div", "pp-cmd", "$ npm run build")), noTr(btns("Allow", "Deny", "Always allow Bash", "Ask in terminal"))), dh.append(el("div", "pp-d1", "Tool permission requested"));
+      else if (it.phase === "answer") d.append(dh, el("div", "pp-qh", "Copy"), el("div", "pp-qq", "Which notification copy?"), noTr(el("div", "pp-opts", el("span", "", "Short"), el("span", "", "Friendly"))), el("span", "pp-pb dis", "Submit")), dh.append(el("div", "pp-d1", "Pick or type an answer"));
       else if (it.phase === "running") d.append(dh), dh.append(el("div", "pp-d2", it.detail));
       else if (it.phase === "done") d.append(dh, el("div", "pp-reply", el("span", "pp-input", "Reply to Gemini\u2026"), el("span", "pp-pb", "Send"))), dh.append(el("div", "pp-d1", "Reply available"));
       else d.append(dh, el("div", "pp-note", "You: wrap up the release notes"));
-      dh.append(jump);
       return d;
     }
     function row(it, o) {
-      const open = opened.has(it.id);
+      const open = !o.compact && opened.has(it.id);
       const title = el("div", "pp-title");
       title.append(noTr(el("b", "", it.project)));
       if (it.branch) title.append(noTr(el("u", "", " (" + it.branch + ")")));
@@ -324,6 +378,8 @@ const PersonalizationPreview = (function () {
         el("div", "pp-side", agent, term, el("span", "pp-age", age), chev));
       const r = el("div", "pp-row", o.indicator === "bar" ? el("span", "pp-bar") : null, r1, open ? detail(it) : null);
       r.dataset.phase = it.phase; r.dataset.ind = o.indicator; r.style.setProperty("--tc", TINT[it.phase]);
+      rowEls[it.phase] = r;
+      if (!o.reduce) IslandFx.decorateRow(r, PHASE[it.phase], o.fx || {}, false);
       return r;
     }
     function sorted(o) {
@@ -338,7 +394,10 @@ const PersonalizationPreview = (function () {
     }
     function draw(o) {
       panel.dataset.profile = o.profile;
+      panel.dataset.dp = o.fx && o.fx.dotPulse === false ? "0" : "1";
       panel.style.setProperty("--pp-fill", FILL[o.background] || FILL.graphite);
+      IslandFx.SPEED(panel, o.speed); panel.classList.toggle("fx-still", !!o.reduce);
+      rowEls = {};
       const kids = [];
       for (const s of groups(o, sorted(o))) {
         if (s.title) {
@@ -350,10 +409,71 @@ const PersonalizationPreview = (function () {
       }
       body.replaceChildren(...kids);
     }
+    /* what happens again and again on the real island, once more: the rows come in, a session finishes, an age ticks over */
+    function replay() {
+      if (!last || last.reduce || document.hidden || !panel.isConnected || panel.offsetParent === null) return;
+      const fx = last.fx || {};
+      if (fx.flash && rowEls.done) { IslandFx.decorateRow(rowEls.done, "completed", fx, false); IslandFx.decorateRow(rowEls.done, "completed", fx, true); }
+      if (fx.stagger) IslandFx.enter(Array.from(body.querySelectorAll(".pp-row")), 0);
+      if (fx.tick) { const ages = body.querySelectorAll(".pp-age"); if (ages.length) IslandFx.tick(ages[0]); metrics.querySelectorAll("span").forEach(s => IslandFx.tick(s)); }
+    }
     return {
-      el: panel,
-      /* profile: "notch" | "pill"; background / indicator / group / sort / threshold: the island_prefs.rs values */
+      el: panel, replay,
+      /* profile: "notch" | "pill"; background / indicator / group / sort / threshold: the island_prefs.rs values; fx: { dotPulse, shimmer, needsGlow,
+         flash, stagger, tick }; speed: a factor; reduce: no motion */
       update(o) { last = o; draw(o); },
+    };
+  }
+
+  /* ---------- the island opening and folding (Animations & graphics) ---------- */
+  const SPRING = "linear(0,.0764,.2312,.4002,.5535,.6797,.7774,.8497,.9014,.9371,.9611,.9769,.9868,.993,.9966,.9986,.9997,1.0002,1.0004,1.0005,1.0004,1.0003,1)";
+  /* the closed island and the opened one in a shell that grows from one to the other with the chosen animation and speed, again and again
+     (`auto`), with the glow, the graphic and the row effects of the profile being edited */
+  function motionPreview() {
+    const pill = closedPill(), list = sessionList();
+    const shell = el("div", "pp-ms", el("div", "pp-mc", pill.el), el("div", "pp-mo", list.el));
+    const box = el("div", "pp-m", shell);
+    let o = null, openNow = false, phase = 0, listSig = "";
+    function size() {
+      const closedW = pill.el.querySelector(".pp-pill").offsetWidth || 200, openH = list.el.offsetHeight || 200;
+      box.style.height = Math.max(120, openH + 16) + "px";
+      shell.style.width = (openNow ? 560 : closedW) + "px"; shell.style.height = (openNow ? openH : PILL_H) + "px";
+      shell.style.borderRadius = openNow ? "0 0 22px 22px" : "0 0 " + PILL_H / 2 + "px " + PILL_H / 2 + "px";
+    }
+    function go(on) {
+      if (on === openNow && shell.style.height) return;
+      openNow = on; shell.classList.toggle("open", on);
+      if (o && o.openAnimation === "fade" && !o.reduce) { shell.classList.remove("pop"); void shell.offsetWidth; shell.classList.add("pop"); }
+      size();
+      if (on && o && !o.reduce) list.replay();
+    }
+    function step() {
+      if (!o || o.reduce || document.hidden || shell.offsetParent === null) return;
+      phase = (phase + 1) % 6;
+      if (phase === 1) go(true); else if (phase === 5) go(false);
+    }
+    setInterval(step, 800);
+    return {
+      el: box,
+      /* the island's prefs of the profile being edited (`island_prefs.rs` field names) plus `profile`, `mode`, `mascot`, `logo`, `reduce` */
+      update(p) {
+        const first = !o; o = p;
+        const fx = { dotPulse: p.dotPulse, shimmer: p.rowShimmer, needsGlow: p.needsGlow, flash: p.completionFlash, stagger: p.rowStagger, tick: p.tickNumbers };
+        const speed = (p.animationSpeed || 100) / 100;
+        pill.update({ layout: p.profile === "notch" ? "macbook" : "external", mode: p.mode, centerLabel: p.centerLabel, rightSlot: p.rightSlot, background: p.background, mascot: p.mascot, logo: p.logo,
+          activity: p[p.mode === "running" ? "activityRunning" : p.mode === "waiting" ? "activityWaiting" : "activityIdle"], glow: p.glow, speed, reduce: p.reduce });
+        const sig = JSON.stringify([p.profile, p.background, p.stateIndicator, p.sessionGroup, p.sessionSort, p.completedStaleThreshold, fx, speed, p.reduce]);
+        if (sig !== listSig) { listSig = sig; list.update({ profile: p.profile, background: p.background, indicator: p.stateIndicator, group: p.sessionGroup, sort: p.sessionSort, threshold: p.completedStaleThreshold, fx, speed, reduce: p.reduce, compact: true }); }
+        shell.style.setProperty("--pp-fill", FILL[p.background] || FILL.graphite); shell.style.setProperty("--pp-rim", RIM[p.mode]); shell.dataset.glow = p.glow || "subtle";
+        IslandFx.SPEED(shell, speed);
+        const m = IslandFx.motion(p.reduce ? "instant" : p.openAnimation, speed, { dur: 0.7, curve: SPRING });
+        shell.style.setProperty("--d", m.dur + "s"); shell.style.setProperty("--c", m.curve);
+        if (p.reduce) { openNow = true; shell.classList.add("open"); }
+        size();
+        if (first) go(false);
+      },
+      /* open it now, as the island does when a request comes in */
+      replay() { phase = 0; go(false); setTimeout(() => go(true), 350); },
     };
   }
 
@@ -404,7 +524,34 @@ const PersonalizationPreview = (function () {
       attention: () => sortRows([["!", 62, CLAUDE], ["2", 48, "rgba(244,242,234,.28)"], ["3", 58, "rgba(244,242,234,.2)"]]),
       lastUpdate: () => sortRows([["1", 64, "rgba(244,242,234,.38)"], ["2", 56, "rgba(244,242,234,.3)"], ["3", 42, "rgba(244,242,234,.22)"]]),
     },
+    activityIdle: Object.fromEntries([...IslandFx.KINDS, "none"].map(k => [k, () => actIcon(k, "idle")])),
+    activityRunning: Object.fromEntries([...IslandFx.KINDS, "none"].map(k => [k, () => actIcon(k, "running")])),
+    activityWaiting: Object.fromEntries([...IslandFx.KINDS, "none"].map(k => [k, () => actIcon(k, "waiting")])),
+    openAnimation: Object.fromEntries(["spring", "smooth", "bouncy", "fade", "instant"].map(k => [k, () => openIcon(k)])),
+    glow: {
+      off: () => glowIcon("off"),
+      subtle: () => glowIcon("subtle"),
+      vivid: () => glowIcon("vivid"),
+    },
+    dotPulse: { _: () => { const m = el("span", "pp-mini pulse", el("span", "pp-md"), line(42, 0.4)); return m; } },
+    rowShimmer: { _: () => { const m = el("span", "pp-mini", el("span", "pp-md"), line(42, 0.4)); IslandFx.decorateRow(m, "running", { shimmer: true }, false); return m; } },
+    needsGlow: { _: () => { const m = el("span", "pp-mini", el("span", "pp-md"), line(42, 0.4)); m.firstChild.style.setProperty("--dc", "#ffb02e"); IslandFx.decorateRow(m, "approval", { needsGlow: true }, false); return m; } },
+    completionFlash: { _: () => { const m = el("span", "pp-mini", el("span", "pp-md"), line(42, 0.4)); m.firstChild.style.setProperty("--dc", "#8dffb8"); IslandFx.decorateRow(m, "completed", {}, true); return m; } },
+    rowStagger: { _: () => { const s = el("span", "pp-stg"); for (let i = 0; i < 3; i++) { const b = el("i"); b.style.setProperty("--i", i); s.append(b); } return s; } },
+    tickNumbers: { _: () => el("span", "pp-tk", "12m") },
   };
+  /* the graphic of a choice card, in the state it is chosen for */
+  function actIcon(kind, mode) {
+    if (kind === "none") return mono("\u2014", "color:rgba(244,242,234,.5);font-size:14px");
+    const a = IslandFx.activity(kind); a.dataset.mode = mode; return a;
+  }
+  /* the island growing and folding, with the animation's own curve */
+  function openIcon(kind) {
+    const m = IslandFx.motion(kind, 1, { dur: 0.7, curve: SPRING }), box = el("span", "pp-oa" + (kind === "fade" || kind === "instant" ? " " + kind : "")), i = el("i");
+    box.style.setProperty("--oc", m.curve); box.style.setProperty("--t", Math.max(0.9, m.dur / 0.3) + "s");
+    box.append(i); return box;
+  }
+  function glowIcon(v) { const g = el("span", "pp-gi"); g.dataset.glow = v; return g; }
   function pillShape(fill) {
     const s = tile(fill, 72, 22, 0, "border-radius:0 0 11px 11px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)");
     return s;
@@ -426,11 +573,11 @@ const PersonalizationPreview = (function () {
   }
   function staleIcon(value) { return mono(STALE_TEXT[value], "font-size:13px;color:rgba(244,242,234,.9)"); }
 
-  /* the picture of `value` for the choice `key` (a field of the island_prefs.rs `Appearance`) */
+  /* the picture of `value` for the choice `key` (a field of the island_prefs.rs `Appearance`); a switch has one picture, `_` */
   function iconFor(key, value) {
     if (key === "completedStaleThreshold") return staleIcon(value);
-    return ICONS[key][value]();
+    return ICONS[key][value === undefined ? "_" : value]();
   }
 
-  return { APPEARANCE_DEFAULTS, closedPill, sessionList, icon: iconFor, icon16, checkPath: P.check, STALE_TEXT };
+  return { APPEARANCE_DEFAULTS, closedPill, sessionList, motionPreview, icon: iconFor, icon16, checkPath: P.check, STALE_TEXT, ACTIVITIES: IslandFx.KINDS };
 })();

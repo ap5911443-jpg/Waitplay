@@ -1,11 +1,12 @@
 # Vibe Play privacy policy
 
-*Last updated: 2026-11-24. Applies to the Vibe Play desktop app (macOS and Windows), the agent hooks and the website in this repository.*
+*Last updated: 2026-12-02. Applies to the Vibe Play desktop app (macOS and Windows), the agent hooks and the website in this repository.*
 
 **Short version:** Vibe Play has no analytics, no telemetry and works fully **without an account**. Everything it learns about your
 coding agents stays on your computer. It connects to the internet only to show you the entertainment site you opened, if you set it
-up yourself to send an SMS through Twilio, and, **only if you choose to create an account**, to sign in with Supabase (section
-*Network connections*).
+up yourself to send an SMS through Twilio, to ask Anthropic for your Claude Code usage limits with Claude Code's own sign-in (**on by
+default, one switch turns it off**, section *Network connections*, item 6), and, **only if you choose to create an account**, to sign
+in with Supabase.
 
 ## What Vibe Play handles, and where it goes
 
@@ -19,6 +20,7 @@ up yourself to send an SMS through Twilio, and, **only if you choose to create a
 | Settings (theme, widget corner, platform choice, automation switch) | To remember your choices | A local file (see *Your data on disk*) |
 | Sign-ins to Instagram, X or YouTube | So you stay signed in | Stored on disk by the system web view (WebKit on macOS, WebView2 on Windows), exactly like a browser profile. Vibe Play never sees your password |
 | Optional SMS (Twilio) | Only if **you** configure it: "Vibe Play: *agent* finished work for session *id*" | Sent to `api.twilio.com` with your Twilio credentials, which you supply. The message contains the agent name, a session id and the duration, **not** your prompt |
+| Claude Code's sign-in token, its expiry time and your plan name (`pro`, `max`, ...), from `<Claude folder>/.credentials.json` (on macOS first from the Keychain item `Claude Code-credentials`) | Only to ask Anthropic for your current 5-hour and 7-day usage limits, so the notch shows them even when no Claude session runs. Read only while *Settings, Usage, Read Claude's live limits from Anthropic* is on | The token is used for that one request and kept in memory only for as long as the request takes. It is **never written to disk, logged or sent anywhere except `https://api.anthropic.com/api/oauth/usage`**. Vibe Play never refreshes or changes the token (when it has expired the request is skipped until Claude Code renews it). Only the two percentages, their reset times and the plan name are kept, in memory and in `usage-cache.json` |
 
 ## Network connections
 
@@ -38,6 +40,17 @@ up yourself to send an SMS through Twilio, and, **only if you choose to create a
    Sent: an HTTPS request with the user agent `VibePlay/<version>` (no token, cookie, account or machine id; GitHub sees your IP
    address like any website). Vibe Play only compares the version and, on request, opens the release page in your browser; it never
    downloads or runs anything. What it remembers is `update-check.json` (time of the last check, GitHub's ETag, the newest version).
+6. **api.anthropic.com, Claude Code's live usage limits (switch in Settings, Usage: *Read Claude's live limits from Anthropic (uses
+   your Claude Code sign-in)*; on by default).** This is the same request Claude Code's own `/usage` makes: `GET
+   https://api.anthropic.com/api/oauth/usage`, once a minute while the notch is on screen or a Claude Code session is running and
+   once every five minutes otherwise (more slowly when Anthropic asks it to), from a background thread with a 10 second timeout.
+   Sent: your Claude Code access token as `Authorization: Bearer ...`, `anthropic-beta: oauth-2025-04-20`, and the user agent
+   `claude-code/<version>` (the version printed by `claude --version`, which Vibe Play runs once; a fixed version number if that
+   fails). Nothing else: no prompt, code, session or machine information. Anthropic sees the request from your IP address like any
+   other Claude Code request. Received: the usage percentages and reset times of your plan. **To turn it off,** switch the setting
+   off (or set `"claudeLiveUsage": false` in `settings.json`): from then on Vibe Play does not open the sign-in file or the Keychain
+   item and makes no request, and the limits come only from what Claude Code hands to its status line. The endpoint is not documented
+   by Anthropic and may change or stop working; Vibe Play then falls back to the status line numbers.
 
 Nothing else. In particular Vibe Play does not report crashes or measure usage. **Only if you create an account
 or sign in** (optional, see below), Vibe Play also talks to its Supabase project at `gvuqncuejklrsaaphsrq.supabase.co` over HTTPS,
@@ -56,6 +69,7 @@ and, for Google sign-in, your browser talks to Google and Supabase.
 | Hooks Vibe Play added to your agents | `~/.claude/settings.json` (Claude Code), plus the other agents' own settings when you enabled them; a backup `settings.json.waitplay-backup` is left next to it | same, in `%USERPROFILE%` |
 | Account sign-in (optional): refresh token | Keychain item `com.waitplay.app/session` | Credential Manager entry `com.waitplay.app/session` (DPAPI protected); never a file |
 | Account cache (optional): email, name, plan, device list, last sync time; a random device id | `account.json`, `device.json` next to `settings.json` (no tokens) | the same, in `%LOCALAPPDATA%\WaitPlay` |
+| Usage limits last seen (percentages, reset times, plan name; no token) | `~/Library/Application Support/WaitPlay/usage-cache.json` | `%LOCALAPPDATA%\WaitPlay\usage-cache.json` |
 
 ## Uninstalling and removing your data
 

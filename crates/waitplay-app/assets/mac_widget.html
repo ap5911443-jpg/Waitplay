@@ -21,7 +21,7 @@
 :root{
   --bg:#000; --fg:#fff; --fg2:rgba(235,235,245,.62); --accent:#2fd28b; --line:rgba(255,255,255,.09); --chip:rgba(255,255,255,.08); --chip-hover:rgba(255,255,255,.14);
   --ease:cubic-bezier(.32,.72,0,1); --spring:cubic-bezier(.22,1.15,.36,1);
-  --c:rgba(255,255,255,.07); --base:rgba(255,255,255,.05); --glow:0;
+  --c:rgba(255,255,255,.07); --base:rgba(255,255,255,.05); --glow:0; --dur:.5s; --sp:var(--ease); --spd:1;
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:transparent;overflow:hidden;color:var(--fg);
@@ -31,7 +31,7 @@ html,body{margin:0;background:transparent;overflow:hidden;color:var(--fg);
 #wrap{display:flex;justify-content:center;align-items:flex-start;padding:0 24px 26px;width:auto}
 #wrap.pill{padding-top:8px}
 #shell{position:relative;flex:none;width:200px;height:34px;border-radius:0 0 11px 11px;
-  transition:width .5s var(--ease),height .5s var(--ease),border-radius .5s var(--ease),--c .6s ease,opacity .25s ease,transform .5s var(--spring)}
+  transition:width var(--dur) var(--sp),height var(--dur) var(--sp),border-radius var(--dur) var(--sp),--c .6s ease,opacity .25s ease,transform .5s var(--spring)}
 #shell.hide{opacity:0}
 /* entry / exit: the notch drops in from above the screen edge (and leaves the same way), the floating pill fades and rises into place.
    The hidden pose is applied at once (no transition into it); only leaving it, or `.out` on the way out, is animated. */
@@ -49,7 +49,7 @@ html,body{margin:0;background:transparent;overflow:hidden;color:var(--fg);
    Motion is a spring (stiffness 200, damping 26; stiffer for the small peek): the linear() curves are that spring's step response. */
 #shell.vn{--bg:#08080b;transform-origin:50% 0;--dur:.7s;
   --sp:linear(0,.0764,.2312,.4002,.5535,.6797,.7774,.8497,.9014,.9371,.9611,.9769,.9868,.993,.9966,.9986,.9997,1.0002,1.0004,1.0005,1.0004,1.0003,1);
-  transition:width .7s var(--sp),height .7s var(--sp),border-radius .7s var(--sp),--c .6s ease,opacity .25s ease,transform .7s var(--sp)}
+  transition:width var(--dur) var(--sp),height var(--dur) var(--sp),border-radius var(--dur) var(--sp),--c .6s ease,opacity .25s ease,transform var(--dur) var(--sp)}
 #shell.vn.hide{opacity:1;transform:translateY(calc(-100% - 6px))}
 #shell.vn.nm.peek:not(.open):not(.live){transform:scale(1.05,1.06)}
 /* macOS (and the floating pill): the same hover peek, growing from the top edge */
@@ -90,6 +90,20 @@ html,body{margin:0;background:transparent;overflow:hidden;color:var(--fg);
 #shell.hover #rim{filter:brightness(1.5)}
 #shell.sweep #rim,#shell.sweep #glow{animation:sweep .85s cubic-bezier(.3,.55,.25,1) both}
 @keyframes sweep{from{--s:0%}to{--s:64%}}
+/* the light around the island (Settings > Personalization > Animations & graphics > Glow): subtle is the one above; off keeps the plain
+   hairline; vivid is a wider, brighter halo that breathes (a Windows island cannot light past its own edge, so there it glows inward) */
+#shell[data-glow=off] #glow,#shell[data-glow=off] #iglow{display:none}
+#shell[data-glow=off][data-phase] #rim{--c:rgba(255,255,255,.07);--base:rgba(255,255,255,.05)}
+#shell[data-glow=vivid] #glow{inset:-9px;padding:9px;filter:blur(11px)}
+#shell[data-glow=vivid][data-phase]:not([data-phase=idle]) #glow{opacity:.95;animation:gpulse calc(2.8s / var(--spd)) ease-in-out infinite}
+@keyframes gpulse{0%,100%{opacity:.7}50%{opacity:1}}
+#iglow{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .4s ease;
+  box-shadow:inset 0 -14px 22px -10px var(--c),inset 12px 0 18px -14px var(--c),inset -12px 0 18px -14px var(--c)}
+#shell.vn[data-glow=vivid][data-phase]:not([data-phase=idle]) #iglow{opacity:.85;animation:gpulse calc(2.8s / var(--spd)) ease-in-out infinite}
+#shell.fx-still #glow,#shell.fx-still #iglow{animation:none!important}
+/* a new open / close motion: the fade has no size animation, the content comes in instead */
+#shell.oa-fade.pop #clip{animation:fxpop calc(.3s / var(--spd)) ease both}
+@keyframes fxpop{from{opacity:0}to{opacity:1}}
 
 #clip{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:var(--bg);box-shadow:inset 0 -1px 0 rgba(255,255,255,.04)}
 
@@ -105,19 +119,21 @@ html,body{margin:0;background:transparent;overflow:hidden;color:var(--fg);
 #shell.tb #nbar .ear{flex:none} #shell.tb #nbar .gap{flex:1;width:auto;justify-content:flex-start;padding-left:6px}
 #shell.tb.live #nbar .gap,#shell.tb.open #nbar .gap{display:none} #shell.tb.live #nbar .ear.l,#shell.tb.open #nbar .ear.l{flex:1}
 #nbar .r2{height:54px;padding:0 var(--rp,18px) 4px;gap:12px;opacity:0;transform:translateY(-6px);transition:opacity .22s ease,transform .45s var(--ease)}
-#shell.live #nbar .r2,#shell.open #nbar .r2{opacity:1;transform:none;transition-delay:.2s}
+#shell.live #nbar .r2{opacity:1;transform:none;transition-delay:.2s}
+/* opened: there is no status row (Open Island has none). A camera notch keeps its own row, the middle of which is the hardware; elsewhere
+   the strip is the top of the island and only the companion shows at its left end */
+#shell.open #nbar .r2,#shell.open #nbar .ear.r,#shell.open #nbrand,#shell.open #ncenter{display:none}
+#shell.open #nbar .r1{height:var(--oh,0px)}
+#shell.open:not(.hw) #nbar .r1{height:var(--lh,36px);padding:0 var(--side,16px);pointer-events:none}
+#shell.slim.open:not(.hw) #nbar .ear.l,#shell.slim.open #plogo{visibility:hidden}
 /* closed: the glyph, the centre label (top bar only) and the right slot; the rest belongs to the opened header */
 #shell:not(.live):not(.open) #nbrand,#shell:not(.live):not(.open) #ntimer,#shell:not(.live):not(.open) #nbars{display:none}
 #shell.open #nright{display:none}
-.hbtns{display:none;gap:var(--hg,8px)} #shell.open .hbtns{display:flex}
-.hb{all:unset;box-sizing:border-box;width:var(--hb,22px);height:var(--hb,22px);border-radius:50%;background:rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.62);cursor:pointer;transition:background .2s,color .2s}
-.hb:hover{background:var(--chip-hover);color:#fff} .hb[aria-pressed=true]{color:#ffb02e}
-.hb svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #logo{width:var(--lg,24px);height:var(--lg,24px);flex:none;position:relative}
 .mch{display:none;position:absolute;left:50%;top:50%;width:100%;height:100%;transform:translate(-50%,-50%) scale(var(--ms,1));transition:transform .5s var(--ease,ease)}
 .mon .mch{display:block} .mon .lg,.mon .dot{display:none}
 #plogo{width:var(--lg,24px)!important;height:var(--lg,24px)!important}
-#shell.open{--ms:1.25} #shell.open .mch{transform-origin:0 50%}
+#shell.open.hw{--ms:1.25} #shell.open .mch{transform-origin:0 50%}
 #ncenter{display:none;font:500 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 #shell.tb.lbl:not(.live):not(.open) #ncenter{display:block}
 .lg{border-radius:24%;box-shadow:0 0 0 1px rgba(255,255,255,.28);display:block;width:100%;height:100%;background:url(data:image/png;base64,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) center/contain no-repeat}
@@ -163,13 +179,29 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* panel pieces */
 .shead{display:flex;align-items:center;gap:8px;white-space:nowrap}
-/* the session list header (`sessionPanelHeader`): the title, then one count per state, each with its colour */
-#ovw{height:var(--lh,36px);padding:0 var(--side,16px);border-bottom:1px solid rgba(255,255,255,.055);overflow:hidden;font:600 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+/* the session list's header strip (`sessionPanelHeader`, with Open Island's settings gear in it): the sound button, the title, one count per
+   state with its colour, the usage chips, the gear. Clicking the empty part of it folds the island. */
+#ovw{position:relative;height:var(--lh,36px);padding:0 var(--side,16px);border-bottom:1px solid rgba(255,255,255,.055);overflow:hidden;font:600 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;cursor:pointer}
+#ovw.lgo{padding-left:calc(var(--side,16px) + 30px)}
 #ovw .ttl2{letter-spacing:.14em;text-transform:uppercase;color:rgba(235,235,245,.55)}
+#ovc{display:contents}
 #ovw .ov{display:inline-flex;align-items:center;gap:4px;color:rgba(235,235,245,.48)} #ovw .ov.tot{color:rgba(235,235,245,.34)}
 #ovw .ov i{width:5.5px;height:5.5px;border-radius:50%;background:var(--oc,#4a4a4f);flex:none}
 #ovw .cmp{display:none} #ovw.tight .full{display:none} #ovw.tight .cmp{display:inline}
+/* when the strip is too narrow, in this order: the short count labels, the usage's age, the companion, the total, all but each chip's first window; never the title */
+#ovw.nago .uchip .ago{display:none} #ovw.tiny .ov.tot{display:none} #ovw.mini .uchip .uw~.uw{display:none}
+.sbtn{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:50%;flex:none;display:grid;place-items:center;color:rgba(235,235,245,.62);cursor:pointer;transition:background .2s,color .2s}
+.sbtn svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.sbtn.gear{margin-left:auto;background:rgba(255,255,255,.08)} .sbtn.gear:hover,.sbtn.gear[aria-expanded=true]{background:var(--chip-hover);color:#fff}
+.sbtn.mute{margin-left:-4px;color:rgba(235,235,245,.8)} .sbtn.mute:hover{color:#fff} .sbtn.mute[aria-pressed=true]{color:#ffb02e}
+.sbtn.mute svg{width:14px;height:14px;stroke-width:2.3}
+.sbtn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#ovw{gap:6px}
+.dt .pb.opt.always{flex:1.25 1 0;height:26px;min-height:26px;padding:0 10px;border-radius:13px;font-size:11.5px;white-space:nowrap;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
 #shell.pill.nl #bar .rest{display:none}
+/* the floating pill opened: its row is only the companion at the left end of the strip */
+#shell.pill.open #bar{height:var(--lh,36px);padding:0 var(--side,16px);pointer-events:none;cursor:default}
+#shell.pill.open #bar>:not(#plogo){display:none}
 /* a group header (`sessionSectionHeader`) */
 .shead.sec{padding:10px var(--side,16px) 7px;background:rgba(255,255,255,.008);border-top:1px solid rgba(255,255,255,.055);font:600 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;text-transform:uppercase;color:rgba(235,235,245,.6)}
 .shead.sec i{width:7px;height:7px;border-radius:50%;background:var(--oc,#4a4a4f);flex:none} .shead.sec .n{font-weight:500;color:rgba(235,235,245,.4)}
@@ -194,7 +226,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sd{width:20px;height:20px;flex:none;display:flex;align-items:center;justify-content:center;position:relative}
 .sd::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--tc,#4a4a4f);box-shadow:0 0 5px color-mix(in srgb,var(--tc,#4a4a4f) 44%,transparent)}
 .srow[data-tint=inactive] .sd::before{box-shadow:none}
-.srow[data-ind=animatedDot][data-phase=running] .sd::before{animation:pulse 1.4s ease-in-out infinite}
+#shell[data-dp="1"] .srow[data-ind=animatedDot][data-phase=running] .sd::before{animation:pulse calc(1.4s / var(--spd)) ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .srow[data-ind=glyph] .sd{color:var(--tc);font-size:10px;font-weight:700;line-height:12px}
 .srow[data-ind=glyph] .sd::before{display:none}
@@ -213,6 +245,8 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rchev:hover{background:rgba(255,255,255,.12)} .srow[data-tint=inactive] .rchev{background:rgba(255,255,255,.02);color:rgba(255,255,255,.42)}
 .rchev svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .dt{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:0 var(--side,16px) 12px var(--dl);background:rgba(255,255,255,.015)}
+.srow.dtin .dt{animation:dtin calc(.32s / var(--spd)) var(--ease) both}
+@keyframes dtin{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 .dh{display:flex;align-items:center;gap:10px;align-self:stretch;min-height:22px;min-width:0} .dh>.d1,.dh>.d2{min-width:0;flex:0 1 auto} .dh .jump{margin-left:auto;flex:none}
 .d1{font-size:12.5px;font-weight:600;color:rgba(255,255,255,.84)} .d1.bad{color:#ff8a84}
 .d2{font:600 11.5px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(255,255,255,.78);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -256,22 +290,21 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .cmsg{font-size:12px;line-height:16px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;background:rgba(255,255,255,.06);border-radius:8px;padding:6px 8px;margin:4px 0;user-select:text;-webkit-user-select:text;scrollbar-width:thin}
 .cmeta{display:flex;justify-content:space-between;margin-top:2px}
 /* the usage chips, and what the closed island shows in its right slot */
-#usage{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin:6px var(--side,16px) 0} #usage[hidden]{display:none}
 .uchip{display:inline-flex;align-items:center;gap:6px;font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--chip);border-radius:999px;padding:4px 8px;color:var(--fg2);white-space:nowrap;flex:none}
 .uchip.stale{opacity:.72} .uchip .ago{font-weight:500;color:rgba(235,235,245,.42)}
 .uw i{font-style:normal;font-weight:500;color:var(--fg2)} .uw.green{color:#2fd28b} .uw.orange{color:#ffb02e} .uw.red{color:#ff6159}
-#ovw .uslot{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
-#ovw.tiny .ttl2,#ovw.tiny .uchip .ago{display:none}
+#ovw .uslot{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none} #ovw .uslot[hidden]{display:none} #ovw .uslot+.gear{margin-left:0} #ovw .uslot[hidden]+.gear{margin-left:auto}
+.actw{display:none;align-items:center;flex:none} .actw.on{display:inline-flex}
+#shell.open .actw{display:none} #shell.hasact #nbars{display:none}
+/* the room island_geometry.rs gives the graphic in a closed island: after the label, one gap before it and one before the right slot (the row's own 10 px gaps would come on top) */
+#shell.hasact:not(.live):not(.open) #nbar .r1{gap:0}
+#shell.hasact:not(.live):not(.open) #nbar .ear.r{gap:6px} #shell.hasact:not(.live):not(.open) #nbar .ear.r:has(.actw.on){padding-left:6px}
+#shell.hasact.tb:not(.live):not(.open) #nbar .gap:has(#ncenter:empty){padding-left:0}
 .nright{display:none;align-items:center;flex:none} .nright.on{display:inline-flex} .nright .cnt{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .ag{display:flex;flex-direction:column;align-items:center} .agr{display:flex}
 .ag i{display:block;background:var(--ac,#888)} .ag i.s-idle{opacity:.35} .ag i.s-waiting{box-shadow:0 0 0 1px #ffb02e} .ag i.ov{background:#888;opacity:.5}
 /* the fill of the island: Settings > Widget > Island > Background */
 #shell[data-bg=black]{--bg:#000}
-.cbtn{all:unset;box-sizing:border-box;flex:1;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--chip);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);font-size:12px;font-weight:600;color:var(--fg2);cursor:pointer;transition:background .2s,color .2s,transform .2s var(--spring)}
-.cbtn.sm{flex:none;height:26px;padding:0 12px;font-size:11.5px}
-.cbtn:hover{background:var(--chip-hover);color:#fff} .cbtn:active{transform:scale(.97)}
-.cbtn[hidden]{display:none}
-.cbtn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 
 /* pill mode (no notch): the same content in one row */
 #bar{height:var(--bh,36px);padding:0 var(--rp,16px);align-items:center;gap:6px;cursor:pointer}
@@ -285,17 +318,24 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #shell.pill #bar .bars{display:none}
 
 /* panel */
-#body{position:absolute;left:0;right:0;top:calc(var(--bh,36px) + var(--th,0px));padding:0 0 14px;opacity:0;pointer-events:none;transition:opacity .2s ease}
+#body{position:absolute;left:0;width:var(--tw,100%);min-height:108px;top:calc(var(--bh,36px) + var(--th,0px));padding:0;opacity:0;pointer-events:none;transition:opacity .2s ease}
 #shell.open #body{opacity:1;pointer-events:auto;transition:opacity .3s ease .16s}
-.sep{height:1px;background:var(--line);margin:2px 0 0}
-.row2k{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
-.k{font-size:12px;color:var(--fg2)} .v{font-size:12.5px;font-weight:600;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px var(--side,16px) 0}
+#shell[data-card="1"] #body{padding-bottom:12px}
+#sess .emp{display:flex;align-items:center;justify-content:center;height:62px;font-size:12.5px;color:var(--fg2)}
 .sw{all:unset;box-sizing:border-box;width:38px;height:22px;border-radius:11px;background:#2a2a2e;position:relative;cursor:pointer;transition:background .25s}
 .sw::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .3s var(--spring)}
 .sw[aria-checked=true]{background:var(--accent)} .sw[aria-checked=true]::after{transform:translateX(16px)}
 .link{all:unset;box-sizing:border-box;font-size:12px;font-weight:600;color:var(--accent);cursor:pointer;padding:4px 8px;border-radius:8px;transition:background .2s,color .2s}
 .link:hover{background:var(--chip);color:#fff}
+/* the gear's menu: Open Island's settings gear, with what the status row used to hold */
+#gmenu{position:absolute;right:var(--side,16px);top:calc(var(--lh,36px) - 4px);z-index:5;min-width:214px;padding:6px;border-radius:14px;background:#17171b;box-shadow:0 14px 30px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.09);display:flex;flex-direction:column;gap:2px;
+  visibility:hidden;opacity:0;transform:translateY(-4px) scale(.97);transform-origin:100% 0;pointer-events:none;transition:opacity .16s ease,transform .22s var(--spring),visibility 0s .22s}
+#gmenu.on{visibility:visible;opacity:1;transform:none;pointer-events:auto;transition:opacity .16s ease,transform .22s var(--spring)}
+.mi{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:9px;font:500 12.5px "Figtree",-apple-system,"Segoe UI",system-ui,sans-serif;color:var(--fg);cursor:pointer;transition:background .15s}
+.mi:hover,.mi:focus-visible{background:rgba(255,255,255,.09)} .mi:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mi svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none;color:var(--fg2)}
+.mi .mt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mi .sw{display:block;flex:none;width:34px;height:20px;border-radius:10px} .mi .sw::after{width:16px;height:16px} .mi .sw[aria-checked=true]::after{transform:translateX(14px)}
 
 @media (prefers-reduced-motion: reduce){
   *{transition:none!important;animation:none!important}
@@ -314,12 +354,12 @@ body.demo #wrap{margin:0 auto}
 <div id="wrap">
   <div id="shell" class="hide" data-phase="idle">
     <div id="glow"></div><div id="rim"></div>
-    <div id="clip">
+    <div id="clip"><div id="iglow"></div>
       <div id="nbar">
         <div class="r1 row">
           <div class="ear l"><span id="logo"><i class="lg"></i><span class="mch"></span><span class="dot"><svg viewBox="0 0 8 8"><path d="M1.5 4.2 3.3 6 6.5 2"/></svg></span></span><span class="t" id="nbrand">Vibe Play</span></div>
           <div class="gap"><span id="ncenter"></span></div>
-          <div class="ear r"><span class="nright" id="nright"></span><span class="t" id="ntimer"></span><span class="bars" id="nbars" aria-hidden="true"><i></i><i></i><i></i></span><span class="hbtns" id="hbtns"><button class="hb" id="hMute" type="button"></button><button class="hb" id="hGear" type="button" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></span></div>
+          <div class="ear r"><span class="actw" id="nact"></span><span class="nright" id="nright"></span><span class="t" id="ntimer"></span><span class="bars" id="nbars" aria-hidden="true"><i></i><i></i><i></i></span></div>
         </div>
         <div class="r2 row" id="nr2" role="button" tabindex="0" aria-label="Expand Vibe Play">
           <div class="txt"><span class="ttl" id="ntitle"></span><span class="sub" id="nsub"></span></div>
@@ -332,21 +372,24 @@ body.demo #wrap{margin:0 auto}
         <span class="rest" id="prest">Vibe Play</span>
         <span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="txt"><span class="ttl" id="ptitle"></span><span class="sub" id="psub"></span></span>
-        <span class="nright" id="pright"></span><span class="t" id="ptimer"></span>
+        <span class="actw" id="pact"></span><span class="nright" id="pright"></span><span class="t" id="ptimer"></span>
         <span class="inds" id="pinds" aria-hidden="true"></span>
         <button class="chev" id="pchev" type="button" aria-label="Expand" aria-expanded="false"><svg viewBox="0 0 12 12"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
       </div>
       <div id="toast" role="status" aria-live="polite"><span class="td"></span><span class="tx"><b id="tTitle"></b><span id="tBody"></span></span><button id="tClose" type="button" aria-label="Dismiss notification"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button></div>
       <div id="body">
-        <div id="usage" hidden></div>
+        <div class="shead" id="ovw" role="toolbar" aria-label="Sessions">
+          <button class="sbtn mute" id="sMute" type="button"></button>
+          <span class="ttl2">Sessions</span><span id="ovc"></span><span class="uslot" id="uslot"></span>
+          <button class="sbtn gear" id="sGear" type="button" aria-label="Menu" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+        </div>
         <div id="card" hidden></div>
-        <div class="sep"></div>
-        <div class="shead" id="ovw"></div>
         <div id="sess" role="list"></div>
         <div id="lfoot"></div>
-        <div id="foot">
-          <span class="row2k" style="gap:10px"><span class="k">Automation</span><button class="sw" id="sw" type="button" role="switch" aria-checked="true" aria-label="Automation"></button></span>
-          <button class="cbtn sm" id="cOpen" type="button"></button>
+        <div id="gmenu" role="menu" aria-label="Vibe Play">
+          <button class="mi" id="cOpen" type="button" role="menuitem"></button>
+          <button class="mi" id="sw" type="button" role="menuitemcheckbox" aria-checked="true"><svg viewBox="0 0 14 14"><path d="M7 1.6v5M3.7 3.5a4.6 4.6 0 1 0 6.6 0"/></svg><span class="mt">Automation</span><span class="sw" id="swk" aria-hidden="true"></span></button>
+          <button class="mi" id="mSettings" type="button" role="menuitem"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="1.9"/><path d="M7 1.5v1.6M7 10.9v1.6M1.5 7h1.6M10.9 7h1.6M3.1 3.1l1.1 1.1M9.8 9.8l1.1 1.1M3.1 10.9l1.1-1.1M9.8 4.2l1.1-1.1"/></svg><span class="mt">Settings…</span></button>
         </div>
       </div>
     </div>
@@ -354,6 +397,7 @@ body.demo #wrap{margin:0 auto}
 </div>
 <div id="menubarsim" style="display:none"></div>
 <script src="i18n.js"></script>
+<script src="island_fx.js"></script>
 <script>/*@MASCOT@*/</script>
 <script>
 (function(){
@@ -369,10 +413,14 @@ body.demo #wrap{margin:0 auto}
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   let S = {}, expanded = false, lastLabel = null, lastSize = '', shrinkTimer = 0, tickTimer = 0, dwellTimer = 0, sweepTimer = 0, phaseTimer = 0, relayTimer = 0, entering = false;
   let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, replyDraft = {}, cmdSeq = null;
-  let dragging = false, downAt = null, dragAt = 0;
+  let dragging = false, downAt = null, dragAt = 0, menuOn = false, clipTimer = 0, mo = { native: true, dur: .5, ms: 500 };
+  let rowEls = {}, flashUntil = {}, lastCounts = {}, ovKey = '';
   const PAD_X = 24, PAD_B = 26, TOAST_H = 46;
   const toastOn = () => !!S.toast;
   const mascotOn = () => !!(S.mascot && S.mascot.on);
+  /* no motion at all: the user's "reduce motion" or the system's (every graphic, effect and open / close animation of the island stops) */
+  const still = () => reduce.matches || !!(S.mascot && S.mascot.reduce);
+  const fx = () => (S.island && S.island.fx) || {};
   const mcs = [];
 
   /* ---- geometry: every size and radius is the app's (`S.geo`, island_geometry.rs, Open Island's numbers); this only draws them ---- */
@@ -394,14 +442,14 @@ body.demo #wrap{margin:0 auto}
      corner of NotchShape) wider on each side. `r` is the bottom corner radius. */
   const bodyOf = s => ({ w: s.w - 2 * s.f, h: s.h, r: s.r, f: s.f });
   function sizes(){
-    const g = geo(), c = bodyOf(g.closed), o = bodyOf(g.open), n = bodyOf(g.notice), row = g.hdr.row;
+    const g = geo(), c = bodyOf(g.closed), o = bodyOf(g.open), n = bodyOf(g.notice), row = g.hdr.row, top = g.hdr.open || 0;
     const panel = I().cardRow ? n : o;
     if (fused()){
       const lv = { w: o.w, h: g.hdr.h + row, r: o.r, f: o.f };
-      return { rest: c, calm: c, live: lv, hdr: lv.h, panel, maxW: Math.max(c.w, o.w, n.w), notchMode: true };
+      return { rest: c, calm: c, live: lv, hdr: lv.h, top, panel, maxW: Math.max(c.w, o.w, n.w), notchMode: true };
     }
     const lw = S.compact ? 330 : (S.showStatus === false ? 252 : 440), lh = S.compact ? 52 : 62;
-    return { rest: c, live: { w: lw, h: lh, r: lh / 2, f: 0 }, hdr: lh, panel, maxW: Math.max(c.w, lw, o.w, n.w), notchMode: false };
+    return { rest: c, live: { w: lw, h: lh, r: lh / 2, f: 0 }, hdr: lh, top, panel, maxW: Math.max(c.w, lw, o.w, n.w), notchMode: false };
   }
 
   function glyph(key){
@@ -445,9 +493,19 @@ body.demo #wrap{margin:0 auto}
     return { x: c.left - w.left, y: c.top - w.top, w: c.width, h: c.height, r: parseFloat(getComputedStyle(shell).borderBottomLeftRadius) || 0,
              f: nm ? parseFloat(getComputedStyle(shell, '::before').width) || 0 : 0 };
   }
-  function morphTo(to, ms){ send({t:'morph', from: shellNow(), to, ms: reduce.matches ? 0 : ms, ft: shell.classList.contains('nm')}); }
+  function morphTo(to, ms){ send({t:'morph', from: shellNow(), to, ms: still() ? 0 : ms, ft: shell.classList.contains('nm')}); }
+  /* the clip follows the shell. The app's own spring runs over the same time as the page's spring; any other open / close motion has no
+     counterpart there, so the clip first holds everything the shell passes through (with room for an overshoot), then closes in on where
+     it ended */
   function settleRegion(target, fullW, top){
-    morphTo({ x: (fullW - target.w) / 2, y: top, w: target.w, h: target.h, r: target.r, f: shell.classList.contains('nm') ? target.f : 0 }, 700);
+    const nm = shell.classList.contains('nm'), to = { x: (fullW - target.w) / 2, y: top, w: target.w, h: target.h, r: target.r, f: nm ? target.f : 0 };
+    clearTimeout(clipTimer);
+    if (mo.native){ morphTo(to, mo.ms); return; }
+    const a = shellNow(), pad = 18 + Math.max(a.f, to.f), ox = mo.over * Math.abs(to.w - a.w), oy = mo.over * Math.abs(to.h - a.h);
+    const x0 = Math.min(a.x, to.x) - pad - ox, y0 = Math.min(a.y, to.y), x1 = Math.max(a.x + a.w, to.x + to.w) + pad + ox, y1 = Math.max(a.y + a.h, to.y + to.h) + pad + oy;
+    const hold = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, r: 0, f: 0 };
+    send({t:'morph', from: hold, to: hold, ms: 0, ft: nm});
+    clipTimer = setTimeout(() => send({t:'morph', from: hold, to, ms: 0, ft: nm}), mo.ms + 140);
   }
   /* the closed shell grows a touch under a cursor that lingers (the CSS rule for .peek); on Windows its clip grows with it */
   function setPeek(on){
@@ -461,9 +519,14 @@ body.demo #wrap{margin:0 auto}
   function layout(){
     const g = geo(), z = sizes(), isLive = live(), p = phase(), calm = isCalm();
     clearTimeout(shrinkTimer);
+    const px = (k, v) => shell.style.setProperty(k, v + 'px');
+    // the numbers the stylesheet draws with, set before the body is measured: the list's cap, the strip, the glyph, what is above the strip, the body's width
+    px('--ml', g.list.maxH); px('--lh', g.list.head); px('--lf', g.list.foot); px('--lg', g.glyph); px('--oh', z.top); px('--side', g.list.side - z.panel.f);
+    if (expanded) px('--tw', z.panel.w);
+    shell.classList.toggle('hw', !!g.hardware);
     const bodyH = body.scrollHeight;
     const th = toastOn() && !calm ? TOAST_H : 0;
-    const target = expanded ? { w: z.panel.w, h: z.hdr + th + bodyH, r: z.panel.r, f: z.panel.f } : (calm ? z.calm : isLive ? Object.assign({}, z.live, { h: z.live.h + th }) : z.rest);
+    const target = expanded ? { w: z.panel.w, h: z.top + th + bodyH, r: z.panel.r, f: z.panel.f } : (calm ? z.calm : isLive ? Object.assign({}, z.live, { h: z.live.h + th }) : z.rest);
     const wide = expanded || (isLive && !calm);
     shell.style.setProperty('--th', th + 'px'); shell.classList.toggle('hastoast', th > 0);
     shell.classList.toggle('nm', z.notchMode); shell.classList.toggle('pill', !z.notchMode);
@@ -474,36 +537,34 @@ body.demo #wrap{margin:0 auto}
     wrap.classList.toggle('pill', !z.notchMode);
     shell.dataset.phase = p;
     shell.classList.toggle('vn', !!S.clip); shell.classList.toggle('nl', S.showStatus === false);
-    // the numbers the stylesheet draws with: the shoulder, the notch gap, the header strip, the list's insets, the glyph, the buttons
-    const px = (k, v) => shell.style.setProperty(k, v + 'px');
     px('--f', target.f); px('--nw', g.hardware ? g.notch.w : 0); px('--nh', g.hdr.h);
-    px('--bh', z.notchMode || wide ? z.hdr : z.rest.h);
+    px('--bh', expanded ? z.top : (z.notchMode || wide ? z.hdr : z.rest.h));
     px('--rp', wide ? g.hdr.padX - target.f : g.closed.h / 2);
-    px('--side', g.list.side - z.panel.f); px('--ml', g.list.maxH); px('--lh', g.list.head); px('--lf', g.list.foot);
-    px('--lg', g.glyph); px('--hb', g.hdr.btn); px('--hg', g.hdr.gap);
+    // a bouncy spring goes past its size: the window has room for it while the shell moves
+    const room = mo.over ? Math.ceil(mo.over * Math.abs(target.h - shell.offsetHeight)) + 10 : 0;
     let fullW = 0;
     if (S.clip){
       // one fixed window big enough for every state; only the region follows the shell
       fullW = z.maxW + 2 * PAD_X;
-      const fullH = Math.max(z.hdr + TOAST_H + bodyH, z.live.h + TOAST_H, z.rest.h) + PAD_B + (z.notchMode ? 0 : 8);
+      const fullH = Math.max(z.top + TOAST_H + bodyH, z.live.h + TOAST_H, z.rest.h) + PAD_B + (z.notchMode ? 0 : 8) + room;
       wrap.style.width = fullW + 'px'; wrap.style.height = fullH + 'px';
     } else {
       const maxW = Math.max(target.w, z.live.w, z.rest.w, shell.offsetWidth), maxH = Math.max(target.h, shell.offsetHeight);
       // the window is always at least as big as the shell is during the transition
-      wrap.style.width = (maxW + 2 * PAD_X) + 'px'; wrap.style.height = (maxH + PAD_B + (z.notchMode ? 0 : 8)) + 'px';
+      wrap.style.width = (maxW + 2 * PAD_X) + 'px'; wrap.style.height = (maxH + PAD_B + (z.notchMode ? 0 : 8) + room) + 'px';
     }
     shell.style.width = target.w + 'px'; shell.style.height = target.h + 'px';
     // a notch or a top bar has a flat top; a floating pill is rounded all round
     shell.style.borderRadius = z.notchMode ? '0 0 ' + target.r + 'px ' + target.r + 'px' : target.r + 'px';
     reportSize();
     if (S.clip) settleRegion(target, fullW, z.notchMode ? 0 : 8);
-    else if (!expanded){
-      shrinkTimer = setTimeout(() => { wrap.style.width = (target.w + 2 * PAD_X) + 'px'; wrap.style.height = (target.h + PAD_B + (z.notchMode ? 0 : 8)) + 'px'; reportSize(); }, reduce.matches ? 0 : 560);
+    else if (!expanded || room){
+      shrinkTimer = setTimeout(() => { wrap.style.width = (target.w + 2 * PAD_X) + 'px'; wrap.style.height = (target.h + PAD_B + (z.notchMode ? 0 : 8)) + 'px'; reportSize(); }, still() ? 0 : Math.max(60, mo.ms + 60));
     }
     syncTimer(); paintMascot(); fitHead();
   }
   function sweep(){
-    if (reduce.matches) return;
+    if (still()) return;
     shell.classList.remove('sweep'); void shell.offsetWidth; shell.classList.add('sweep');
     clearTimeout(sweepTimer); sweepTimer = setTimeout(() => shell.classList.remove('sweep'), 1000);
   }
@@ -517,12 +578,25 @@ body.demo #wrap{margin:0 auto}
     if (!on && !fromApp && I().block) return;
     if (on && S.haptic) send({t:'haptic'}); /* macOS only: a light trackpad tap when the island opens */
     expanded = on;
+    if (!on) setMenu(false, true);
     ['nchev','pchev'].forEach(id => $(id).setAttribute('aria-expanded', on ? 'true' : 'false'));
     $('nr2').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play'); $('bar').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play');
+    // the fade has no size animation: what is on the island comes in instead
+    if (shell.classList.contains('oa-fade')){ shell.classList.remove('pop'); void shell.offsetWidth; shell.classList.add('pop'); }
     layout();
+    if (on && fx().stagger && !still()) IslandFx.enter(Array.from($('sess').children).filter(c => c.classList.contains('srow')), 3);
     if (!fromApp) send({t:'surface', open:on, reason: on ? (reason || 'click') : null});
     /* a new surface starts without a pointer: say where it is, so a card the pointer is on does not close under it */
     if (on) send({t:'pointer', inside:pointerIn});
+  }
+  /* the gear's menu hangs over the list; a list shorter than it is given room for it */
+  function setMenu(on, quiet){
+    if (menuOn === on) return;
+    menuOn = on;
+    const m = $('gmenu');
+    m.classList.toggle('on', on); $('sGear').setAttribute('aria-expanded', on ? 'true' : 'false');
+    body.style.minHeight = on ? Math.ceil(geo().list.head - 4 + m.offsetHeight + 10) + 'px' : '';
+    if (!quiet) layout();
   }
   function runIslandCmd(){
     const c = I().cmd;
@@ -555,8 +629,8 @@ body.demo #wrap{margin:0 auto}
     const cl = (I().closed && I().closed.label) || (isActive() ? (S.label || '') : '');
     $('ncenter').textContent = cl; shell.classList.toggle('lbl', !!cl);
     $('prest').textContent = st === 'paused' ? 'Paused' : 'Vibe Play';
-    paintToast(); renderIsland(); renderControls(); reactToSessions();
-    $('sw').setAttribute('aria-checked', S.enabled ? 'true' : 'false');
+    applyFx(); reactToSessions(); paintToast(); renderIsland(); renderControls();
+    ['sw','swk'].forEach(id => $(id).setAttribute('aria-checked', S.enabled ? 'true' : 'false'));
     if (label !== lastLabel){ lastLabel = label; }
     buildPlatforms();
     // two frames: the first one paints the shell in its start position (above the edge / faded), the second starts the entry animation
@@ -564,6 +638,18 @@ body.demo #wrap{margin:0 auto}
     layout();
   }
   function relayout(){ layout(); }
+  /* ---- Settings > Personalization > Animations & graphics: how the island opens and folds, the light round it, the speed of it all ---- */
+  const SPRING = 'linear(0,.0764,.2312,.4002,.5535,.6797,.7774,.8497,.9014,.9371,.9611,.9769,.9868,.993,.9966,.9986,.9997,1.0002,1.0004,1.0005,1.0004,1.0003,1)';
+  function applyFx(){
+    const f = fx(), quiet = still(), kind = quiet ? 'instant' : (f.open || 'spring');
+    // the platform's own spring is the default: Windows' clip follows it, macOS grows the window with it
+    mo = IslandFx.motion(kind, f.speed || 1, S.clip ? { dur: .7, curve: SPRING } : { dur: .5, curve: 'cubic-bezier(.32,.72,0,1)' });
+    mo.native = kind === 'spring'; mo.ms = mo.dur * 1000; mo.over = kind === 'bouncy' ? 0.2 : 0;   // how far past its size the bouncy spring goes
+    shell.style.setProperty('--dur', mo.dur + 's'); shell.style.setProperty('--sp', mo.curve);
+    IslandFx.SPEED(shell, quiet ? 1 : f.speed);
+    shell.classList.toggle('oa-fade', kind === 'fade'); shell.classList.toggle('fx-still', quiet);
+    shell.dataset.glow = f.glow || 'subtle'; shell.dataset.dp = f.dotPulse === false ? '0' : '1';
+  }
 
   /* ---- the companion: a picture of the real state, never a source of it ---- */
   const MSTATE = { idle: 'idle', paused: 'sleep', start: 'starting', work: 'working', ent: 'working', wait: 'waiting', done: 'completed', error: 'error' };
@@ -584,7 +670,7 @@ body.demo #wrap{margin:0 auto}
       now[r.id] = r.phase;
       const was = prevRows[r.id];
       if (busy(r.phase)) active++;
-      if (busy(was) && r.phase === 'completed'){ if (r.failed) failed++; else finished++; }
+      if (busy(was) && r.phase === 'completed'){ if (r.failed) failed++; else { finished++; flashUntil[r.id] = Date.now() + 1100; } }
     });
     prevRows = now;
     if (!mascotOn()) return;
@@ -608,7 +694,8 @@ body.demo #wrap{margin:0 auto}
   };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const btn = (cls, text, fn) => { const b = el('button', cls, text); b.type = 'button'; if (fn) b.addEventListener('click', e => { e.stopPropagation(); fn(); }); return b; };
-  let replyErr = {}, cardKey = '', draft = { id: '', typed: '', free: {} };
+  let replyErr = {}, cardKey = '';
+  const drafts = {}, draftFor = id => drafts[id] || (drafts[id] = { typed: '', free: {} });
   /* typing needs the keyboard: the island window is not focusable otherwise, so it asks to be while a text box has the focus */
   function typing(e){
     e.addEventListener('focus', () => send({t:'inputFocus', on:true}));
@@ -641,13 +728,11 @@ body.demo #wrap{margin:0 auto}
   }
   function renderIsland(){
     const i = I(), card = !!i.cardRow;
-    shell.dataset.bg = i.background || 'graphite';
-    renderUsage(i.usage, !card && (i.rows || []).length > 0);
+    shell.dataset.bg = i.background || 'graphite'; shell.dataset.card = card ? '1' : '';
     renderCard(i);
     renderList(i, card);
-    paintClosed(i.closed);
+    paintClosed(i.closed); paintAct(i.closed && i.closed.act);
   }
-  /* the usage chips: in the list's header strip, or (a card in front, no strip) in a slim row of their own */
   function usageChips(u){
     return (u ? (u.left || []).concat(u.right || []) : []).map(p => {
       const c = el('span', 'uchip' + (p.stale ? ' stale' : '')); c.title = p.title + (p.ago ? ' \u00b7 reading from ' + p.ago : ''); c.append(el('b', '', p.short));
@@ -655,12 +740,6 @@ body.demo #wrap{margin:0 auto}
       if (p.ago) c.append(el('span', 'ago', p.ago));
       return c;
     });
-  }
-  function renderUsage(u, inStrip){
-    const box = $('usage'), k = inStrip ? '' : JSON.stringify(u);
-    if (box.dataset.k === k) return;
-    const chips = inStrip ? [] : usageChips(u);
-    box.dataset.k = k; box.textContent = ''; box.hidden = !chips.length; box.append(...chips);
   }
   /* the closed island's right slot: how many sessions, or one tile per agent */
   function paintClosed(c){
@@ -685,49 +764,95 @@ body.demo #wrap{margin:0 auto}
       box.append(g);
     });
   }
+  /* the closed island's activity graphic (Settings > Personalization > Animations & graphics): the one chosen for the state the island is in */
+  function paintAct(a){
+    ['nact','pact'].forEach(id => {
+      const box = $(id), k = a ? a.kind : '';
+      if (box.dataset.k !== k){ box.dataset.k = k; box.textContent = ''; const g = k && IslandFx.activity(k); if (g) box.append(g); box.classList.toggle('on', !!g); }
+      const g = box.firstChild; if (g && a && g.dataset.mode !== a.mode) g.dataset.mode = a.mode;
+    });
+    shell.classList.toggle('hasact', !!a);
+  }
   function renderHead(i){
-    const head = $('ovw'), items = i.overview || [];
-    head.textContent = '';
-    head.append(el('span', 'ttl2', 'Sessions'));
+    const items = i.overview || [], f = fx(), k = JSON.stringify([items, i.usage, !!f.tick]);
+    if (k === ovKey) return;
+    ovKey = k;
+    const box = $('ovc'), now = {};
+    box.textContent = '';
     items.forEach(o => {
       const s = el('span', 'ov' + (o.id === 'total' ? ' tot' : '')), names = OV[o.id] || [o.id, o.id];
       if (OV_TINT[o.id]){ const d = el('i'); d.style.setProperty('--oc', OV_TINT[o.id]); s.append(d); }
       s.append(el('span', 'full', o.count + ' ' + names[0]), el('span', 'cmp', names[1] ? o.count + ' ' + names[1] : String(o.count)));
-      head.append(s);
+      now[o.id] = o.count; box.append(s);
+      if (f.tick && !still() && lastCounts[o.id] != null && lastCounts[o.id] !== o.count) IslandFx.tick(s);
     });
-    // Open Island puts the usage in the list's header strip, at its right end
-    const chips = usageChips(i.usage);
-    if (chips.length){ const slot = el('span', 'uslot'); slot.append(...chips); head.append(slot); }
+    lastCounts = now;
+    // Open Island puts the usage in the list's header strip, at its right end, before the gear
+    const slot = $('uslot'), chips = usageChips(i.usage);
+    slot.textContent = ''; slot.append(...chips); slot.hidden = !chips.length;
   }
-  /* the full labels drop to the short ones (`ViewThatFits`) when the header is too narrow for them, then the title goes too */
+  /* the strip is never too narrow for its title: the short labels come first, then the usage's age, the companion, the total and the
+     usage's second windows (`ViewThatFits`) */
+  const STAGES = ['tight', 'nago', 'nologo', 'tiny', 'mini'];
   function fitHead(){
     const head = $('ovw'), over = () => head.scrollWidth > head.clientWidth + 1;
-    head.classList.remove('tight', 'tiny');
-    if (over()) head.classList.add('tight');
-    if (over()) head.classList.add('tiny');
+    head.classList.remove(...STAGES); shell.classList.remove('slim');
+    head.classList.toggle('lgo', !geo().hardware);
+    for (const s of STAGES){
+      if (!over()) break;
+      head.classList.add(s);
+      if (s === 'nologo'){ head.classList.remove('lgo'); shell.classList.add('slim'); }
+    }
+  }
+  /* the rows are kept from one state to the next unless what they show changed: an animation that is running (the shimmer, the breathing
+     glow, a flash) is not restarted by the next update, and a reply box keeps what is typed in it */
+  const emptyNode = el('div', 'emp', 'No agent sessions yet');
+  function rowEl(r, i, f, seen){
+    const open = isOpen(r), flash = !!f.flash && (flashUntil[r.id] || 0) > Date.now();
+    const sig = JSON.stringify([r, open, i.indicator, !!f.shimmer, !!f.needsGlow, !!f.tick, flash, still()]);
+    const ent = rowEls[r.id]; seen[r.id] = 1;
+    if (ent && ent.sig === sig) return ent.el;
+    const node = buildRow(r, i);
+    if (!still()) IslandFx.decorateRow(node, r.phase, f, flash);
+    if (ent){
+      if (open && !ent.open && !still()) node.classList.add('dtin');
+      if (f.tick && !still() && ent.age !== r.age) IslandFx.tick(node.querySelector('.cage'));
+    } else if (expanded && f.stagger && !still()) IslandFx.enter([node], 0);
+    rowEls[r.id] = { sig, el: node, open, age: r.age };
+    return node;
+  }
+  /* put `kids` in `box` in order, moving only what is out of place (a node that is taken out and put back would restart its animations) */
+  function syncChildren(box, kids){
+    let cur = box.firstChild;
+    kids.forEach(k => { if (cur === k) cur = cur.nextSibling; else box.insertBefore(k, cur); });
+    while (cur){ const n = cur.nextSibling; cur.remove(); cur = n; }
   }
   function renderList(i, hide){
     const rows = {}; (i.rows || []).forEach(r => { rows[r.id] = r; });
-    const has = (i.rows || []).length > 0, box = $('sess');
+    const has = (i.rows || []).length > 0, box = $('sess'), f = fx();
     renderHead(i);
     // a session that newly needs the user is opened for them: the user's own choice of open rows starts again
     const need = (i.rows || []).filter(r => r.phase === 'approval' || r.phase === 'question').map(r => r.id).sort().join(',');
     if (need !== needKey){ needKey = need; openRows = null; }
-    // nothing listed, or a card in front: no heading and no list at all, the panel is just the card and the controls
-    $('ovw').style.display = box.style.display = $('lfoot').style.display = has && !hide ? '' : 'none';
+    // a card in front: the strip and the card, no list
+    box.style.display = $('lfoot').style.display = hide ? 'none' : '';
     keepFocus(() => {
-      box.textContent = '';
-      if (!has || hide) return;
-      const secs = (i.sections || []).filter(s => s.ids.length), titled = secs.length > 1 || (secs[0] && secs[0].id !== 'all');
-      secs.forEach(sec => {
-        if (titled){
-          const h = el('div', 'shead sec'), first = rows[sec.ids[0]], dot = el('i');
-          dot.style.setProperty('--oc', sec.id === 'state-idle' || !first ? TINT_COLOR.inactive : (TINT_COLOR[first.tint] || TINT_COLOR.inactive));
-          h.append(dot, el('span', '', SECTION[sec.title] || sec.title), el('span', 'n', String(sec.ids.length)));
-          box.append(h);
-        }
-        sec.ids.forEach(id => { if (rows[id]) box.append(buildRow(rows[id], i)); });
-      });
+      const kids = [], seen = {};
+      if (!hide && !has) kids.push(emptyNode);
+      else if (!hide){
+        const secs = (i.sections || []).filter(s => s.ids.length), titled = secs.length > 1 || (secs[0] && secs[0].id !== 'all');
+        secs.forEach(sec => {
+          if (titled){
+            const h = el('div', 'shead sec'), first = rows[sec.ids[0]], dot = el('i');
+            dot.style.setProperty('--oc', sec.id === 'state-idle' || !first ? TINT_COLOR.inactive : (TINT_COLOR[first.tint] || TINT_COLOR.inactive));
+            h.append(dot, el('span', '', SECTION[sec.title] || sec.title), el('span', 'n', String(sec.ids.length)));
+            kids.push(h);
+          }
+          sec.ids.forEach(id => { if (rows[id]) kids.push(rowEl(rows[id], i, f, seen)); });
+        });
+      }
+      Object.keys(rowEls).forEach(id => { if (!seen[id]) delete rowEls[id]; });
+      syncChildren(box, kids);
     });
   }
 
@@ -775,17 +900,23 @@ body.demo #wrap{margin:0 auto}
       if (det.preview) d.append(cmdBox(det.preview));
       if (det.path) d.append(el('div', 'rl', det.path));
       if (det.id){
-        const decide = action => () => send({t:'approval', id:det.id, action}), more = (det.suggestions || []).length || det.stoppable;
+        const decide = (action, extra) => () => send(Object.assign({t:'approval', id:det.id, action}, extra)), sugg = det.suggestions || [], more = sugg.length > 1 || det.stoppable;
         const bs = el('div', 'pbtns');
-        bs.append(btn('pb allow', det.primary, decide('allow')), btn('pb deny', det.secondary, decide('deny')), btn('pb ask', 'Ask in terminal', decide('ask')));
+        bs.append(btn('pb allow', det.primary, decide('allow')), btn('pb deny', det.secondary, decide('deny')));
+        // Open Island's third button: always allow this tool (the agent's first proposal)
+        if (sugg.length){ const b = btn('pb opt always', 'Always allow' + (det.label ? ' ' + det.label : ''), decide('always', {index:0})); b.title = sugg[0]; b.setAttribute('translate', 'no'); bs.append(b); }
+        bs.append(btn('pb ask', 'Ask in terminal', decide('ask')));
         d.append(bs);
         if (more) d.append(btn('jump', 'More options\u2026', () => send({t:'openCard', id:r.id})));
       }
     } else if (r.phase === 'question'){
       dh.append(el('div', 'd1', 'Pick or type an answer'));
-      const it = (det.items || [])[0], q = (it && it.question) || det.title;
-      if (q) d.append(el('div', 'rl wr', q));
-      if (det.id) d.append(btn('jump', 'Answer\u2026', () => send({t:'openCard', id:r.id})));
+      if (det.id && (det.items || []).length) questionBlock(d, det, r.form);
+      else {
+        const it = (det.items || [])[0], q = (it && it.question) || det.title;
+        if (q) d.append(el('div', 'rl wr', q));
+        if (det.id) d.append(btn('jump', 'Answer\u2026', () => send({t:'openCard', id:r.id})));
+      }
     } else if (r.phase === 'running'){
       const pill = det.kind === 'running' && /^\$ /.test(det.text || ''), head = el('div', pill ? 'd1' : 'd2');
       head.append(document.createTextNode(pill ? 'Running ' + (r.tool_now || 'command') : (r.activityLine || r.statusText || 'Working')));
@@ -819,7 +950,6 @@ body.demo #wrap{margin:0 auto}
     }
     if (r.mode && r.mode !== 'default') d.append(el('div', 'rl', 'Mode: ' + r.mode));
     if (r.canReply) d.append(replyBox(r.id, r.tool));
-    dh.append(btn('jump', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
     return d;
   }
   function buildRow(r, i){
@@ -841,15 +971,46 @@ body.demo #wrap{margin:0 auto}
      question (one button per option, several picks for a multiple choice, free text for "Other", a typed reply, one Submit), or has
      finished (what it answered, a box to reply into its terminal). The answers' rules (what can be submitted, what it says) are the app's. */
   const submitForm = id => send({t:'qform', id, op:'submit'});
+  /* the question of a session: one button per option (the picked ones are lit), free text for "Other", a typed reply, one Submit. The card
+     and the question's own row both draw it; `form` is what has been picked so far (the app keeps it, whichever of the two is used). */
+  function questionBlock(box, d, form){
+    const draft = draftFor(d.id);
+    const picked = (q, l) => { const p = form && form.picked.find(x => x.question === q); return !!(p && p.labels.indexOf(l) >= 0); };
+    (d.items || []).forEach(item => {
+      const q = el('div', 'qi'), row = el('div', 'pbtns wrap');
+      if (item.header) q.append(el('div', 'qh', item.header));
+      q.append(el('div', 'qq', item.question));
+      item.options.forEach(o => {
+        const b = btn('pb opt' + (picked(item.question, o.label) ? ' on' : ''), o.label, () => { draft.typed = ''; send({t:'qform', id:d.id, op:'toggle', q:item.question, label:o.label}); });
+        b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
+        row.append(b);
+      });
+      q.append(row);
+      item.options.filter(o => o.freeform && picked(item.question, o.label)).forEach(o => {
+        const k = item.question + '|' + o.label, rin = el('div', 'rin'), inp = textBox('free|' + d.id + '|' + k, 'Type your answer\u2026', draft.free[k], 300);
+        inp.addEventListener('input', () => { draft.free[k] = inp.value; send({t:'qform', id:d.id, op:'freeform', q:item.question, label:o.label, text:inp.value}); });
+        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
+        rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); q.append(rin);
+      });
+      box.append(q);
+    });
+    if (d.showsGlobalReply){
+      const rin = el('div', 'rin'), inp = textBox('typed|' + d.id, 'Or type a reply\u2026', draft.typed, 2000);
+      inp.addEventListener('input', () => { draft.typed = inp.value; send({t:'qform', id:d.id, op:'typed', text:inp.value}); });
+      inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
+      rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); box.append(rin);
+    }
+    const sub = btn('pb allow qsub', form ? form.submitTitle : 'Submit', () => submitForm(d.id)); sub.disabled = !(form && form.canSubmit);
+    const row = el('div', 'pbtns'); row.append(sub); box.append(row);
+  }
   function renderCard(i){
     const box = $('card'), r = i.cardRow || null;
     box.hidden = !r;
     if (!r){ cardKey = ''; return; }
     const form = i.form && i.form.id ? i.form : null;
-    if (draft.id !== r.identity) draft = { id: r.identity, typed: '', free: {} };
     const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total]);
     if (key !== cardKey){ cardKey = key; keepFocus(() => buildCard(box, r, i, form)); }
-    const sub = $('qsubmit');
+    const sub = box.querySelector('.qsub');
     if (sub && form){ sub.disabled = !form.canSubmit; sub.textContent = form.submitTitle; }
   }
   function buildCard(box, r, i, form){
@@ -875,33 +1036,7 @@ body.demo #wrap{margin:0 auto}
       if (r.canReply) box.append(replyBox(r.id, r.tool));
     } else if (kind === 'question'){
       if (d.showsTitle) box.append(el('div', 'qq', d.title));
-      const picked = (q, l) => { const p = form && form.picked.find(x => x.question === q); return !!(p && p.labels.indexOf(l) >= 0); };
-      (d.items || []).forEach(item => {
-        const q = el('div', 'qi'), row = el('div', 'pbtns wrap');
-        if (item.header) q.append(el('div', 'qh', item.header));
-        q.append(el('div', 'qq', item.question));
-        item.options.forEach(o => {
-          const b = btn('pb opt' + (picked(item.question, o.label) ? ' on' : ''), o.label, () => { draft.typed = ''; send({t:'qform', id:d.id, op:'toggle', q:item.question, label:o.label}); });
-          b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
-          row.append(b);
-        });
-        q.append(row);
-        item.options.filter(o => o.freeform && picked(item.question, o.label)).forEach(o => {
-          const k = item.question + '|' + o.label, rin = el('div', 'rin'), inp = textBox('free|' + k, 'Type your answer\u2026', draft.free[k], 300);
-          inp.addEventListener('input', () => { draft.free[k] = inp.value; send({t:'qform', id:d.id, op:'freeform', q:item.question, label:o.label, text:inp.value}); });
-          inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
-          rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); q.append(rin);
-        });
-        box.append(q);
-      });
-      if (d.showsGlobalReply){
-        const rin = el('div', 'rin'), inp = textBox('typed|' + d.id, 'Or type a reply\u2026', draft.typed, 2000);
-        inp.addEventListener('input', () => { draft.typed = inp.value; send({t:'qform', id:d.id, op:'typed', text:inp.value}); });
-        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter'){ e.preventDefault(); submitForm(d.id); } });
-        rin.addEventListener('click', e => e.stopPropagation()); rin.append(inp); box.append(rin);
-      }
-      const sub = btn('pb allow', form ? form.submitTitle : 'Submit', () => submitForm(d.id)); sub.id = 'qsubmit'; sub.disabled = !(form && form.canSubmit);
-      const row = el('div', 'pbtns'); row.append(sub); box.append(row);
+      questionBlock(box, d, form);
     } else if (kind === 'completion'){
       if (d.failed) box.append(el('div', 'rl tone-attention', d.error ? 'Error: ' + d.error : 'The task ended with an error'));
       if (d.message) box.append(el('div', 'cmsg', d.message));
@@ -912,14 +1047,15 @@ body.demo #wrap{margin:0 auto}
     if ((i.total || 0) > 1) meta.append(btn('link', 'Show all ' + i.total, () => send({t:'showAll'})));
     box.append(meta);
   }
+  /* the strip's sound button is Open Island's `||` glyph: struck through (and amber) while sounds are muted */
+  const PAUSE = '<svg viewBox="0 0 14 14"><path d="M4.6 2.8v8.4M9.4 2.8v8.4"/></svg>', PAUSE_OFF = '<svg viewBox="0 0 14 14"><path d="M4.6 2.8v8.4M9.4 2.8v8.4M1.8 12.2 12.2 1.8"/></svg>';
   function renderControls(){
-    const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span></span>';
+    const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span class="mt"></span>';
     o.lastChild.textContent = S.entOpen ? 'Hide' : 'Open ' + (S.platformLabel || ''); o.dataset.a = S.entOpen ? 'hideEntertainment' : 'openEntertainment';
     o.setAttribute('aria-label', S.entOpen ? 'Hide the entertainment window' : 'Open entertainment');
-    ['hMute','phMute'].forEach(id => {
-      const hm = $(id); hm.innerHTML = S.muted ? ICON.unmute : ICON.mute;
-      hm.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); hm.setAttribute('aria-label', S.muted ? 'Unmute sounds' : 'Mute sounds'); hm.title = S.muted ? 'Unmute sounds' : 'Mute sounds';
-    });
+    const m = $('sMute'), label = S.muted ? 'Unmute sounds' : 'Mute sounds';
+    if (m.dataset.m !== String(!!S.muted)){ m.dataset.m = String(!!S.muted); m.innerHTML = S.muted ? PAUSE_OFF : PAUSE; }
+    m.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); m.setAttribute('aria-label', label); m.title = label;
   }
   function paintToast(){
     const id = S.toast ? S.toast.id : 0;
@@ -933,16 +1069,19 @@ body.demo #wrap{margin:0 auto}
   /* ---- interaction: hover reveals, click toggles, leaving collapses unless a control is in use ---- */
   const toggle = () => { clearTimeout(dwellTimer); setExpanded(!expanded, 'click'); };
   ['nr2','bar'].forEach(id => { $(id).addEventListener('click', toggle); $(id).addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); } }); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && expanded) setExpanded(false); });
+  // a click on the closed island (the notch, the pill) opens it, as Open Island's does
+  shell.addEventListener('click', e => { if (!expanded && !e.target.closest('#toast,button')) toggle(); });
+  document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (menuOn) setMenu(false); else if (expanded) setExpanded(false); });
+  // the strip: its empty part folds the island (as clicking outside the rows does in Open Island), its buttons do their own thing
+  $('ovw').addEventListener('click', e => { if (e.target.closest('button,.uchip')) return; e.stopPropagation(); setExpanded(false, 'click'); });
+  $('sMute').addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); });
+  $('sGear').addEventListener('click', e => { e.stopPropagation(); setMenu(!menuOn); });
+  document.addEventListener('click', e => { if (menuOn && !e.target.closest('#gmenu,#sGear')) setMenu(false); }, true);
   $('sw').addEventListener('click', e => { e.stopPropagation(); send({t:'toggle'}); });
-  $('cOpen').addEventListener('click', e => { e.stopPropagation(); send({t: e.currentTarget.dataset.a || 'openEntertainment'}); });
-  /* the pill has no ear: its header carries its own copy of the two round buttons (sound, settings) */
-  const pbtns = $('hbtns').cloneNode(true); pbtns.id = 'phbtns'; pbtns.querySelectorAll('[id]').forEach(b => { b.id = 'p' + b.id; });
-  $('bar').insertBefore(pbtns, $('pchev'));
-  ['hMute','phMute'].forEach(id => $(id).addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); }));
+  $('cOpen').addEventListener('click', e => { e.stopPropagation(); setMenu(false); send({t: e.currentTarget.dataset.a || 'openEntertainment'}); });
+  $('mSettings').addEventListener('click', e => { e.stopPropagation(); setMenu(false); send({t:'openSettings'}); });
   $('toast').addEventListener('click', () => setExpanded(true, 'click'));
   $('tClose').addEventListener('click', e => { e.stopPropagation(); send({t:'dismissToast'}); });
-  ['hGear','phGear'].forEach(id => $(id).addEventListener('click', e => { e.stopPropagation(); send({t:'openSettings'}); }));
   document.addEventListener('contextmenu', e => { e.preventDefault(); send({t:'menu'}); });
   /* hover in/out: one code path for the DOM events and for the native pointer feed (macOS delivers the mouse position from Rust,
      because the non-focusable widget window does not always get pointer events from WebKit). Both are idempotent. */
@@ -1029,8 +1168,8 @@ body.demo #wrap{margin:0 auto}
       error: {status:'error', label:'Needs attention', detail:'Local bridge is not running'},
       /* Open Island's own five example sessions (Settings > Personalization): waiting for approval, a question, running, a reply, idle */
       jpeg: {status:'working', label:'Codex needs you', detail:'Codex', agent:'Codex', terminal:'Ghostty', sessions:5, statusText:'Needs you', since:ago(40), ent:{state:'hidden',text:'Entertainment hidden',hint:''}, island:isl([
-        row('r1','Codex','approval',{badge:'codex', color:'#4aa3df', project:'open-island', branch:'v8-design', statusText:'Approve Bash', promptLine:'You: implement the plan', terminal:'Ghostty', age:'now', detail:{kind:'approval', id:'p1', preview:'$ npm run build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:[], plan:false, stoppable:false, label:'Bash'}}),
-        row('r2','Claude Code','question',{badge:'claude', color:'#d97742', project:'open-island', branch:'main', statusText:'Waiting for answer', promptLine:'You: choose notification copy', terminal:'Ghostty', age:'1m', detail:{kind:'question', id:'q1', title:'Which notification copy?', items:[{question:'Which notification copy?', header:'Copy', multi:false, options:[{label:'Short'},{label:'Friendly'}]}]}}),
+        row('r1','Codex','approval',{badge:'codex', color:'#4aa3df', project:'open-island', branch:'v8-design', statusText:'Approve Bash', promptLine:'You: implement the plan', terminal:'Ghostty', age:'now', detail:{kind:'approval', id:'p1', preview:'$ npm run build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow Bash for this session'], plan:false, stoppable:false, label:'Bash'}}),
+        row('r2','Claude Code','question',{badge:'claude', color:'#d97742', project:'open-island', branch:'main', statusText:'Waiting for answer', promptLine:'You: choose notification copy', terminal:'Ghostty', age:'1m', form:{id:'q1', canSubmit:false, submitTitle:'Submit', picked:[]}, detail:{kind:'question', id:'q1', title:'Which notification copy?', items:[{question:'Which notification copy?', header:'Copy', multi:false, options:[{label:'Short'},{label:'Friendly'}]}]}}),
         row('r3','Cursor','running',{badge:'cursor', color:'#7a5cff', project:'website', branch:'main', statusText:'Editing session list preview', promptLine:'You: tighten the settings UI', activityLine:'Editing session list preview', terminal:'Cursor', age:'2m', since:ago(134), detail:{kind:'running', text:'Editing session list preview'}}),
         row('r4','Gemini','completed',{badge:'gemini', color:'#42e86b', project:'docs', branch:'main', statusText:'Reply available', promptLine:'You: summarize the design bundle', expandedActivityLine:'Ready', terminal:'WezTerm', age:'5m', canReply:true, tint:'completed'}),
         row('r5','Codex','completed',{badge:'codex', color:'#4aa3df', project:'open-island', branch:null, statusText:'Completed earlier', expandedPromptLine:'You: wrap up the release notes', expandedActivityLine:'Ready', terminal:'Ghostty', age:'idle', tint:'inactive', stale:true, presence:'inactive', showsDetail:false})
@@ -1046,20 +1185,35 @@ body.demo #wrap{margin:0 auto}
     /* demo only: the numbers island_geometry.rs sends for a MacBook with a 185 x 32 notch (`notch`), a display without one (`topBar`) and a
        corner of the screen (`pill`); the app always sends the real ones in `S.geo` */
     let prof = 'notch';
-    const demoGeo = s => {
-      const pill = prof === 'pill', hw = prof === 'notch', h = hw ? 32 : (pill && s.compact ? 28 : 32), cl = s.island.closed || {};
-      const right = (cl.right && cl.right.width) || 0;
+    /* the animation choices of the demo (what Settings > Personalization > Animations & graphics sets in the app) */
+    const demoFx = {open:'spring', speed:1, glow:'subtle', dotPulse:true, shimmer:false, needsGlow:false, flash:false, stagger:false, tick:false};
+    const demoAct = {idle:'none', running:'none', waiting:'none'};
+    /* what island_adapter.rs says about the closed island: its state, and the graphic chosen for that state (with the room it takes) */
+    const closedFor = s => {
+      const live = s.status === 'working' || s.status === 'entertainment', waiting = live && s.statusText === 'Needs you';
+      const mode = waiting ? 'waiting' : live ? 'running' : 'idle', kind = demoAct[mode];
+      return Object.assign({}, s.island.closed, {mode, act: kind === 'none' ? null : {kind, mode, width: 18}});
+    };
+    const demoGeo = (s, cl) => {
+      const pill = prof === 'pill', hw = prof === 'notch', h = hw ? 32 : (pill && s.compact ? 28 : 32);
+      const right = (cl.right && cl.right.width) || 0, act = cl.act ? 6 + cl.act.width : 0;
       const lab = pill ? (s.showStatus === false ? '' : (s.status === 'paused' ? 'Paused' : 'Vibe Play')) : (cl.label || (['working', 'entertainment', 'error'].indexOf(s.status) >= 0 ? s.label : ''));
-      const fluid = Math.max(70, h + 24 + (lab ? 6 + lab.length * 7.3 + 10 : 0) + (right ? 6 + right : 0));
-      const closed = hw ? {w: 273, h: 32, f: 0, r: 16} : {w: fluid, h, f: 0, r: Math.min(h / 2, fluid / 2)};
-      const f = hw ? 22 : 0, rows = s.island.rows.length, oh = h + Math.min(Math.max(46 + 40 * Math.min(rows, 6), 108), 606);
+      const fluid = Math.max(70, h + 24 + (lab ? 6 + lab.length * 7.3 + 10 : 0) + act + (right ? 6 + right : 0));
+      const closed = hw ? {w: 273 + 2 * act, h: 32, f: 0, r: 16} : {w: fluid, h, f: 0, r: Math.min(h / 2, fluid / 2)};
+      // the island may take 85 % of the display (here: this window) and the list scrolls inside
+      const f = hw ? 22 : 0, rows = s.island.rows.length, top = hw ? h : 0, maxH = Math.max(108, Math.round(innerHeight * .85) - top - 46);
+      const oh = top + Math.min(Math.max(46 + 56 * rows, 108), maxH + 46);
       return { profile: prof, mode: hw ? 'Notch area' : pill ? 'Floating pill' : 'Top bar', hardware: hw, notch: hw ? {w: 185, h: 32} : {w: 190, h: 38}, closed,
-        open: {w: hw ? 540 : 520, h: oh, f, r: 22}, notice: {w: 620, h: oh, f, r: 22},
-        hdr: {h, padX: hw ? 46 : 18, padTop: 2, btn: 22, gap: 8, row: 56}, list: {head: 36, foot: 10, side: hw ? 46 : 16, maxH: 560, emptyH: 108, rowH: 40},
-        glyph: 24, hit: {w: prof === 'topBar' ? Math.max(360, closed.w) : closed.w, h} };
+        open: {w: 560, h: oh, f, r: 22}, notice: {w: 620, h: oh, f, r: 22},
+        hdr: {h, padX: hw ? 46 : 18, padTop: 2, btn: 22, gap: 8, row: 56, open: top}, list: {head: 36, foot: 10, side: hw ? 46 : 16, maxH, emptyH: 108, rowH: 56},
+        glyph: 24, act: 18, hit: {w: prof === 'topBar' ? Math.max(360, closed.w) : closed.w, h} };
     };
     let cur = Object.assign({}, base);
-    const go = s => { cur = s; apply(Object.assign({}, s, {geo: demoGeo(s)})); };
+    const go = s => {
+      cur = s;
+      const island = Object.assign({}, s.island, {fx: Object.assign({}, demoFx), closed: closedFor(s)});
+      apply(Object.assign({}, s, {island, geo: demoGeo(s, island.closed)}));
+    };
     const bar = document.createElement('div'); bar.id = 'demo';
     const add = (n, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = n; b.addEventListener('click', fn); bar.appendChild(b); };
     Object.keys(presets).forEach(k => add(k, () => go(Object.assign({}, base, presets[k]))));
@@ -1071,6 +1225,12 @@ body.demo #wrap{margin:0 auto}
     toast('error', 'Claude Code encountered an error.', 'Check your coding session.');
     add('finish', () => go(Object.assign({}, base)));
     [['notch', 'notch'], ['top bar', 'topBar'], ['pill', 'pill']].forEach(([n, p]) => add(n, () => { prof = p; go(cur); }));
+    const cycle = (name, list, get, set) => { const b = document.createElement('button'); b.type = 'button'; const paint = () => { b.textContent = name + ': ' + get(); }; paint(); b.addEventListener('click', () => { set(list[(list.indexOf(get()) + 1) % list.length]); paint(); go(cur); }); bar.appendChild(b); };
+    cycle('graphic', ['none'].concat(IslandFx.KINDS), () => demoAct.running, v => { demoAct.idle = demoAct.running = demoAct.waiting = v; });
+    cycle('open', ['spring', 'smooth', 'bouncy', 'fade', 'instant'], () => demoFx.open, v => { demoFx.open = v; });
+    cycle('glow', ['subtle', 'vivid', 'off'], () => demoFx.glow, v => { demoFx.glow = v; });
+    cycle('speed', [0.5, 1, 1.5, 2], () => demoFx.speed, v => { demoFx.speed = v; });
+    cycle('row effects', ['default', 'all'], () => (demoFx.shimmer ? 'all' : 'default'), v => { const on = v === 'all'; Object.assign(demoFx, {shimmer:on, needsGlow:on, flash:on, stagger:on, tick:on}); });
     add('dark backdrop', () => document.body.classList.toggle('dark'));
     document.body.appendChild(bar);
     window.ipc = null;
@@ -1083,9 +1243,16 @@ body.demo #wrap{margin:0 auto}
     if (q.get('group')) { const ids = cur.island.rows.map(r => r.id); cur.island = Object.assign({}, cur.island, {sections: [{id: 'state-a', title: 'Needs approval', ids: ids.slice(0, 1)}, {id: 'state-b', title: 'In progress', ids: ids.slice(1)}]}); }
     if (q.get('usage')) cur.island = Object.assign({}, cur.island, {usage: demoUsage(q.get('usage') === 'stale')});
     if (q.get('dark')) document.body.classList.add('dark');
+    // ?fx=open:bouncy,speed:1.5,glow:vivid,shimmer:1,needsGlow:1,flash:1,stagger:1,tick:1,dotPulse:0   ?act=bars  or  ?act=idle:bars,running:comet,waiting:pulseRing
+    if (q.get('fx')) q.get('fx').split(',').forEach(p => { const [k, v] = p.split(':'); demoFx[k] = v === '1' ? true : v === '0' ? false : isNaN(v) ? v : Number(v); });
+    if (q.get('act')) q.get('act').split(',').forEach(p => { const [k, v] = p.split(':'); if (v) demoAct[k] = v; else demoAct.idle = demoAct.running = demoAct.waiting = k; });
+    if (q.get('reduce')) cur.mascot = Object.assign({}, cur.mascot, {reduce: true});
+    if (q.get('muted')) cur.muted = true;
+    if (q.get('clip')) cur.clip = true;   // a Windows window (clipped to the shell): the messages it sends the app can be read from window.ipc
     go(cur);
     if (q.get('open')) setExpanded(true);
     $('sw').addEventListener('click', () => { cur.enabled = !cur.enabled; go(cur); });
+    $('sMute').addEventListener('click', () => { cur.muted = !cur.muted; go(cur); });
   }
 })();
 </script>

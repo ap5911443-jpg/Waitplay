@@ -13,16 +13,20 @@ pub const I18N_JS: &str = include_str!("../assets/i18n.js");
 
 const SCRIPT_TAG: &str = "<script src=\"i18n.js\"></script>";
 
-/// The companion (`assets/mascot.js`) and the Personalization pane's drawings (`assets/personalization_preview.js`), which the settings page loads.
+/// The companion (`assets/mascot.js`), the island's animated graphics (`assets/island_fx.js`, which the widget and the settings page share)
+/// and the Personalization pane's drawings (`assets/personalization_preview.js`), which the pages load.
 const MASCOT_JS: &str = include_str!("../assets/mascot.js");
+const FX_JS: &str = include_str!("../assets/island_fx.js");
 const PREVIEW_JS: &str = include_str!("../assets/personalization_preview.js");
 const MASCOT_TAG: &str = "<script src=\"mascot.js\"></script>";
+const FX_TAG: &str = "<script src=\"island_fx.js\"></script>";
 const PREVIEW_TAG: &str = "<script src=\"personalization_preview.js\"></script>";
 
 /// `html` with the language layer inlined and `lang` as the language the page starts in, and the scripts it loads from next to it inlined.
 pub fn localized_page(html: &str, lang: Lang) -> String {
     html.replace(SCRIPT_TAG, &format!("<script>window.__WP_LANG=\"{}\";\n{}</script>", lang.code(), I18N_JS))
         .replace(MASCOT_TAG, &format!("<script>{}</script>", MASCOT_JS))
+        .replace(FX_TAG, &format!("<script>{}</script>", FX_JS))
         .replace(PREVIEW_TAG, &format!("<script>{}</script>", PREVIEW_JS))
 }
 
@@ -110,13 +114,22 @@ mod tests {
 
     #[test]
     fn the_settings_page_gets_its_companion_and_drawings_inlined() {
-        assert_eq!((SETTINGS.matches(MASCOT_TAG).count(), SETTINGS.matches(PREVIEW_TAG).count()), (1, 1));
+        assert_eq!((SETTINGS.matches(MASCOT_TAG).count(), SETTINGS.matches(FX_TAG).count(), SETTINGS.matches(PREVIEW_TAG).count()), (1, 1, 1));
         let out = localized_page(SETTINGS, Lang::En);
         assert!(!out.contains("<script src="), "every script the page names is inlined");
-        assert!(out.contains("const Mascot = ") && out.contains("const PersonalizationPreview = "));
-        for js in [MASCOT_JS, PREVIEW_JS] {
+        assert!(out.contains("const Mascot = ") && out.contains("const IslandFx = ") && out.contains("const PersonalizationPreview = "));
+        assert!(out.find("const IslandFx = ") < out.find("const PersonalizationPreview = "), "the drawings use the graphics, so those load first");
+        for js in [MASCOT_JS, FX_JS, PREVIEW_JS] {
             assert!(!js.to_ascii_lowercase().contains("</script"), "an inlined script must not end itself");
         }
+    }
+
+    /// The widget shows the same graphics as the pane that previews them, from the same file.
+    #[test]
+    fn the_widget_loads_the_island_graphics_once() {
+        assert_eq!(WIDGET.matches(FX_TAG).count(), 1);
+        let out = localized_page(WIDGET, Lang::En);
+        assert!(!out.contains("<script src=") && out.contains("const IslandFx = "));
     }
 
     /// "Restore defaults" in Settings > Personalization puts back the values the page keeps in `APPEARANCE_DEFAULTS`: they are the Rust defaults.

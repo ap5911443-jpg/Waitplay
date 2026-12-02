@@ -1,5 +1,5 @@
-//! Usage limits of Claude Code and Codex (the 5-hour and the 7-day window), read from local files only. Nothing is requested over
-//! the network and no login token is touched.
+//! Usage limits of Claude Code and Codex (the 5-hour and the 7-day window). Claude Code's live limits are asked from Anthropic (see
+//! `claude_oauth`, switched by the setting `claudeLiveUsage`); everything else is read from local files only and no login token is touched.
 //!
 //! * Claude Code hands its rate limits to its status line command (JSON on stdin, field `rate_limits`). `waitplay-hook statusline`
 //!   keeps the latest numbers in `claude-rate-limits.json`; this module installs that command into `~/.claude/settings.json`
@@ -11,6 +11,7 @@
 //! number is live (`stale`) and how old it is (`ago`). The last readings are cached in `usage-cache.json` so Settings can still show
 //! them when the source is unavailable.
 
+use crate::claude_oauth;
 use serde_json::{json, Map, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,9 @@ use waitplay_core::{now_ms, paths};
 pub const STATUSLINE_REFRESH_SECS: u64 = 5;
 /// Older than this (several missed runs) a Claude Code reading is no longer live; Codex only writes after a reply, so it is given longer.
 const CLAUDE_STALE_MS: i64 = 60_000;
+/// A live reading (asked from Anthropic every minute or five) is current for this long after it was taken; it outlasts the longest
+/// normal wait between two requests, and a longer silence (token expired, rate limited) makes it stale.
+const LIVE_STALE_MS: i64 = 7 * 60_000;
 const CODEX_STALE_MS: i64 = 30 * 60_000;
 /// The cache file is rewritten for the same numbers at most this often (a heartbeat would rewrite it every few seconds).
 const CACHE_REFRESH_MS: i64 = 5 * 60_000;
@@ -484,6 +488,10 @@ pub struct Paths {
     pub claude_limits: PathBuf,
     pub cache: PathBuf,
     pub hook_exe: PathBuf,
+    /// The setting `claudeLiveUsage`: ask Anthropic for Claude Code's live limits.
+    pub claude_live: bool,
+    /// The notch is shown (the setting `showWidget`): the live limits are then asked every minute instead of every five.
+    pub widget_shown: bool,
 }
 
 impl Paths {
@@ -491,7 +499,17 @@ impl Paths {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let codex_home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
         let claude_dir = paths::claude_config_dir_effective(&home);
-        Paths { home, codex_home, claude_dir, claude_limits: paths::claude_rate_limits_file(), cache: paths::app_support_dir().join("usage-cache.json"), hook_exe: paths::sibling_exe("waitplay-hook") }
+        let settings = waitplay_core::settings::Settings::load();
+        Paths {
+            home,
+            codex_home,
+            claude_dir,
+            claude_limits: paths::claude_rate_limits_file(),
+            cache: paths::app_support_dir().join("usage-cache.json"),
+            hook_exe: paths::sibling_exe("waitplay-hook"),
+            claude_live: settings.claude_live_usage,
+            widget_shown: settings.show_widget,
+        }
     }
 }
 
@@ -520,6 +538,70 @@ fn resolve(fresh: Option<Reading>, cached: Option<Reading>) -> Option<(Reading, 
         (None, Some(c)) => Some((c, true)),
         (None, None) => None,
     }
+}
+
+/// Where the numbers shown for Claude Code come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Asked from Anthropic (`claude_oauth`).
+    Live,
+    /// Handed to the status line by a Claude Code session.
+    StatusLine,
+    /// The last numbers seen, from `usage-cache.json`.
+    Cached,
+}
+
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Source::Live => "live",
+            Source::StatusLine => "statusline",
+            Source::Cached => "cached",
+        }
+    }
+
+    fn stale_after_ms(self) -> i64 {
+        match self {
+            Source::Live => LIVE_STALE_MS,
+            Source::StatusLine | Source::Cached => CLAUDE_STALE_MS,
+        }
+    }
+}
+
+/// The status line's reading (`line`: the reading, whether it came from the cache, and when its numbers were last seen to change: the
+/// file's time is a heartbeat that moves every few seconds while a session is open, which says nothing about the numbers) and the live
+/// one, merged per window: of two readings of a window the one taken last wins (a live one on a tie), but a window that has already
+/// reset never beats one that has not. The result takes its source and time from the 5-hour window (else the 7-day one).
+fn merge_claude(line: Option<(Reading, bool, i64)>, live: Option<&Reading>, now: i64) -> Option<(Reading, Source)> {
+    let line_source = |cached: bool| if cached { Source::Cached } else { Source::StatusLine };
+    let live = live.filter(|r| r.has_window());
+    let (s, cached, numbers_at) = match (line, live) {
+        (None, None) => return None,
+        (Some((r, cached, _)), None) => return Some((r, line_source(cached))),
+        (None, Some(l)) => return Some((l.clone(), Source::Live)),
+        (Some(line), Some(_)) => line,
+    };
+    let l = live?;
+    let live_at = l.captured_at.unwrap_or(0);
+    let rank = |w: &Window, at: i64| (w.resets_at.map_or(true, |r| r > now), at);
+    let pick = |from_live: Option<Window>, from_line: Option<Window>| -> Option<(Window, bool)> {
+        match (from_live, from_line) {
+            (Some(a), Some(b)) => Some(if rank(&a, live_at) >= rank(&b, numbers_at) { (a, true) } else { (b, false) }),
+            (Some(a), None) => Some((a, true)),
+            (None, Some(b)) => Some((b, false)),
+            (None, None) => None,
+        }
+    };
+    let five = pick(l.five_hour, s.five_hour);
+    let seven = pick(l.seven_day, s.seven_day);
+    let from_live = five.or(seven).map_or(true, |(_, live)| live);
+    let merged = Reading {
+        five_hour: five.map(|p| p.0),
+        seven_day: seven.map(|p| p.0),
+        captured_at: if from_live { l.captured_at } else { s.captured_at },
+        plan: l.plan.clone().or(s.plan),
+    };
+    Some((merged, if from_live { Source::Live } else { line_source(cached) }))
 }
 
 /// "5h", "7d", "30d": the name of a window of `minutes`.
@@ -578,6 +660,10 @@ struct Agent<'a> {
     status_line: Option<&'a str>,
     /// How old a reading may be and still be called live.
     stale_after_ms: i64,
+    /// Where the reading comes from (Claude Code only).
+    source: Option<Source>,
+    /// The state of the live request (Claude Code only): `{enabled, state, capturedAt}`.
+    live: Option<Value>,
 }
 
 /// `stale`: the reading is not live (nothing has reported for a while); `ago` says how old it is ("2 h ago"), `capturedAt` when.
@@ -591,6 +677,7 @@ fn agent_json(a: Agent, now: i64) -> Value {
     json!({
         "name": a.name, "detected": a.detected, "available": a.reading.is_some(), "windows": windows, "capturedAt": captured,
         "stale": stale, "ago": ago, "cached": cached, "plan": plan, "reason": a.reason, "note": a.note, "action": a.action, "statusLine": a.status_line,
+        "source": a.source.map(Source::as_str), "live": a.live,
     })
 }
 
@@ -632,6 +719,10 @@ struct Sources {
     codex: CodexState,
     /// Give a status line of ours that lacks `refreshInterval` the one it needs (the running app; not a one-off read).
     auto_repair: bool,
+    /// Claude Code's reading from Anthropic, how the last request went, and when the status line's numbers last changed.
+    live: Option<Reading>,
+    live_state: claude_oauth::State,
+    numbers: Option<(Reading, i64)>,
 }
 
 impl Sources {
@@ -645,7 +736,14 @@ impl Sources {
             }
             self.line = Some((stamp(&settings), statusline_state(&settings, &p.hook_exe)));
         }
-        gated(&mut self.claude, stamp(&p.claude_limits), force, || std::fs::read_to_string(&p.claude_limits).ok().and_then(|t| parse_claude_file(&t)));
+        if gated(&mut self.claude, stamp(&p.claude_limits), force, || std::fs::read_to_string(&p.claude_limits).ok().and_then(|t| parse_claude_file(&t))) {
+            if let Some(r) = self.claude.as_ref().and_then(|c| c.1.as_ref()) {
+                let same = self.numbers.as_ref().is_some_and(|(p, _)| p.five_hour == r.five_hour && p.seven_day == r.seven_day);
+                if !same {
+                    self.numbers = Some((r.clone(), r.captured_at.unwrap_or(0)));
+                }
+            }
+        }
         self.codex.poll(&p.codex_home.join("sessions"), force);
     }
 
@@ -657,7 +755,14 @@ impl Sources {
         let line = self.line.as_ref().map_or(StatusLine::Missing, |l| l.1.clone());
         let claude_detected = p.claude_dir.exists();
         let fresh_claude = self.claude.as_ref().and_then(|c| c.1.clone());
-        let claude = resolve(fresh_claude, cached_claude.clone());
+        let line_reading = resolve(fresh_claude, cached_claude.clone()).map(|(r, cached)| {
+            let at = match &self.numbers {
+                Some((n, at)) if !cached && n.five_hour == r.five_hour && n.seven_day == r.seven_day => *at,
+                _ => r.captured_at.unwrap_or(0),
+            };
+            (r, cached, at)
+        });
+        let claude = merge_claude(line_reading, if p.claude_live { self.live.as_ref() } else { None }, now);
         let (status_line, action): (&str, Option<&str>) = match &line {
             StatusLine::Missing => ("missing", Some("enable")),
             StatusLine::Outdated => ("outdated", Some("repair")),
@@ -666,8 +771,9 @@ impl Sources {
             StatusLine::Custom(_) => ("custom", None),
             StatusLine::Error(_) => ("error", None),
         };
-        let claude_stale = claude.as_ref().is_some_and(|(r, _)| is_stale(r.captured_at, now, CLAUDE_STALE_MS));
+        let claude_stale = claude.as_ref().is_some_and(|(r, src)| is_stale(r.captured_at, now, src.stale_after_ms()));
         let (reason, note) = match (&claude, &line) {
+            (Some((_, Source::Live)), _) => (None, None),
             (None, _) if !claude_detected => (Some("Claude Code was not found on this PC.".to_string()), None),
             (None, StatusLine::Custom(c)) => {
                 let shown: String = c.chars().take(80).collect();
@@ -685,8 +791,21 @@ impl Sources {
             (Some(_), StatusLine::Ours | StatusLine::NoRefresh) if claude_stale => (None, Some("No Claude Code session is reporting right now. These are the numbers from its last reply.".to_string())),
             _ => (None, None),
         };
+        let live_state = if p.claude_live { self.live_state } else { claude_oauth::State::Off };
+        let live_at = self.live.as_ref().filter(|_| p.claude_live).and_then(|r| r.captured_at);
         let claude_view = agent_json(
-            Agent { name: "Claude Code", detected: claude_detected, reading: claude.clone(), reason, note, action: action.filter(|_| claude_detected), status_line: Some(status_line), stale_after_ms: CLAUDE_STALE_MS },
+            Agent {
+                name: "Claude Code",
+                detected: claude_detected,
+                reading: claude.as_ref().map(|(r, s)| (r.clone(), *s == Source::Cached)),
+                reason,
+                note,
+                action: action.filter(|_| claude_detected),
+                status_line: Some(status_line),
+                stale_after_ms: claude.as_ref().map_or(CLAUDE_STALE_MS, |(_, s)| s.stale_after_ms()),
+                source: claude.as_ref().map(|(_, s)| *s),
+                live: Some(json!({ "enabled": p.claude_live, "state": live_state.as_str(), "capturedAt": live_at })),
+            },
             now,
         );
 
@@ -698,7 +817,7 @@ impl Sources {
             (None, false) => Some("Codex was not found on this PC.".to_string()),
             (None, true) => Some("Codex has not recorded its limits yet. It does after a reply, when signed in with a ChatGPT plan.".to_string()),
         };
-        let codex_view = agent_json(Agent { name: "Codex", detected: codex_detected, reading: codex.clone(), reason, note: None, action: None, status_line: None, stale_after_ms: CODEX_STALE_MS }, now);
+        let codex_view = agent_json(Agent { name: "Codex", detected: codex_detected, reading: codex.clone(), reason, note: None, action: None, status_line: None, stale_after_ms: CODEX_STALE_MS, source: None, live: None }, now);
 
         // keep what was just learned (a reading that came from the cache is already there)
         let new_claude = claude.map(|(r, _)| r);
@@ -747,6 +866,10 @@ impl Live {
         }
         self.sources.poll(&self.paths, force);
         let now = now_ms();
+        // the live limits: the worker is told what to do (nothing, when the setting is off) and what it has found is taken over
+        let heartbeat = self.sources.claude.as_ref().and_then(|c| c.1.as_ref()).is_some_and(|r| !is_stale(r.captured_at, now, CLAUDE_STALE_MS));
+        claude_oauth::configure(claude_oauth::Config { enabled: self.paths.claude_live, active: self.paths.widget_shown || heartbeat, claude_dir: self.paths.claude_dir.clone() });
+        (self.sources.live, self.sources.live_state) = claude_oauth::snapshot();
         let v = self.sources.build(&self.paths, now);
         let changed = self.view.as_ref() != Some(&v);
         if changed {
@@ -1036,7 +1159,16 @@ mod tests {
     // ── the view ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     fn paths_in(dir: &Path) -> Paths {
-        Paths { home: dir.join("home"), codex_home: dir.join("home/.codex"), claude_dir: dir.join("home/.claude"), claude_limits: dir.join("data/claude-rate-limits.json"), cache: dir.join("data/usage-cache.json"), hook_exe: PathBuf::from(EXE) }
+        Paths {
+            home: dir.join("home"),
+            codex_home: dir.join("home/.codex"),
+            claude_dir: dir.join("home/.claude"),
+            claude_limits: dir.join("data/claude-rate-limits.json"),
+            cache: dir.join("data/usage-cache.json"),
+            hook_exe: PathBuf::from(EXE),
+            claude_live: true,
+            widget_shown: true,
+        }
     }
 
     #[test]
@@ -1091,6 +1223,123 @@ mod tests {
         assert_eq!(v["claude"]["windows"][0]["expired"], true);
         assert_eq!(v["claude"]["windows"][1]["expired"], false);
         assert_eq!(v["claude"]["note"].as_str().unwrap().contains("last numbers"), true);
+    }
+
+    // ── live limits from Anthropic ──────────────────────────────────────────────────────────────────────────────────────────
+
+    fn reading(five: f64, seven: f64, reset_ms: i64, at: i64) -> Reading {
+        let w = |used: f64, minutes: i64| Some(Window { used, resets_at: Some(reset_ms), minutes: Some(minutes) });
+        Reading { five_hour: w(five, 300), seven_day: w(seven, 10_080), captured_at: Some(at), plan: None }
+    }
+
+    const T0: i64 = 1_738_400_000_000;
+    const RESET: i64 = 1_738_425_600_000;
+
+    #[test]
+    fn the_reading_taken_last_wins_per_window_and_a_live_one_wins_a_tie() {
+        let line = |r: Reading, at: i64| Some((r, false, at));
+        // nothing live: the status line as before; nothing at all: nothing
+        let s = reading(10.0, 20.0, RESET, T0);
+        assert_eq!(merge_claude(line(s.clone(), T0), None, T0), Some((s.clone(), Source::StatusLine)));
+        assert_eq!(merge_claude(Some((s.clone(), true, T0)), None, T0), Some((s.clone(), Source::Cached)));
+        assert_eq!(merge_claude(None, None, T0), None);
+        let l = reading(30.0, 40.0, RESET, T0 + 1000);
+        assert_eq!(merge_claude(None, Some(&l), T0), Some((l.clone(), Source::Live)));
+        // the live one is newer
+        assert_eq!(merge_claude(line(s.clone(), T0), Some(&l), T0 + 2000), Some((l.clone(), Source::Live)));
+        // a reply after the last request: the status line's numbers are newer
+        let (r, src) = merge_claude(line(s.clone(), T0 + 5000), Some(&l), T0 + 6000).unwrap();
+        assert_eq!((r.five_hour.unwrap().used, r.seven_day.unwrap().used, r.captured_at, src), (10.0, 20.0, Some(T0), Source::StatusLine));
+        // a tie goes to the live one
+        assert_eq!(merge_claude(line(s.clone(), T0 + 1000), Some(&l), T0 + 2000).unwrap().1, Source::Live);
+        // per window: live has the newer 7-day numbers only
+        let mut mixed = reading(10.0, 20.0, RESET, T0 + 9000);
+        mixed.seven_day = None;
+        let (r, src) = merge_claude(line(mixed.clone(), T0 + 9000), Some(&l), T0 + 9500).unwrap();
+        assert_eq!((r.five_hour.unwrap().used, r.seven_day.unwrap().used, src), (10.0, 40.0, Source::StatusLine));
+        // the plan comes from the live reading
+        let mut named = l.clone();
+        named.plan = Some("Max".into());
+        assert_eq!(merge_claude(line(s.clone(), T0 + 9000), Some(&named), T0 + 9500).unwrap().0.plan.as_deref(), Some("Max"));
+        // a live reading without any window is no reading
+        assert_eq!(merge_claude(line(s.clone(), T0), Some(&Reading::default()), T0), Some((s, Source::StatusLine)));
+    }
+
+    #[test]
+    fn a_window_that_has_reset_never_beats_one_that_has_not() {
+        let old_window = reading(90.0, 90.0, T0 + 1000, T0 + 500);
+        let new_window = reading(2.0, 2.0, RESET, T0);
+        // the newer-taken numbers belong to a window that ended: the older reading of the running window is shown
+        let (r, src) = merge_claude(Some((new_window.clone(), false, T0)), Some(&old_window), T0 + 2000).unwrap();
+        assert_eq!((r.five_hour.unwrap().used, src), (2.0, Source::StatusLine));
+        // both ended: the newer one
+        let (r, src) = merge_claude(Some((new_window, false, T0)), Some(&old_window), RESET + 1).unwrap();
+        assert_eq!((r.five_hour.unwrap().used, src), (90.0, Source::Live));
+    }
+
+    #[test]
+    fn the_status_line_heartbeat_does_not_make_old_numbers_newer_than_the_live_ones() {
+        let dir = scratch("v-live-a");
+        let p = paths_in(&dir);
+        std::fs::create_dir_all(p.home.join(".claude")).unwrap();
+        std::fs::create_dir_all(p.claude_limits.parent().unwrap()).unwrap();
+        let file = |at: i64| format!(r#"{{"capturedAt":{at},"rateLimits":{{"five_hour":{{"used_percentage":23.5,"resets_at":1738425600}},"seven_day":{{"used_percentage":41.2,"resets_at":1738857600}}}}}}"#);
+        std::fs::write(&p.claude_limits, file(T0)).unwrap();
+        let mut s = Sources::default();
+        s.poll(&p, true);
+        // a session keeps re-running the status line: same numbers, newer time
+        std::fs::write(&p.claude_limits, file(T0 + 50_000)).unwrap();
+        s.poll(&p, true);
+        s.live = Some(reading(55.0, 44.0, RESET, T0 + 20_000));
+        s.live_state = claude_oauth::State::Ok;
+        let v = s.build(&p, T0 + 51_000);
+        assert_eq!((v["claude"]["source"].as_str(), v["claude"]["windows"][0]["used"].as_f64()), (Some("live"), Some(55.0)));
+        // new numbers from a reply win again
+        std::fs::write(&p.claude_limits, file(T0 + 60_000).replace("23.5", "57.0")).unwrap();
+        s.poll(&p, true);
+        let v = s.build(&p, T0 + 61_000);
+        assert_eq!((v["claude"]["source"].as_str(), v["claude"]["windows"][0]["used"].as_f64()), (Some("statusline"), Some(57.0)));
+    }
+
+    #[test]
+    fn a_live_reading_is_shown_as_live_and_current_without_any_session() {
+        let dir = scratch("v-live-b");
+        let p = paths_in(&dir);
+        std::fs::create_dir_all(p.home.join(".claude")).unwrap();
+        let mut s = Sources::default();
+        s.poll(&p, true);
+        let mut live = reading(37.0, 12.5, RESET, T0);
+        live.plan = Some("Pro".into());
+        s.live = Some(live);
+        s.live_state = claude_oauth::State::Ok;
+        // no status line, no file: the live numbers need neither
+        let v = s.build(&p, T0 + 30_000);
+        let c = &v["claude"];
+        assert_eq!((c["available"].as_bool(), c["source"].as_str(), c["stale"].as_bool(), c["cached"].as_bool(), c["plan"].as_str()), (Some(true), Some("live"), Some(false), Some(false), Some("Pro")));
+        assert_eq!((c["ago"].as_str(), c["capturedAt"].as_i64(), c["windows"][0]["used"].as_f64(), c["windows"][1]["used"].as_f64()), (Some("just now"), Some(T0), Some(37.0), Some(12.5)));
+        assert!(c["note"].is_null() && c["reason"].is_null());
+        assert_eq!((c["live"]["enabled"].as_bool(), c["live"]["state"].as_str(), c["live"]["capturedAt"].as_i64()), (Some(true), Some("ok"), Some(T0)));
+        // five minutes on with no new request (rate limited): still live, a few minutes later stale
+        assert_eq!(s.build(&p, T0 + 5 * 60_000)["claude"]["stale"], false);
+        let late = s.build(&p, T0 + LIVE_STALE_MS + 1);
+        assert_eq!((late["claude"]["stale"].as_bool(), late["claude"]["ago"].as_str()), (Some(true), Some("7 min ago")));
+        // the window resets by itself
+        assert_eq!(s.build(&p, RESET + 1)["claude"]["windows"][0]["expired"], true);
+    }
+
+    #[test]
+    fn with_the_setting_off_the_live_reading_is_ignored_and_reported_off() {
+        let dir = scratch("v-live-c");
+        let mut p = paths_in(&dir);
+        std::fs::create_dir_all(p.home.join(".claude")).unwrap();
+        p.claude_live = false;
+        let mut s = Sources::default();
+        s.poll(&p, true);
+        s.live = Some(reading(37.0, 12.5, RESET, T0));
+        s.live_state = claude_oauth::State::Ok;
+        let v = s.build(&p, T0);
+        assert_eq!((v["claude"]["available"].as_bool(), v["claude"]["live"]["enabled"].as_bool(), v["claude"]["live"]["state"].as_str()), (Some(false), Some(false), Some("off")));
+        assert!(v["claude"]["live"]["capturedAt"].is_null() && v["claude"]["source"].is_null());
     }
 
     #[test]

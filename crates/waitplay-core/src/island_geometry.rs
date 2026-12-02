@@ -53,8 +53,8 @@ impl Rect {
 pub const OPENED_TOP_RADIUS: f64 = 22.0;
 pub const OPENED_BOTTOM_RADIUS: f64 = 22.0;
 /// `preferredNotchOpenedPanelWidth`, `preferredTopBarOpenedPanelWidth`, `preferredNotificationPanelWidth`.
-pub const NOTCH_OPENED_WIDTH: f64 = 540.0;
-pub const TOP_BAR_OPENED_WIDTH: f64 = 520.0;
+pub const NOTCH_OPENED_WIDTH: f64 = 560.0;
+pub const TOP_BAR_OPENED_WIDTH: f64 = 560.0;
 pub const NOTIFICATION_WIDTH: f64 = 620.0;
 /// `openedPanelWidth`: never narrower than this, never wider than the display's usable width less this margin.
 pub const MIN_OPENED_WIDTH: f64 = 360.0;
@@ -81,20 +81,21 @@ pub const HEADER_BUTTON_GAP: f64 = 8.0;
 pub const TOP_BAR_HEADER_PAD: f64 = 18.0;
 pub const NOTCH_HEADER_PAD: f64 = 46.0;
 pub const HEADER_TOP_PAD: f64 = 2.0;
-/// Vibe Play's status row under the header strip (what the agents do and the chevron).
+/// Vibe Play's status banner (what the agents do, the platform icons and the chevron) shown under the header while the closed island has
+/// something to say (a started, finished or waiting session); the opened island has none, only the strip and the rows.
 pub const STATUS_ROW: f64 = 56.0;
-/// `sessionPanelHeader` / `sessionPanelFooter`, `sessionListSideInset` (notch / top bar), `maxSessionListHeight`,
-/// `openedEmptyStateHeight`, `maxVisibleSessionRows`, the least a row is tall (`estimatedIslandRowHeight`: the title and the prompt line).
+/// `sessionPanelHeader` / `sessionPanelFooter`, `sessionListSideInset` (notch / top bar), `openedEmptyStateHeight`, the least a row is tall
+/// (`estimatedIslandRowHeight`: the title and the prompt line).
 pub const LIST_HEADER: f64 = 36.0;
 pub const LIST_FOOTER: f64 = 10.0;
 pub const NOTCH_SIDE_INSET: f64 = 46.0;
 pub const TOP_BAR_SIDE_INSET: f64 = 16.0;
-pub const MAX_LIST_HEIGHT: f64 = 560.0;
 pub const EMPTY_STATE_HEIGHT: f64 = 108.0;
-pub const MAX_VISIBLE_ROWS: usize = 6;
 pub const ROW_HEIGHT: f64 = 56.0;
-/// The room an opened island leaves on a display above its list (header strip, status row, controls) when the list is capped to fit.
-const LIST_RESERVE: f64 = 220.0;
+/// How much of the display's usable height the opened island may take: the list grows with its rows up to here, then scrolls inside.
+pub const SCREEN_HEIGHT_SHARE: f64 = 0.85;
+/// The activity graphic of the closed island (Vibe Play's own): a square this wide, after [`INNER_GAP`], next to the right slot.
+pub const ACTIVITY_WIDTH: f64 = 18.0;
 
 /// `V6CenterLabelView.intrinsicWidth`: 11.5 pt monospaced, about 7.3 pt a character.
 pub fn label_width(chars: usize) -> f64 {
@@ -188,6 +189,9 @@ pub struct Content {
     pub label_chars: usize,
     /// Width of the right slot (`right_slot_width`; 0: empty).
     pub right_width: f64,
+    /// Width of the activity graphic (0: none chosen for the island's state): it takes room beside the right slot, and a MacBook's wings
+    /// grow by it on both sides so the camera stays in the middle.
+    pub act_width: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,8 +256,9 @@ impl Layout {
             Profile::TopBar => i.bar_height.map(|h| h.max(MIN_BAR_HEIGHT)).unwrap_or(CLOSED_HEIGHT),
             Profile::Pill => if i.compact { COMPACT_CLOSED_HEIGHT } else { CLOSED_HEIGHT },
         };
+        let act = if i.content.act_width > 0.0 { i.content.act_width + INNER_GAP } else { 0.0 };
         let closed_w = match i.profile {
-            Profile::Notch => notch.w + 2.0 * NOTCH_WING,
+            Profile::Notch => notch.w + 2.0 * (NOTCH_WING + act),
             _ => fluid_width(closed_h, i.content),
         };
         let closed = Shape { width: closed_w, height: closed_h, shoulder: 0.0, radius: (closed_h / 2.0).min(closed_w / 2.0) };
@@ -280,7 +285,7 @@ impl Layout {
                 header: LIST_HEADER,
                 footer: LIST_FOOTER,
                 side: if i.profile == Profile::Notch { NOTCH_SIDE_INSET } else { TOP_BAR_SIDE_INSET },
-                max_height: MAX_LIST_HEIGHT.min((i.visible.h - LIST_RESERVE).max(EMPTY_STATE_HEIGHT)),
+                max_height: (i.visible.h * SCREEN_HEIGHT_SHARE - if hardware { closed_h } else { 0.0 } - LIST_HEADER - LIST_FOOTER).max(EMPTY_STATE_HEIGHT),
                 empty: EMPTY_STATE_HEIGHT,
                 row: ROW_HEIGHT,
             },
@@ -292,11 +297,20 @@ impl Layout {
         self.profile.layout_mode()
     }
 
-    /// The opened island's height for `rows` sessions: the header strip and a list of at least the empty state's height, at most the
-    /// longest list that still fits (`panelSize`).
+    /// What sits above the strip while the island is opened: a camera notch's own row (the middle of it is the hardware), nothing elsewhere.
+    pub fn opened_top(&self) -> f64 {
+        if self.hardware {
+            self.header.height
+        } else {
+            0.0
+        }
+    }
+
+    /// The opened island's height for `rows` sessions: the camera row if there is one, the strip, and a list of at least the empty state's
+    /// height that grows with its rows up to the share of the display the island may take (`panelSize`).
     pub fn opened_height(&self, rows: usize) -> f64 {
-        let list = self.list.header + self.list.footer + rows.min(MAX_VISIBLE_ROWS) as f64 * self.list.row;
-        self.header.height + list.clamp(self.list.empty, self.list.max_height + self.list.header + self.list.footer)
+        let list = self.list.header + self.list.footer + rows as f64 * self.list.row;
+        self.opened_top() + list.clamp(self.list.empty, self.list.max_height + self.list.header + self.list.footer)
     }
 
     /// The state the page reads (`S.geo`). `rows`: how many sessions are listed (for the opened height's estimate).
@@ -310,9 +324,10 @@ impl Layout {
             "closed": shape(&self.closed),
             "open": shape(&Shape { height: self.opened_height(rows), ..self.opened }),
             "notice": shape(&self.notice),
-            "hdr": { "h": self.header.height, "padX": self.header.pad_x, "padTop": self.header.pad_top, "btn": self.header.button, "gap": self.header.gap, "row": STATUS_ROW },
+            "hdr": { "h": self.header.height, "padX": self.header.pad_x, "padTop": self.header.pad_top, "btn": self.header.button, "gap": self.header.gap, "row": STATUS_ROW, "open": self.opened_top() },
             "list": { "head": self.list.header, "foot": self.list.footer, "side": self.list.side, "maxH": self.list.max_height, "emptyH": self.list.empty, "rowH": self.list.row },
             "glyph": GLYPH,
+            "act": ACTIVITY_WIDTH,
             "hit": { "w": self.hit.w, "h": self.hit.h },
         })
     }
@@ -323,7 +338,8 @@ impl Layout {
 pub fn fluid_width(height: f64, c: Content) -> f64 {
     let label = if c.label_chars > 0 { LABEL_GAP + label_width(c.label_chars) } else { 0.0 };
     let right = if c.right_width > 0.0 { INNER_GAP + c.right_width } else { 0.0 };
-    MIN_PILL_WIDTH.max(height + GLYPH + label + right)
+    let act = if c.act_width > 0.0 { INNER_GAP + c.act_width } else { 0.0 };
+    MIN_PILL_WIDTH.max(height + GLYPH + label + act + right)
 }
 
 /// `openedPanelWidth` and `notificationPanelWidth`: the preferred width of the profile, fitted to the display.
@@ -370,15 +386,27 @@ mod tests {
 
     #[test]
     fn the_notch_width_alone_decides_a_notch_pill_not_its_content() {
-        let busy = Layout::compute(&inputs(Profile::Notch, Some(MACBOOK), Content { label_chars: 30, right_width: 38.0 }));
+        let busy = Layout::compute(&inputs(Profile::Notch, Some(MACBOOK), Content { label_chars: 30, right_width: 38.0, act_width: 0.0 }));
         assert_eq!(busy.closed.width, mac().closed.width);
+    }
+
+    /// A graphic in the closed notch widens both wings equally, so the camera stays in the middle; a fluid pill grows by its width and the gap.
+    #[test]
+    fn the_activity_graphic_makes_room_on_both_sides_of_a_notch_and_after_the_label_of_a_bar() {
+        let act = Content { act_width: ACTIVITY_WIDTH, ..Content::default() };
+        let n = Layout::compute(&inputs(Profile::Notch, Some(MACBOOK), act));
+        assert_eq!(n.closed.width, mac().closed.width + 2.0 * (ACTIVITY_WIDTH + INNER_GAP));
+        assert_eq!(n.hit.w, n.closed.width);
+        let plain = Layout::compute(&inputs(Profile::TopBar, None, Content { right_width: 14.4, ..Content::default() }));
+        let both = Layout::compute(&inputs(Profile::TopBar, None, Content { right_width: 14.4, act_width: ACTIVITY_WIDTH, ..Content::default() }));
+        assert!((both.closed.width - plain.closed.width - (ACTIVITY_WIDTH + INNER_GAP)).abs() < 1e-9);
     }
 
     #[test]
     fn the_opened_island_is_open_islands_notch_shape() {
         let l = mac();
-        assert_eq!((l.opened.width, l.opened.shoulder, l.opened.radius), (540.0, 22.0, 22.0), "concave top corners, 22 / 22");
-        assert_eq!(l.opened.body_width(), 496.0, "the body is the width less a shoulder on each side");
+        assert_eq!((l.opened.width, l.opened.shoulder, l.opened.radius), (560.0, 22.0, 22.0), "concave top corners, 22 / 22; a little wider than Open Island's 540 so the strip never drops its title");
+        assert_eq!(l.opened.body_width(), 516.0, "the body is the width less a shoulder on each side");
         assert_eq!(l.notice.width, 620.0, "a card is wider");
     }
 
@@ -387,11 +415,11 @@ mod tests {
         let none = Layout::compute(&inputs(Profile::TopBar, None, Content::default()));
         assert_eq!((none.closed.width, none.closed.height), (70.0, 32.0), "glyph only: at least 70 wide");
         assert!(!none.hardware);
-        let c = Content { label_chars: 12, right_width: 14.4 };
+        let c = Content { label_chars: 12, right_width: 14.4, act_width: 0.0 };
         let l = Layout::compute(&inputs(Profile::TopBar, None, c));
         let expect = 32.0 + 24.0 + 6.0 + (12.0 * 7.3 + 10.0) + 6.0 + 14.4;
         assert!((l.closed.width - expect).abs() < 1e-9, "edge padding twice h/2, glyph, label, right slot: {} vs {}", l.closed.width, expect);
-        assert_eq!((l.opened.width, l.opened.shoulder, l.opened.radius), (520.0, 0.0, 22.0));
+        assert_eq!((l.opened.width, l.opened.shoulder, l.opened.radius), (560.0, 0.0, 22.0));
     }
 
     #[test]
@@ -407,8 +435,8 @@ mod tests {
 
     #[test]
     fn the_floating_pill_is_the_external_layout_with_a_shorter_compact_form() {
-        let p = Layout::compute(&inputs(Profile::Pill, None, Content { label_chars: 9, right_width: 0.0 }));
-        let top = Layout::compute(&inputs(Profile::TopBar, None, Content { label_chars: 9, right_width: 0.0 }));
+        let p = Layout::compute(&inputs(Profile::Pill, None, Content { label_chars: 9, ..Content::default() }));
+        let top = Layout::compute(&inputs(Profile::TopBar, None, Content { label_chars: 9, ..Content::default() }));
         assert_eq!(p.closed, top.closed);
         let mut i = inputs(Profile::Pill, None, Content::default());
         i.compact = true;
@@ -418,8 +446,8 @@ mod tests {
 
     #[test]
     fn a_small_display_narrows_the_opened_island_but_not_below_360() {
-        assert_eq!(opened_width(Profile::Notch, 1512.0, false), 540.0);
-        assert_eq!(opened_width(Profile::TopBar, 1920.0, false), 520.0);
+        assert_eq!(opened_width(Profile::Notch, 1512.0, false), 560.0);
+        assert_eq!(opened_width(Profile::TopBar, 1920.0, false), 560.0);
         assert_eq!(opened_width(Profile::Notch, 500.0, false), 468.0, "the display less 32");
         assert_eq!(opened_width(Profile::Notch, 300.0, false), 360.0);
         assert_eq!(opened_width(Profile::Notch, 600.0, true), 568.0, "a card is fitted too");
@@ -427,14 +455,19 @@ mod tests {
     }
 
     #[test]
-    fn the_opened_height_follows_the_session_count_within_bounds() {
+    fn the_opened_height_follows_the_session_count_up_to_most_of_the_display() {
         let l = mac();
         assert_eq!(l.opened_height(0), 32.0 + 108.0, "the empty state");
         assert_eq!(l.opened_height(1), 32.0 + 108.0, "one row still fits the empty state's height");
         assert_eq!(l.opened_height(3), 32.0 + 36.0 + 10.0 + 3.0 * 56.0);
-        assert_eq!(l.opened_height(6), l.opened_height(50), "at most six rows are counted");
+        assert_eq!(l.opened_height(9), 32.0 + 36.0 + 10.0 + 9.0 * 56.0, "no cap at six rows: the list grows with its rows");
+        // 85 % of the usable height is the island's whole height, whatever the number of rows
+        assert!((l.opened_height(500) - SCREEN.h * 0.85).abs() < 1e-9, "{}", l.opened_height(500));
+        let bar = Layout::compute(&inputs(Profile::TopBar, None, Content::default()));
+        assert_eq!(bar.opened_height(3), 36.0 + 10.0 + 3.0 * 56.0, "no camera row on a display without a notch: the strip is the top");
+        assert!((bar.opened_height(500) - SCREEN.h * 0.85).abs() < 1e-9);
         let small = Layout::compute(&Inputs { visible: Size { w: 1000.0, h: 400.0 }, ..inputs(Profile::Notch, Some(MACBOOK), Content::default()) });
-        assert!(small.list.max_height < 560.0 && small.list.max_height >= 108.0, "a short display caps the list");
+        assert!(small.list.max_height < 400.0 * 0.85 && small.list.max_height >= 108.0, "a short display caps the list");
     }
 
     #[test]
@@ -450,7 +483,7 @@ mod tests {
         assert_eq!(mac().hit, Size { w: 273.0, h: 32.0 });
         let t = Layout::compute(&inputs(Profile::TopBar, None, Content::default()));
         assert_eq!(t.hit.w, 360.0);
-        let wide = Layout::compute(&inputs(Profile::TopBar, None, Content { label_chars: 60, right_width: 38.0 }));
+        let wide = Layout::compute(&inputs(Profile::TopBar, None, Content { label_chars: 60, right_width: 38.0, act_width: 0.0 }));
         assert_eq!(wide.hit.w, wide.closed.width, "a pill wider than the area is its own area");
         let pill = Layout::compute(&inputs(Profile::Pill, None, Content::default()));
         assert_eq!(pill.hit.w, pill.closed.width);
@@ -498,7 +531,8 @@ mod tests {
         assert_eq!(j["profile"], "notch");
         assert_eq!(j["mode"], "Notch area");
         assert_eq!(j["closed"], json!({ "w": 273.0, "h": 32.0, "f": 0.0, "r": 16.0 }));
-        assert_eq!(j["open"]["w"], 540.0);
+        assert_eq!(j["open"]["w"], 560.0);
+        assert_eq!((j["hdr"]["open"].clone(), j["act"].clone()), (json!(32.0), json!(18.0)), "a camera notch keeps its own row above the strip");
         assert_eq!(j["open"]["f"], 22.0);
         assert_eq!(j["open"]["h"], 32.0 + 36.0 + 10.0 + 3.0 * 56.0);
         assert_eq!(j["notice"]["w"], 620.0);

@@ -173,6 +173,9 @@ pub struct Settings {
     /// Which events may show a notification (on top of the master switch `notifications`), and whether Codex's rate limits are shown in Usage.
     pub notification_events: NotificationEvents,
     pub show_codex_usage: bool,
+    /// Ask Anthropic for Claude Code's live 5-hour and 7-day limits with Claude Code's own sign-in (see `claude_oauth` in the app). Off: only
+    /// the numbers Claude Code hands to its status line are used, and the sign-in file is never opened.
+    pub claude_live_usage: bool,
     /// What the island shows and how it behaves (see `island_prefs`): one set of choices per display profile and the behaviour switches.
     pub island: crate::island_prefs::IslandPrefs,
     /// The folder the user chose for Claude Code's configuration (Open Island's `claude.configDirectory`): it wins over `CLAUDE_CONFIG_DIR`
@@ -274,6 +277,7 @@ impl Default for Settings {
             haptic_feedback: false,
             notification_events: NotificationEvents { started: true, waiting: true, done: true, error: true, ready: true },
             show_codex_usage: true,
+            claude_live_usage: true,
             island: crate::island_prefs::IslandPrefs::default(),
             claude_config_dir: String::new(),
             remote_hosts: Vec::new(),
@@ -354,6 +358,7 @@ impl Settings {
         boolean!("suppressFrontmostNotifications", self.suppress_frontmost_notifications);
         boolean!("hapticFeedback", self.haptic_feedback);
         boolean!("showCodexUsage", self.show_codex_usage);
+        boolean!("claudeLiveUsage", self.claude_live_usage);
         boolean!("watchRelay", self.watch_relay);
         if let Some(v) = obj.get("island") {
             rejected.extend(self.island.apply_patch(v));
@@ -736,7 +741,7 @@ mod hook_update_tests {
     #[test]
     fn automation_and_behaviour_switches_default_to_open_islands_choices() {
         let s = Settings::default();
-        assert!(s.auto_repair_hooks && s.update_checks && s.suppress_frontmost_notifications && s.show_codex_usage);
+        assert!(s.auto_repair_hooks && s.update_checks && s.suppress_frontmost_notifications && s.show_codex_usage && s.claude_live_usage);
         assert!(!s.keep_open_until_decision && !s.haptic_feedback);
         assert_eq!(s.notification_events, NotificationEvents { started: true, waiting: true, done: true, error: true, ready: true });
         let j = s.to_json();
@@ -746,8 +751,10 @@ mod hook_update_tests {
     #[test]
     fn the_new_switches_and_notification_kinds_are_validated_individually() {
         let mut s = Settings::default();
-        assert!(s.apply_patch(&json!({"autoRepairHooks": false, "updateChecks": false, "keepOpenUntilDecision": true, "hapticFeedback": true, "showCodexUsage": false, "suppressFrontmostNotifications": false, "notificationEvents": {"started": false, "error": false}})).is_empty());
-        assert!(!s.auto_repair_hooks && !s.update_checks && s.keep_open_until_decision && s.haptic_feedback && !s.show_codex_usage && !s.suppress_frontmost_notifications);
+        assert!(s.apply_patch(&json!({"autoRepairHooks": false, "updateChecks": false, "keepOpenUntilDecision": true, "hapticFeedback": true, "showCodexUsage": false, "claudeLiveUsage": false, "suppressFrontmostNotifications": false, "notificationEvents": {"started": false, "error": false}})).is_empty());
+        assert!(!s.auto_repair_hooks && !s.update_checks && s.keep_open_until_decision && s.haptic_feedback && !s.show_codex_usage && !s.claude_live_usage && !s.suppress_frontmost_notifications);
+        assert_eq!(s.apply_patch(&json!({"claudeLiveUsage": "yes"})), ["claudeLiveUsage"]);
+        assert!(!s.claude_live_usage, "a rejected value changes nothing");
         assert_eq!(s.notification_events, NotificationEvents { started: false, waiting: true, done: true, error: false, ready: true });
         let mut bad = s.apply_patch(&json!({"updateChecks": "yes", "notificationEvents": {"nope": true, "done": 3}}));
         bad.sort();

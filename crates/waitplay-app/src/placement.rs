@@ -193,9 +193,9 @@ pub fn island_origin(profile: Profile, screen: &Screen, size: (f64, f64), pos: W
     }
 }
 
-/// What the closed island says, as the geometry needs it. `closed` is the island state's `closed` object (its label and right slot), `title`
-/// Vibe Play's own status text, `active` an agent is working. A MacBook's middle is the notch, so it never has a label; a top bar says
-/// the center label the user chose, else Vibe Play's status text while an agent works; the floating pill says its own word.
+/// What the closed island says, as the geometry needs it. `closed` is the island state's `closed` object (its label, right slot and activity
+/// graphic), `title` Vibe Play's own status text, `active` an agent is working. A MacBook's middle is the notch, so it never has a label; a
+/// top bar says the center label the user chose, else Vibe Play's status text while an agent works; the floating pill says its own word.
 pub fn island_content(profile: Profile, closed: &serde_json::Value, title: &str, active: bool, paused: bool, show_status: bool) -> geometry::Content {
     let right_width = closed["right"]["width"].as_f64().unwrap_or(0.0);
     let label_chars = match profile {
@@ -204,7 +204,8 @@ pub fn island_content(profile: Profile, closed: &serde_json::Value, title: &str,
         Profile::Pill if !show_status => 0,
         Profile::Pill => if paused { "Paused".len() } else { "Vibe Play".len() },
     };
-    geometry::Content { label_chars, right_width }
+    let act_width = closed["act"]["width"].as_f64().unwrap_or(0.0);
+    geometry::Content { label_chars, right_width, act_width }
 }
 
 /// The geometry's inputs for the island on `screen`. `notch`: the camera notch's size (macOS); `menu_bar`: the display reserves a strip
@@ -581,7 +582,7 @@ mod island_tests {
     fn a_notch_and_a_top_bar_hang_from_the_top_edge_centred_on_their_own_display() {
         let builtin = screen(0.0, 0.0, 1512.0, 982.0, 32.0);
         let external = screen(1512.0, -120.0, 2560.0, 1440.0, 24.0);
-        // 540 wide notch island plus the page's 24 px of slack on each side
+        // a window as wide as the island plus the page's 24 px of slack on each side
         assert_eq!(island_origin(Profile::Notch, &builtin, (588.0, 200.0), WidgetPosition::TopCenter), (462.0, 0.0));
         assert_eq!(island_origin(Profile::TopBar, &external, (568.0, 140.0), WidgetPosition::TopCenter), (1512.0 + 996.0, -120.0), "over the menu bar, not under it");
     }
@@ -613,6 +614,9 @@ mod island_tests {
         assert_eq!(island_content(Profile::Pill, &off, "x", false, false, true).label_chars, 9, "the pill says its own name");
         assert_eq!(island_content(Profile::Pill, &off, "x", false, true, true).label_chars, 6, "or that it is paused");
         assert_eq!(island_content(Profile::Pill, &off, "x", false, false, false).label_chars, 0, "unless the status is off");
+        let busy = json!({ "mode": "running", "label": null, "right": null, "act": { "kind": "bars", "mode": "running", "width": 18.0 } });
+        assert_eq!(island_content(Profile::TopBar, &busy, "x", false, false, true).act_width, 18.0, "the graphic the user chose has its room");
+        assert_eq!(island_content(Profile::TopBar, &off, "x", false, false, true).act_width, 0.0, "and no room when there is none");
     }
 
     #[test]
@@ -625,7 +629,7 @@ mod island_tests {
         assert_eq!(win.closed.height, 32.0, "no menu bar: the canonical pill");
         let notch = geometry::Layout::compute(&island_inputs(Profile::Notch, Some(&s), Some((185.0, 32.0)), true, c, false));
         assert_eq!((notch.closed.width, notch.closed.height), (273.0, 32.0));
-        assert_eq!(notch.opened.width, 540.0);
+        assert_eq!(notch.opened.width, 560.0);
     }
 
     #[test]
@@ -683,6 +687,6 @@ mod island_tests {
         assert!((bar.closed.width - want).abs() < 1e-9, "the status text and the right slot widen a top bar");
         let corner = island_layout(WidgetPosition::BottomRight, Some(&s), Some((185.0, 32.0)), true, &say);
         assert_eq!((corner.profile, corner.opened.shoulder), (Profile::Pill, 0.0), "a corner is a floating pill whatever the hardware");
-        assert_eq!(island_layout(WidgetPosition::TopCenter, None, None, false, &say).opened.width, 520.0, "no display known yet: a default one");
+        assert_eq!(island_layout(WidgetPosition::TopCenter, None, None, false, &say).opened.width, 560.0, "no display known yet: a default one");
     }
 }

@@ -14,7 +14,8 @@ use waitplay_core::client::Choice;
 use waitplay_core::island_model::{
     self as model, GridTracker, IslandSession, PermissionCard, Phase, QuestionCard, QuestionItem, QuestionOption, RowPresentation, Subagent, Task, TaskStatus, Tool,
 };
-use waitplay_core::island_prefs::{Appearance, IslandPrefs, UsageDisplay};
+use waitplay_core::island_geometry::ACTIVITY_WIDTH;
+use waitplay_core::island_prefs::{Activity, Appearance, IslandPrefs, UsageDisplay};
 use waitplay_core::island_surface::{Approval, Cmd, Coordinator, Facts, OpenReason, QuestionForm, Status, Surface, Transition};
 
 /// A request answered here is not shown as waiting again for this long, even when a session list fetched before the bridge heard
@@ -995,7 +996,13 @@ impl Host {
             }
             v
         };
-        let rows: Vec<Value> = shown.iter().map(|&i| row_of(i, RowPresentation::List)).collect();
+        let mut rows: Vec<Value> = shown.iter().map(|&i| row_of(i, RowPresentation::List)).collect();
+        // a question is answered in its row as well as on its card: the row carries the picks made so far
+        for (v, &i) in rows.iter_mut().zip(shown.iter()) {
+            if sessions[i].question.is_some() && v["detail"]["kind"] == "question" {
+                v["form"] = self.form_json(&sessions[i]);
+            }
+        }
         let section_json: Vec<Value> = sections.iter().map(|s| json!({ "id": s.id, "title": s.title, "ids": s.sessions.iter().filter(|i| shown.contains(i)).map(|&i| sessions[i].id.clone()).collect::<Vec<_>>() })).collect();
         let card_session = self.coord.surface.session_id().and_then(|id| sessions.iter().position(|s| s.id == id));
         let card = card_session.map(|i| row_of(i, RowPresentation::Notification));
@@ -1003,6 +1010,7 @@ impl Host {
         let form = card_session.as_ref().map(|s| self.form_json(s)).unwrap_or(Value::Null);
         let closed_label = model::closed_label(&sessions, &primary, app.center_label);
         let right = self.grid.right_slot(&sessions, &primary, app.right_slot).map(|c| model::right_slot_json(&c));
+        let mode = model::closed_mode(&sessions, &primary).as_str();
         let providers = if app.usage_display == UsageDisplay::Compact { model::usage_providers(usage, show_codex) } else { Vec::new() };
         let cmd = match self.coord.cmd {
             Some(Cmd::Open(r)) => json!({ "seq": self.coord.cmd_seq, "c": "open", "reason": r.as_str() }),
@@ -1026,11 +1034,36 @@ impl Host {
             "overview": overview.iter().map(|o| json!({ "id": o.id, "count": o.count })).collect::<Vec<_>>(),
             "total": primary.len(),
             "hidden": overflow.len(),
-            "closed": { "mode": model::closed_mode(&sessions, &primary).as_str(), "label": closed_label, "right": right },
+            "closed": { "mode": mode, "label": closed_label, "right": right, "act": activity_json(&app, mode) },
+            "fx": fx_json(&app),
             "usage": if providers.is_empty() { Value::Null } else { model::usage_json(&providers, now) },
             "debug": self.debug_scenario().map(Scenario::as_str),
         })
     }
+}
+
+/// The closed island's activity graphic for `mode`: its name and the room it takes (`null` when none is chosen). The page draws it, the
+/// geometry makes room for it.
+fn activity_json(app: &Appearance, mode: &str) -> Value {
+    match app.activity(mode) {
+        Activity::None => Value::Null,
+        kind => json!({ "kind": kind.as_str(), "mode": mode, "width": ACTIVITY_WIDTH }),
+    }
+}
+
+/// The island's animation choices as the page reads them (`S.island.fx`): the speed is a factor, the rest are the preference names.
+fn fx_json(app: &Appearance) -> Value {
+    json!({
+        "open": app.open_animation.as_str(),
+        "speed": f64::from(app.animation_speed) / 100.0,
+        "glow": app.glow.as_str(),
+        "dotPulse": app.dot_pulse,
+        "shimmer": app.row_shimmer,
+        "needsGlow": app.needs_glow,
+        "flash": app.completion_flash,
+        "stagger": app.row_stagger,
+        "tick": app.tick_numbers,
+    })
 }
 
 #[cfg(test)]
@@ -1353,6 +1386,7 @@ mod tests {
         let st = h.state_json(NOW + 2, &Value::Null, true);
         assert_eq!(st["form"]["canSubmit"], false, "Other is picked but has no text yet");
         assert_eq!(st["form"]["picked"][1]["labels"], json!(["Auth", "Other"]));
+        assert_eq!(st["rows"][0]["form"], st["form"], "the row of the question shows the same picks as its card");
         ipc(&mut h, json!({"t":"qform","id":"q-1","op":"freeform","q":"Which extras?","label":"Other","text":"metrics"}));
         let st = h.state_json(NOW + 3, &Value::Null, true);
         assert_eq!((st["form"]["canSubmit"].as_bool(), st["form"]["submitTitle"].as_str()), (Some(true), Some("Submit")));
@@ -1396,8 +1430,34 @@ mod tests {
         assert_eq!(st["usage"]["left"][0]["windows"][1]["color"], "red");
         assert_eq!(st["card"], Value::Null);
         assert_eq!(st["hoverOpen"], true);
+        assert_eq!(st["closed"]["act"], Value::Null, "no graphic is chosen: the closed island takes no room for one");
+        assert_eq!(st["fx"], json!({"open":"spring","speed":1.0,"glow":"subtle","dotPulse":true,"shimmer":false,"needsGlow":false,"flash":false,"stagger":false,"tick":false}), "the defaults are what the island did before");
         let sessions_pane = h.rows_json(NOW);
         assert_eq!(sessions_pane.len(), 3);
+    }
+
+    /// The graphic of the state the island is in is what the page draws and what the geometry makes room for; the animation choices follow the
+    /// profile the island is on (a notch here, a pill elsewhere).
+    #[test]
+    fn the_state_carries_the_animation_choices_of_the_profile() {
+        let mut prefs = IslandPrefs::default();
+        prefs.apply_patch(&json!({"notch": {"activityRunning": "comet", "activityWaiting": "pulseRing", "openAnimation": "bouncy", "animationSpeed": 150, "glow": "vivid", "rowShimmer": true, "dotPulse": false},
+                                  "pill": {"activityRunning": "typing"}}));
+        let mut h = host();
+        h.configure(&prefs, false, true);
+        h.set_sessions(Some(&sessions_body(&claude_working())), NOW, &quiet_none);
+        let st = h.state_json(NOW, &Value::Null, true);
+        assert_eq!(st["closed"]["act"], json!({"kind":"comet","mode":"running","width": ACTIVITY_WIDTH}));
+        assert_eq!((st["fx"]["open"].as_str(), st["fx"]["speed"].as_f64(), st["fx"]["glow"].as_str()), (Some("bouncy"), Some(1.5), Some("vivid")));
+        assert_eq!((st["fx"]["shimmer"].as_bool(), st["fx"]["dotPulse"].as_bool()), (Some(true), Some(false)));
+        h.set_sessions(Some(&sessions_body(&format!("{},{}", claude_working(), waiting("w1")))), NOW, &quiet_none);
+        assert_eq!(h.state_json(NOW, &Value::Null, true)["closed"]["act"]["kind"], "pulseRing", "waiting beats running");
+        h.set_sessions(Some(&sessions_body("")), NOW, &quiet_none);
+        assert_eq!(h.state_json(NOW, &Value::Null, true)["closed"]["act"], Value::Null, "idle has none chosen");
+        h.configure(&prefs, false, false);
+        h.set_sessions(Some(&sessions_body(&claude_working())), NOW, &quiet_none);
+        let st = h.state_json(NOW, &Value::Null, true);
+        assert_eq!((st["closed"]["act"]["kind"].as_str(), st["fx"]["open"].as_str()), (Some("typing"), Some("spring")), "the floating pill has its own choices");
     }
 
     #[test]

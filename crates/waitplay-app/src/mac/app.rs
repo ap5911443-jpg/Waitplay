@@ -2070,7 +2070,7 @@ impl App {
             }
             "size" => {
                 let (w, h) = (v.get("w").and_then(Value::as_f64).unwrap_or(0.0), v.get("h").and_then(Value::as_f64).unwrap_or(0.0));
-                if (40.0..=1000.0).contains(&w) && (20.0..=800.0).contains(&h) {
+                if (40.0..=1000.0).contains(&w) && (20.0..=4000.0).contains(&h) {
                     if let Some(win) = self.widget.as_mut() {
                         win.size = Some((w.ceil(), h.ceil()));
                     }
