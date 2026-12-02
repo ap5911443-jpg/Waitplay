@@ -13,7 +13,7 @@
 //!   Open Island spelling: `--source <claude|codex|cursor|gemini|...>` instead of the command word
 //!   WAITPLAY_SKIP_HOOKS=1 (or OPEN_ISLAND_SKIP_HOOKS / VIBE_ISLAND_SKIP) turns every hook above into a no-op for that process
 //! Watchers (long-running):
-//!   codex-watch | cline-watch | opencode-watch | omp-watch
+//!   codex-watch | cline-watch | antigravity-watch | opencode-watch | omp-watch
 //! Servers and tools:
 //!   mcp                                           MCP server over stdio
 //!   simulate                                      25 s end-to-end test mode
@@ -22,6 +22,7 @@
 //!   setup <install|uninstall|status|list> [agent]  connect or disconnect an agent from the command line (see `setup.rs`)
 
 mod agents;
+mod antigravity_watch;
 mod gemini;
 mod grok;
 mod hermes;
@@ -57,7 +58,7 @@ Hooks:
   gemini|qwen|kimi|grok|hermes|factory|droid|codebuddy|zcode|pi|omp|qoder   (hook JSON on stdin; `<agent> beat ...` is its heartbeat helper)
   --source <agent> works in place of the command word (Open Island's spelling); WAITPLAY_SKIP_HOOKS=1 makes every hook a no-op
 Watchers:
-  codex-watch    cline-watch    opencode-watch    omp-watch
+  codex-watch    antigravity-watch    cline-watch    opencode-watch    omp-watch
   opencode-turn <start|end> --session=ID   (run by the OpenCode plugin around a turn)
 Other:
   mcp            MCP server over stdio
@@ -96,6 +97,7 @@ fn main() {
         "codex-test-turn" => codex::run_test_turn(),
         "popup" => std::process::exit(codex::run_popup(rest)),
         "cline-watch" => cline::run_watch(),
+        "antigravity-watch" => antigravity_watch::run_watch(),
         "opencode-watch" => opencode::run_watch(),
         "opencode-turn" => opencode::run_turn(rest),
         "omp-watch" => omp::run_watch(),

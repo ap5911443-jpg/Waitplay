@@ -44,7 +44,7 @@ pub const AGENTS: [AgentSpec; 17] = [
     AgentSpec { id: "omp", name: "OMP", detect: &[".omp"], kind: Kind::Watcher("omp-watch") },
     AgentSpec { id: "cline", name: "Cline", detect: &[".cline"], kind: Kind::Watcher("cline-watch") },
     AgentSpec { id: "cursor", name: "Cursor", detect: &["Library/Application Support/Cursor", ".cursor"], kind: Kind::Manual("cursor") },
-    AgentSpec { id: "antigravity", name: "Antigravity", detect: &["Library/Application Support/Antigravity", ".antigravity"], kind: Kind::Manual("antigravity") },
+    AgentSpec { id: "antigravity", name: "Antigravity", detect: &["Library/Application Support/Antigravity", ".antigravity", ".gemini/antigravity"], kind: Kind::Watcher("antigravity-watch") },
     AgentSpec { id: "gemini", name: "Gemini CLI", detect: &[".gemini"], kind: Kind::Hooks },
     AgentSpec { id: "qwen", name: "Qwen Code", detect: &[".qwen"], kind: Kind::Hooks },
     AgentSpec { id: "kimi", name: "Kimi CLI", detect: &[".kimi", ".kimi-code"], kind: Kind::Hooks },
@@ -336,7 +336,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".local/share/opencode")).unwrap();
         assert!(is_detected(spec("opencode").unwrap(), &home));
         assert!(!is_detected(spec("claude-code").unwrap(), &home));
-        assert_eq!(default_watchers(), ["opencode", "codex", "omp", "cline"]);
+        assert_eq!(default_watchers(), ["opencode", "codex", "omp", "cline", "antigravity"]);
         let _ = std::fs::remove_dir_all(&home);
     }
 
