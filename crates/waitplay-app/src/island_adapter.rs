@@ -610,6 +610,9 @@ pub struct Host {
     forms: HashMap<String, QuestionForm>,
     grid: GridTracker,
     debug: Option<(Scenario, Vec<IslandSession>)>,
+    /// Sessions whose agent asks for approval inside its own app (`ide_approve`): session id -> the prompt's text. Each shows as a
+    /// permission card whose buttons are the app's own (`apply_external`), and is announced like any request.
+    external: HashMap<String, String>,
 }
 
 impl Host {
@@ -634,6 +637,7 @@ impl Host {
             forms: HashMap::new(),
             grid: GridTracker::default(),
             debug: None,
+            external: HashMap::new(),
         }
     }
 
@@ -690,6 +694,33 @@ impl Host {
             Some(b) => build(b, &self.pending, &answered, now, self.os).unwrap_or_default(),
             None => build(r#"{"sessions":[]}"#, &self.pending, &answered, now, self.os).unwrap_or_default(),
         };
+        let external = &self.external;
+        if !external.is_empty() {
+            for s in self.snap.sessions.iter_mut().filter(|s| s.permission.is_none() && s.question.is_none()) {
+                let Some(text) = external.get(&s.id) else { continue };
+                s.phase = Phase::WaitingForApproval;
+                s.permission = Some(PermissionCard {
+                    id: format!("external|{}|{}", s.id, text),
+                    summary: text.chars().take(300).collect(),
+                    tool_name: Some("Run command".into()),
+                    primary_title: "Allow".into(),
+                    secondary_title: "Deny".into(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    /// The prompts that Antigravity (or another IDE agent) shows in its own window, as `ide_approve` read them (session id -> text).
+    /// True when the list changed.
+    pub fn set_external(&mut self, list: HashMap<String, String>, now: i64, quiet: Quiet) -> bool {
+        if list == self.external {
+            return false;
+        }
+        self.external = list;
+        self.rebuild(now);
+        self.refresh(now, quiet);
+        true
     }
 
     /// A new `GET /sessions` body (`None`: the bridge did not answer). `quiet`: the sessions whose terminal is in front, asked for only
@@ -1565,6 +1596,20 @@ mod tests {
         h.set_sessions(Some(&sessions_body(&claude_working())), NOW, &quiet_none);
         let st = h.state_json(NOW, &Value::Null, true);
         assert_eq!((st["closed"]["act"]["kind"].as_str(), st["fx"]["open"].as_str()), (Some("typing"), Some("spring")), "the floating pill has its own choices");
+    }
+
+    #[test]
+    fn a_prompt_inside_the_ide_opens_a_card_and_closes_it_when_answered() {
+        let mut h = host();
+        h.set_sessions(Some(&sessions_body(&waiting("g1"))), NOW, &quiet_none);
+        assert_eq!(h.coord.surface.session_id(), None, "nothing is announced before the prompt has been read");
+        h.set_external(HashMap::from([("g1".to_string(), "Allow run ls?".to_string())]), NOW + 1, &quiet_none);
+        assert_eq!((h.coord.status, h.coord.surface.session_id()), (Status::Opened, Some("g1")));
+        let st = h.state_json(NOW + 1, &Value::Null, true);
+        assert_eq!((st["cardRow"]["phase"].as_str(), st["cardRow"]["detail"]["kind"].as_str()), (Some("approval"), Some("approval")));
+        // answered in the IDE: the prompt is gone and so is the card
+        h.set_external(HashMap::new(), NOW + 2, &quiet_none);
+        assert_eq!(h.coord.surface.session_id(), None);
     }
 
     #[test]

@@ -1011,7 +1011,7 @@ body.demo #wrap{margin:0 auto}
   /* a request of the agent: the picture of the call, then Deny / Allow once / the grants it offers (always, bypass); the agent's own proposals
      stand in for the grants of an agent that offers none. `card`: the card of the island (every way out), else a row's body. */
   function approvalNodes(r, d, card){
-    if (r.external && !d.id) return [];   // the prompt of the other app is drawn by externalNodes
+    if (r.external) return [];   // the prompt of the other app is drawn by externalNodes
     const out = [], view = drawView(d.view);
     if (view) out.push(view); else if (d.preview) out.push(cmdBox(d.preview));
     if (d.path && !(d.view && d.view.kind === 'diff')) out.push(el('div', 'rl', d.path));
@@ -1056,7 +1056,7 @@ body.demo #wrap{margin:0 auto}
     const d = el('div', 'dt'), dh = el('div', 'dh'), det = r.detail || {};
     d.append(dh);
     if (r.phase === 'approval'){
-      dh.append(el('div', 'd1', r.external && !det.id ? 'Approve in ' + r.external.app : det.plan ? 'Plan ready for review' : 'Tool permission requested'));
+      dh.append(el('div', 'd1', r.external ? 'Approve in ' + r.external.app : det.plan ? 'Plan ready for review' : 'Tool permission requested'));
       approvalNodes(r, det, false).forEach(n => d.append(n));
     } else if (r.phase === 'question'){
       dh.append(el('div', 'd1', 'Pick or type an answer'));
@@ -1173,7 +1173,7 @@ body.demo #wrap{margin:0 auto}
     box.append(head);
     if (kind === 'approval'){
       const ah = el('div', 'qq apvh'); ah.innerHTML = WARN;
-      ah.append(document.createTextNode(r.external && !d.id ? 'Approve in ' + r.external.app : r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
+      ah.append(document.createTextNode(r.external ? 'Approve in ' + r.external.app : r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
       box.append(ah);
       approvalNodes(r, d, true).forEach(n => box.append(n));
       externalNodes(r).forEach(n => box.append(n));

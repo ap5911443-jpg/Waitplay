@@ -960,8 +960,16 @@ impl App {
 
     fn widget_state(&mut self, st: Status, title: &str, detail: &str) -> Value {
         self.configure_island();
+        // a prompt that Antigravity shows in its own window becomes a card of the island (once its buttons have been read)
+        let ext = self.external.rows();
+        let asking: std::collections::HashMap<String, String> = ext
+            .iter()
+            .filter(|(_, (x, _))| x["choices"].as_array().is_some_and(|c| c.len() > 1))
+            .map(|(id, (x, _))| (id.clone(), x["prompt"].as_str().unwrap_or_default().to_string()))
+            .collect();
+        self.island.set_external(asking, now_ms(), &|_| std::collections::HashSet::new());
         let mut isl = self.island.state_json(now_ms(), &usage::view(), self.settings.show_codex_usage);
-        island_adapter::apply_external(&mut isl, &self.external.rows());
+        island_adapter::apply_external(&mut isl, &ext);
         let key = self.settings.preferred_platform.as_str();
         let view = &self.rt.view;
         let lead = view.agents.iter().find(|a| a.activity == status::Activity::Working).or_else(|| view.agents.iter().find(|a| a.activity != status::Activity::Idle));
