@@ -12,6 +12,7 @@ pub mod codex_install;
 pub mod hook_health;
 pub mod i18n;
 pub mod insights;
+pub mod island_geometry;
 pub mod island_model;
 pub mod island_prefs;
 pub mod island_surface;

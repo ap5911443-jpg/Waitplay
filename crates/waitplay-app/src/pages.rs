@@ -3,7 +3,8 @@
 //!
 //! Each page says `<script src="i18n.js"></script>`, which is how it loads next to the file when it is opened in a browser (design
 //! review, the page test); the app has no base URL for `with_html`, so [`localized_page`] puts the script's text in its place together
-//! with the language the page starts in (the page then follows the language the app sends with every state).
+//! with the language the page starts in (the page then follows the language the app sends with every state). The settings page also
+//! loads the companion (`mascot.js`) and the drawings of its Personalization pane (`personalization_preview.js`) the same way.
 
 use waitplay_core::i18n::Lang;
 
@@ -12,9 +13,17 @@ pub const I18N_JS: &str = include_str!("../assets/i18n.js");
 
 const SCRIPT_TAG: &str = "<script src=\"i18n.js\"></script>";
 
-/// `html` with the language layer inlined and `lang` as the language the page starts in.
+/// The companion (`assets/mascot.js`) and the Personalization pane's drawings (`assets/personalization_preview.js`), which the settings page loads.
+const MASCOT_JS: &str = include_str!("../assets/mascot.js");
+const PREVIEW_JS: &str = include_str!("../assets/personalization_preview.js");
+const MASCOT_TAG: &str = "<script src=\"mascot.js\"></script>";
+const PREVIEW_TAG: &str = "<script src=\"personalization_preview.js\"></script>";
+
+/// `html` with the language layer inlined and `lang` as the language the page starts in, and the scripts it loads from next to it inlined.
 pub fn localized_page(html: &str, lang: Lang) -> String {
     html.replace(SCRIPT_TAG, &format!("<script>window.__WP_LANG=\"{}\";\n{}</script>", lang.code(), I18N_JS))
+        .replace(MASCOT_TAG, &format!("<script>{}</script>", MASCOT_JS))
+        .replace(PREVIEW_TAG, &format!("<script>{}</script>", PREVIEW_JS))
 }
 
 #[cfg(test)]
@@ -97,6 +106,26 @@ mod tests {
             assert!(out.contains("root.I18N = api"), "{name}");
         }
         assert!(!I18N_JS.to_ascii_lowercase().contains("</script"), "the inlined script must not end itself");
+    }
+
+    #[test]
+    fn the_settings_page_gets_its_companion_and_drawings_inlined() {
+        assert_eq!((SETTINGS.matches(MASCOT_TAG).count(), SETTINGS.matches(PREVIEW_TAG).count()), (1, 1));
+        let out = localized_page(SETTINGS, Lang::En);
+        assert!(!out.contains("<script src="), "every script the page names is inlined");
+        assert!(out.contains("const Mascot = ") && out.contains("const PersonalizationPreview = "));
+        for js in [MASCOT_JS, PREVIEW_JS] {
+            assert!(!js.to_ascii_lowercase().contains("</script"), "an inlined script must not end itself");
+        }
+    }
+
+    /// "Restore defaults" in Settings > Personalization puts back the values the page keeps in `APPEARANCE_DEFAULTS`: they are the Rust defaults.
+    #[test]
+    fn the_pages_appearance_defaults_are_the_rust_defaults() {
+        let line = PREVIEW_JS.lines().find(|l| l.trim_start().starts_with("const APPEARANCE_DEFAULTS = ")).expect("the defaults line");
+        let json = line.trim().trim_start_matches("const APPEARANCE_DEFAULTS = ").trim_end_matches(';');
+        let page: serde_json::Value = serde_json::from_str(json).expect("the defaults are one JSON object");
+        assert_eq!(page, serde_json::to_value(waitplay_core::island_prefs::Appearance::default()).unwrap());
     }
 
     #[test]

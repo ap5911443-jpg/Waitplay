@@ -461,9 +461,10 @@ fn join_text(lines: &[String], crlf: bool, trailing_nl: bool) -> String {
 
 
 /// Hermes keeps its files in `$HERMES_HOME` when that is set; otherwise in `~/.hermes` (on Windows also in the local app data folder).
-/// Tests never read the environment: a developer's own Hermes folder must not be touched by them.
+/// The variable only applies to the real home folder: a test that passes a scratch home (in any crate) must not reach a developer's
+/// own Hermes folder.
 fn hermes_config(home: &Path) -> PathBuf {
-    if !cfg!(test) {
+    if crate::paths::home_dir().as_deref() == Some(home) {
         if let Some(dir) = std::env::var_os("HERMES_HOME").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir).join("config.yaml");
         }

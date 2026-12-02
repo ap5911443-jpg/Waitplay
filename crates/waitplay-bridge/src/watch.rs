@@ -17,7 +17,12 @@
 //! The pure parts (`PairingState`, the SSE encoder, `Relay`) take the time as an argument and do no I/O, so they are unit tested
 //! without a socket. `WatchService` joins them with the bridge's permission queue through [`Hooks`]; the process-wide instance and
 //! its start / stop live at the end of this file and are driven by `handle_control` (`/watch` on the main router).
+//!
+//! While the listener runs the computer also announces `_vibeplay-watch._tcp` over Bonjour (`bonjour.rs`) on the port it bound, which is
+//! how the iPhone app in `apps/ios` finds it. That announcement fails open: without it the relay is unchanged and a phone is given
+//! `host:port`. The iPhone app's wire contract (paths, status codes, field names, event names) is the one listed above.
 
+use crate::bonjour::{self, Advertiser};
 use crate::limits::WS_CLIENT_QUEUE;
 use crate::permissions::{PermissionEvent, Permissions, Request as PermissionRequest};
 use crate::security::tokens_equal;
@@ -1008,8 +1013,9 @@ pub async fn serve(listener: TcpListener, svc: Arc<WatchService>) {
 // LAN addresses and binding
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/// The private IPv4 addresses this computer is reachable on. Bonjour is Apple-specific, so the phone page is opened by address: for a
-/// few private destinations the operating system is asked which local address it would send from (a UDP `connect` sends nothing).
+/// The private IPv4 addresses this computer is reachable on, for the phone page opened by address (and a phone where Bonjour finds
+/// nothing, a hotspot or a network that isolates clients): for a few private destinations the operating system is asked which local
+/// address it would send from (a UDP `connect` sends nothing).
 pub fn lan_addresses() -> Vec<Ipv4Addr> {
     let mut found: Vec<Ipv4Addr> = Vec::new();
     for target in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80", "8.8.8.8:80"] {
@@ -1067,6 +1073,8 @@ pub fn bind_lan(first_port: u16, skip: u16) -> std::io::Result<(std::net::TcpLis
 struct Running {
     task: JoinHandle<()>,
     port: u16,
+    /// The Bonjour announcement; dropped (withdrawn) with the listener. `Err` holds why there is none, `Ok(None)` that it is switched off.
+    bonjour: Result<Option<Advertiser>, String>,
 }
 
 #[derive(Default)]
@@ -1120,7 +1128,9 @@ fn start_global(g: &mut Global) -> Result<(), String> {
     let listener = TcpListener::from_std(std_listener).map_err(|e| format!("could not listen for phones: {}", e))?;
     // a fresh listener starts with a fresh code
     service.regenerate_code();
-    g.running = Some(Running { task: tokio::spawn(serve(listener, service)), port });
+    // a phone finds the computer by Bonjour; when that cannot start the relay still works for a phone given `host:port`
+    let bonjour = if bonjour::enabled() { Advertiser::start(port).map(Some) } else { Ok(None) };
+    g.running = Some(Running { task: tokio::spawn(serve(listener, service)), port, bonjour });
     Ok(())
 }
 
@@ -1144,6 +1154,11 @@ fn control_status(g: &Global) -> Value {
         (Some(s), None) => (Value::Null, 0, 0, s.paired_count()),
         (None, _) => (Value::Null, 0, 0, 0),
     };
+    let (announced, announced_as, announce_error) = match g.running.as_ref().map(|r| &r.bonjour) {
+        Some(Ok(Some(a))) => (true, Some(a.instance().to_string()), None),
+        Some(Err(e)) => (false, None, Some(e.clone())),
+        _ => (false, None, None),
+    };
     let mut v = json!({
         "enabled": running.is_some(),
         "running": running.is_some(),
@@ -1153,7 +1168,13 @@ fn control_status(g: &Global) -> Value {
         "codeExpiresInSecs": expires,
         "devices": devices,
         "pairedTokens": paired,
+        "bonjour": announced,
+        "bonjourName": announced_as,
+        "bonjourService": bonjour::SERVICE_TYPE,
     });
+    if let Some(e) = announce_error {
+        v["bonjourError"] = json!(e);
+    }
     if let Some(e) = &g.last_error {
         v["error"] = json!(e);
     }

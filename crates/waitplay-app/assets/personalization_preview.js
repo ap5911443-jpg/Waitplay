@@ -1,0 +1,415 @@
+// Portions ported from Open Island (https://github.com/Octane0411/open-vibe-island), Copyright (C) Octane0411 and contributors, GPL-3.0.
+/* The drawings of Settings > Personalization (Open Island's v6 `AppearanceSettingsPane`): the closed island in its three states, the opened
+   session list with made-up sessions, and the small picture on each choice card. Shapes, sizes and layout are Open Island's; the colours
+   are Vibe Play's (the notch's black, the state colours of the island, the blue companion drawn by mascot.js).
+
+   The page builds the pane and keeps the choices (settings.html); this file only draws what it is handed:
+
+     const pill = PersonalizationPreview.closedPill();        pill.el  /  pill.update({ layout, mode, centerLabel, rightSlot, background, mascot })
+     const list = PersonalizationPreview.sessionList();       list.el  /  list.update({ profile, background, indicator, group, sort, threshold })
+     PersonalizationPreview.icon("rightSlot", "count")        the picture on a choice card
+
+   Texts are plain English: the page's language layer (i18n.js) translates whatever lands in the DOM. */
+const PersonalizationPreview = (function () {
+  "use strict";
+
+  /* what Open Island's `IslandAppearancePreferences` start as in Vibe Play (island_prefs.rs `Appearance::default`); a page test keeps
+     this line equal to the Rust defaults, so "Restore defaults" cannot drift from them */
+  const APPEARANCE_DEFAULTS = {"rightSlot":"none","centerLabel":"off","usageDisplay":"compact","stateIndicator":"animatedDot","sessionGroup":"none","sessionSort":"attention","completedStaleThreshold":"fiveMinutes","background":"graphite"};
+
+  const MAC = /Macintosh|Mac OS X/.test(navigator.userAgent);
+  const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "Cascadia Mono", monospace';
+  const FILL = { graphite: "#0d0d10", black: "#000" };   // the island's fill: graphite, or the camera notch's own black
+  const TINT = { approval: "#ffb02e", answer: "#ffb02e", running: "#2fd28b", done: "#8dffb8", idle: "#6b6b70" };  // the island's state colours
+  const RIM = { idle: "rgba(255,255,255,.1)", running: "rgba(47,210,139,.6)", waiting: "rgba(255,176,46,.6)" };
+  const CLAUDE = "#d97742", CODEX = "#4aa3df";   // `Tool.brand_color`
+  const NOTCH_W = 180, PILL_H = 32;              // the hardware notch drawn behind the MacBook pill, and the pill's height
+
+  const CSS = `
+.pp-sec .note{margin:0 2px 10px}
+.pp-part{font-size:17px;font-weight:600;margin:0 0 16px 2px}
+.pp-box>*+*{margin-top:20px}
+.pp-grid{display:grid;gap:12px}
+.pp-profiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pp-prof{display:flex;align-items:center;gap:12px;padding:14px;text-align:left;border-radius:14px;border:1px solid var(--sep);background:var(--card);min-width:0}
+.pp-prof:hover{background:var(--hover)}
+.pp-prof[aria-checked="true"]{outline:2px solid var(--ink);outline-offset:-1px}
+.pp-prof .pp-pico{width:36px;height:36px;border-radius:9px;background:var(--pill-bg);display:grid;place-items:center;flex:none}
+.pp-prof .pp-pico svg{width:19px;height:19px;fill:none;stroke:var(--label);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.pp-prof .pp-ptx{flex:1;min-width:0}
+.pp-prof .pp-pt{font-size:14px;font-weight:600}
+.pp-prof .pp-pn{font-size:12px;color:var(--label2);margin-top:2px}
+.pp-prof .pp-ck{width:18px;height:18px;border-radius:50%;background:var(--ink);color:var(--on-ink);display:none;place-items:center;flex:none}
+.pp-prof[aria-checked="true"] .pp-ck{display:grid}
+.pp-ck svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pp-opt{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:14px;border:1px solid var(--sep);background:var(--card);text-align:center;min-width:0}
+.pp-opt:hover{background:var(--hover)}
+.pp-opt[aria-checked="true"]{outline:2px solid var(--ink);outline-offset:-1px}
+.pp-opt .pp-ico{height:56px;border-radius:10px;background:#16161c;display:grid;place-items:center;overflow:hidden;color:#f4f2ea}
+.pp-opt .pp-t{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pp-opt.dim .pp-ico{opacity:.4}
+.pp-sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px}
+
+/* the stage: a desktop wallpaper in Vibe Play's blue, with the island on it */
+.pp-stage{position:relative;border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,.1);background:linear-gradient(135deg,#17304d 0%,#1d5a86 55%,#3d8fc4 100%);color:#fff}
+.pp-stage::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.1),rgba(0,0,0,.3));pointer-events:none}
+.pp-stage>*{position:relative}
+.pp-stage.n{padding:16px 18px 18px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.pp-stage.l{padding:20px 18px 28px}
+.pp-chips{display:flex;gap:10px;align-self:flex-start;flex-wrap:wrap}
+.pp-chip{border:0;border-radius:999px;padding:5px 10px;font:500 10.5px/1.2 ${MONO};white-space:nowrap;background:rgba(255,255,255,.1);color:rgba(255,255,255,.78)}
+.pp-chip:hover{background:rgba(255,255,255,.18)}
+.pp-chip[aria-checked="true"]{background:#fff;color:#0d0d10}
+
+/* the closed island: flat top, rounded bottom (V6ClosedPillShape); on a MacBook the camera notch is drawn behind it */
+.pp-closed{position:relative;height:${PILL_H}px;width:100%;display:flex;justify-content:center}
+.pp-hw{position:absolute;top:0;left:50%;width:${NOTCH_W}px;height:${PILL_H}px;margin-left:${-NOTCH_W / 2}px;background:#000;border-radius:0 0 ${PILL_H / 2}px ${PILL_H / 2}px;display:none}
+.pp-closed[data-layout=macbook] .pp-hw{display:block}
+.pp-pill{position:relative;flex:none;height:${PILL_H}px;border-radius:0 0 ${PILL_H / 2}px ${PILL_H / 2}px;background:var(--pp-fill,#0d0d10);display:flex;align-items:center;padding:0 ${PILL_H / 2}px;overflow:hidden;color:#fff;
+  box-shadow:inset 1px 0 0 var(--pp-rim),inset -1px 0 0 var(--pp-rim),inset 0 -1px 0 var(--pp-rim),0 6px 14px -7px var(--pp-rim);
+  transition:width .45s cubic-bezier(.4,0,.2,1),background-color .3s ease,box-shadow .45s ease}
+.pp-glyph{position:relative;width:24px;height:24px;flex:none}
+.pp-glyph>*{position:absolute;inset:0}
+.pp-glyph img{width:100%;height:100%;border-radius:24%;display:block}
+.pp-spacer{flex:1;min-width:6px}
+.pp-label{margin-left:6px;font:500 11.5px/1 ${MONO};white-space:nowrap;color:#fff}
+.pp-label:empty{display:none}
+.pp-right{display:inline-flex;align-items:center;flex:none}
+.pp-count{font:600 11px/1 ${MONO};color:rgba(255,255,255,.72)}
+.pp-tiles{display:flex;flex-direction:column;align-items:center;gap:2px}
+.pp-tiles>div{display:flex;gap:2px}
+.pp-tiles i{display:block;width:8px;height:8px;border-radius:1.5px}
+.pp-tiles i.w{animation:pp-pulse 1.4s ease-in-out infinite}
+@keyframes pp-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* the opened island with the session list */
+.pp-panel{position:relative;margin:0 auto;background:var(--pp-fill,#0d0d10);color:#fff;box-shadow:0 12px 22px rgba(0,0,0,.36);overflow:visible}
+.pp-panel[data-profile=pill]{width:min(520px,100%);border-radius:0 0 22px 22px}
+.pp-panel[data-profile=notch]{width:min(496px,calc(100% - 44px));border-radius:0 0 22px 22px}
+.pp-panel[data-profile=notch]::before,.pp-panel[data-profile=notch]::after{content:"";position:absolute;top:0;width:22px;height:22px;pointer-events:none}
+.pp-panel[data-profile=notch]::before{right:100%;background:radial-gradient(circle farthest-side at 0 100%,transparent 97%,var(--pp-fill,#0d0d10) 100%)}
+.pp-panel[data-profile=notch]::after{left:100%;background:radial-gradient(circle farthest-side at 100% 100%,transparent 97%,var(--pp-fill,#0d0d10) 100%)}
+.pp-clip{border-radius:inherit;overflow:hidden}
+.pp-panel[data-profile=notch] .pp-clip{--in:24px}
+.pp-panel[data-profile=pill] .pp-clip{--in:16px}
+.pp-head{display:flex;align-items:center;gap:8px;height:42px;padding:0 var(--in);border-bottom:1px solid rgba(255,255,255,.05)}
+.pp-head .pp-glyph{width:24px;height:24px}
+.pp-eyebrow{font:600 10.5px/1 ${MONO};letter-spacing:.13em;text-transform:uppercase;color:rgba(255,255,255,.55);white-space:nowrap}
+.pp-metrics{display:flex;align-items:center;gap:9px;font:600 10.5px/1 ${MONO};color:rgba(255,255,255,.48);white-space:nowrap;min-width:0;overflow:hidden}
+.pp-metrics span{display:inline-flex;align-items:center;gap:4px}
+.pp-metrics i{width:5.5px;height:5.5px;border-radius:50%;display:block}
+.pp-metrics .tot{color:rgba(255,255,255,.34)}
+.pp-gear{margin-left:auto;width:22px;height:22px;border-radius:50%;background:rgba(255,255,255,.08);display:grid;place-items:center;flex:none}
+.pp-gear svg,.pp-chev svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.pp-gear{color:rgba(255,255,255,.62)}
+.pp-foot{height:10px;border-top:1px solid rgba(255,255,255,.05)}
+.pp-sh{display:flex;align-items:center;gap:8px;padding:9px var(--in) 6px;border-top:1px solid rgba(255,255,255,.05);font:600 10.5px/1 ${MONO};letter-spacing:.04em;text-transform:uppercase;color:rgba(255,255,255,.7)}
+.pp-sh i{width:7px;height:7px;border-radius:50%;display:block}
+.pp-sh b{font-weight:500;color:rgba(255,255,255,.4)}
+.pp-row{position:relative;border-top:1px solid rgba(255,255,255,.04);--tc:#6b6b70}
+.pp-row[data-phase=idle]{opacity:.74}
+.pp-r1{display:flex;align-items:center;gap:10px;padding:11px var(--in);min-width:0}
+.pp-row[data-ind=bar] .pp-r1{padding-left:max(28px,var(--in))}
+.pp-row[data-ind=tint] .pp-r1{background:color-mix(in srgb,var(--tc) 4.5%,transparent)}
+.pp-row[data-ind=tint][data-phase=idle] .pp-r1{background:color-mix(in srgb,var(--tc) 1.5%,transparent)}
+.pp-bar{position:absolute;left:14px;top:8px;bottom:8px;width:3px;border-radius:999px;background:var(--tc)}
+.pp-ind{width:20px;height:20px;flex:none;display:grid;place-items:center;color:var(--tc)}
+.pp-dot{width:9px;height:9px;border-radius:50%;background:var(--tc);box-shadow:0 0 5px color-mix(in srgb,var(--tc) 44%,transparent)}
+.pp-row[data-phase=idle] .pp-dot{box-shadow:none}
+.pp-row[data-phase=running] .pp-dot{animation:pp-pulse 1.4s ease-in-out infinite}
+.pp-gl{display:flex;align-items:center;gap:2px;height:14px}
+.pp-gl i{display:block;width:2.5px;border-radius:2px;background:var(--tc)}
+.pp-row[data-phase=running] .pp-gl i{animation:pp-eq 1.1s ease-in-out infinite}
+.pp-row[data-phase=running] .pp-gl i:nth-child(2){animation-delay:.18s}.pp-row[data-phase=running] .pp-gl i:nth-child(3){animation-delay:.36s}
+@keyframes pp-eq{0%,100%{height:4px}50%{height:12px}}
+.pp-ind svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.pp-tx{flex:1;min-width:0}
+.pp-title{font-size:13px;font-weight:500;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.7)}
+.pp-title b{font-weight:600;color:rgba(255,255,255,.92)}
+.pp-row[data-ind=tint]:not([data-phase=idle]) .pp-title b{color:var(--tc)}
+.pp-row[data-phase=idle] .pp-title b{color:rgba(255,255,255,.72)}
+.pp-title u{text-decoration:none;color:rgba(255,255,255,.55)}
+.pp-title s{text-decoration:none;color:rgba(255,255,255,.22)}
+.pp-prompt{margin-top:3px;font-size:11.5px;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.52)}
+.pp-row[data-phase=idle] .pp-prompt{color:rgba(255,255,255,.34)}
+.pp-side{display:flex;align-items:center;gap:6px;flex:none}
+.pp-agent{font:600 10.5px/1 ${MONO};padding:4px 8px;border-radius:999px;white-space:nowrap;color:var(--ac);background:color-mix(in srgb,var(--ac) 13%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ac) 35%,transparent)}
+.pp-term{font:500 10.5px/1 ${MONO};padding:4px 8px;border-radius:999px;white-space:nowrap;color:rgba(255,255,255,.7);background:rgba(255,255,255,.06)}
+.pp-age{font:500 10.5px/1 ${MONO};min-width:30px;text-align:right;white-space:nowrap;color:rgba(255,255,255,.45)}
+.pp-row[data-phase=idle] .pp-age{color:rgba(255,255,255,.32)}
+.pp-chev{all:unset;box-sizing:border-box;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.045);color:rgba(255,255,255,.68);cursor:default}
+.pp-row[data-phase=idle] .pp-chev{background:rgba(255,255,255,.02);color:rgba(255,255,255,.42)}
+.pp-chev:hover{background:rgba(255,255,255,.12)}
+.pp-chev:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.pp-detail{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:0 var(--in) 12px calc(var(--in) + 30px);background:rgba(255,255,255,.015)}
+.pp-row[data-ind=bar] .pp-detail,.pp-row[data-ind=tint] .pp-detail{padding-left:max(28px,var(--in))}
+.pp-d1{font-size:12.5px;font-weight:600;color:rgba(255,255,255,.84)}
+.pp-d2{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78)}
+.pp-cmd{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78);background:rgba(255,255,255,.045);border-radius:7px;padding:6px 10px}
+@media (max-width:640px){.pp-term{display:none}.pp-eyebrow{display:none}}
+`;
+  (function () { const s = document.createElement("style"); s.textContent = CSS; document.head.append(s); })();
+
+  /* ---------- small DOM helpers (textContent only) ---------- */
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, cls, ...kids) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    for (const k of kids.flat()) if (k != null) e.append(k);
+    return e;
+  }
+  function icon16(paths) {
+    const s = document.createElementNS(NS, "svg");
+    s.setAttribute("viewBox", "0 0 16 16"); s.setAttribute("aria-hidden", "true");
+    for (const d of paths) { const p = document.createElementNS(NS, "path"); p.setAttribute("d", d); s.append(p); }
+    return s;
+  }
+  const P = {
+    gear: ["M8 5.7a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 0 0 0-4.6z", "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"],
+    down: ["M3.5 6l4.5 4.5L12.5 6"],
+    right: ["M6 3.5L10.5 8 6 12.5"],
+    check: ["M3.5 8.5l3 3 6-6.5"],
+    done: ["M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z", "M5.6 8.2l1.7 1.7 3.1-3.5"],
+  };
+  const noTr = (e) => { e.setAttribute("translate", "no"); return e; };
+  const mono = (text, style) => { const s = el("span"); s.textContent = text; s.style.cssText = "font:600 12px/1 " + MONO + ";" + (style || ""); return s; };
+
+  /* ---------- the companion (mascot.js), or the logo when the companion is switched off ---------- */
+  function glyph() {
+    const host = el("div", "pp-glyph");
+    const mc = el("div"); host.append(mc);
+    const m = Mascot.mount(mc);
+    let logo = null;
+    return {
+      el: host,
+      show(state, cfg, makeLogo) {
+        const on = !cfg || cfg.on !== false;
+        mc.style.display = on ? "" : "none";
+        if (!on && !logo) { logo = makeLogo(); host.append(logo); }
+        if (logo) logo.style.display = on ? "none" : "";
+        m.configure({ on, intensity: (cfg && cfg.intensity) || "subtle", idle: true, pointer: false, reduce: !!(cfg && cfg.reduce) });
+        m.set(state);
+      },
+    };
+  }
+  const MASCOT_STATE = { idle: "idle", running: "working", waiting: "waiting" };
+
+  /* ---------- the closed island ---------- */
+  /* `V6RightSlotView.balancedRows` / `cellGeometry`: the agents grid for 3 sessions is one row of 8 pt tiles */
+  const rightWidth = (slot) => (slot === "count" ? 14.4 : slot === "agents" ? 3 * 8 + 2 * 2 : 0);
+  const labelWidth = (text) => text.length * 7.3 + 10;   // `V6CenterLabelView.intrinsicWidth`
+
+  function closedPill() {
+    const g = glyph();
+    const label = el("span", "pp-label");
+    const right = el("span", "pp-right");
+    const pill = el("div", "pp-pill", g.el, label, el("span", "pp-spacer"), right);
+    const wrap = el("div", "pp-closed", el("div", "pp-hw"), pill);
+    let key = "";
+    return {
+      el: wrap,
+      /* layout: "external" | "macbook"; mode: "idle" | "running" | "waiting"; centerLabel / rightSlot / background: the island_prefs.rs values */
+      update(o) {
+        wrap.dataset.layout = o.layout;
+        pill.style.setProperty("--pp-fill", FILL[o.background] || FILL.graphite);
+        pill.style.setProperty("--pp-rim", RIM[o.mode]);
+        g.show(MASCOT_STATE[o.mode], o.mascot, o.logo);
+        // the centre label: external displays only (a camera notch covers that space), and only while there is something to say
+        let text = "";
+        if (o.layout === "external" && o.centerLabel !== "off") {
+          if (o.mode === "waiting") text = "Permission needed";
+          else if (o.mode === "running") text = o.centerLabel === "agentAction" ? "Claude \u00b7 editing" : "open-island";
+        }
+        if (label.textContent !== text) label.textContent = text;
+        const k = o.rightSlot + "|" + o.mode;
+        if (k !== key) {
+          key = k; right.replaceChildren();
+          if (o.rightSlot === "count") right.append(el("span", "pp-count", "\u00d73"));
+          else if (o.rightSlot === "agents") right.append(tiles(o.mode === "waiting" ? 1 : -1));
+        }
+        const w = o.layout === "macbook" ? 44 + NOTCH_W + 44
+          : Math.max(70, PILL_H + 24 + (text ? 6 + labelWidth(text) : 0) + (o.rightSlot === "none" ? 0 : 6 + rightWidth(o.rightSlot)));
+        pill.style.width = Math.round(w) + "px";
+      },
+    };
+  }
+  /* three Claude sessions, one of them waiting in the waiting state (it breathes) */
+  function tiles(waiting) {
+    const row = el("div");
+    for (let i = 0; i < 3; i++) {
+      const t = el("i", i === waiting ? "w" : ""); t.style.background = CLAUDE; row.append(t);
+    }
+    return el("span", "pp-tiles", row);
+  }
+
+  /* ---------- the opened island: the session list ---------- */
+  const T0 = MAC ? "Ghostty" : "Windows Terminal";
+  /* Open Island's `previewSessionItems` (rank: lower is first) */
+  const ITEMS = [
+    { id: "approval", project: "open-island", branch: "v8-design", detail: "Approve shell command", agent: "Codex", short: "codex", color: CODEX, prompt: "You: implement the plan", term: T0, age: "now", phase: "approval", attn: 0, upd: 2 },
+    { id: "answer", project: "open-island", branch: "main", detail: "Waiting for answer", agent: "Claude", short: "claude", color: CLAUDE, prompt: "You: choose notification copy", term: T0, age: "1m", phase: "answer", attn: 1, upd: 3 },
+    { id: "running", project: "website", branch: "main", detail: "Editing session list preview", agent: "Cursor", short: "cursor", color: "#7a5cff", prompt: "You: tighten the settings UI", term: "Cursor", age: "2m", phase: "running", attn: 2, upd: 0 },
+    { id: "done", project: "docs", branch: "main", detail: "Reply available", agent: "Gemini", short: "gemini", color: "#42e86b", prompt: "You: summarize the design bundle", term: "WezTerm", age: null, phase: "done", attn: 3, upd: 1 },
+    { id: "idle", project: "open-island", branch: null, detail: "Completed earlier", agent: "Codex", short: "codex", color: CODEX, prompt: null, term: T0, age: "idle", phase: "idle", attn: 4, upd: 4 },
+  ];
+  const STALE_TEXT = { twoMinutes: "2 min", fiveMinutes: "5 min", tenMinutes: "10 min", twentyMinutes: "20 min", never: "Never" };
+  const SECTIONS = [["approval", "Needs approval"], ["answer", "Needs answer"], ["running", "In progress"], ["done", "Just done"], ["idle", "Idle"]];
+
+  function sessionList() {
+    const mc = glyph();
+    mc.show("waiting", { on: true, intensity: "subtle" });
+    const metric = (n, text, tint) => el("span", "", tint ? Object.assign(el("i"), { style: "background:" + tint }) : null, text == null ? String(n) : n + " " + text);
+    const metrics = el("div", "pp-metrics", Object.assign(metric(5, null), { className: "tot" }), metric(2, "wait", TINT.approval), metric(1, "run", TINT.running), metric(1, "done", TINT.done), metric(1, "idle", TINT.idle));
+    const gear = el("span", "pp-gear", icon16(P.gear));
+    const head = el("div", "pp-head", mc.el, el("span", "pp-eyebrow", "Sessions"), metrics, gear);
+    const body = el("div");
+    const clip = el("div", "pp-clip", head, body, el("div", "pp-foot"));
+    const panel = el("div", "pp-panel", clip);
+    const collapsed = new Set();
+    let last = null;
+
+    function indicator(it, ind) {
+      if (ind === "bar" || ind === "tint") return null;
+      if (ind === "animatedDot") return el("span", "pp-ind", el("span", "pp-dot"));
+      const g = it.phase === "idle" ? Object.assign(el("span", "pp-dot"), { style: "width:4px;height:4px;box-shadow:none;opacity:.6" })
+        : it.phase === "done" ? icon16(P.done)
+        : it.phase === "running" ? el("span", "pp-gl", el("i"), el("i"), el("i"))
+        : el("span", "pp-gl", Object.assign(el("i"), { style: "height:10px" }), Object.assign(el("i"), { style: "height:10px" }));
+      return el("span", "pp-ind", g);
+    }
+    function detail(it) {
+      const d = el("div", "pp-detail");
+      if (it.phase === "approval") d.append(el("div", "pp-d1", "Tool permission requested"), noTr(el("div", "pp-cmd", "$ npm run build")));
+      else if (it.phase === "answer") d.append(el("div", "pp-d1", "Pick or type an answer"));
+      else if (it.phase === "running") d.append(el("div", "pp-d2", it.detail));
+      else if (it.phase === "done") d.append(el("div", "pp-d1", "Reply available"));
+      return d;
+    }
+    function row(it, o) {
+      const open = it.phase !== "idle" && !collapsed.has(it.id);
+      const title = el("div", "pp-title");
+      title.append(noTr(el("b", "", it.project)));
+      if (it.branch) title.append(noTr(el("u", "", " (" + it.branch + ")")));
+      title.append(el("s", "", " \u00b7 "), it.detail);
+      const agent = noTr(el("span", "pp-agent", it.short)); agent.style.setProperty("--ac", it.color);
+      const term = noTr(el("span", "pp-term", it.term));
+      const chev = el("button", "pp-chev", icon16(open ? P.down : P.right));
+      chev.type = "button"; chev.setAttribute("aria-label", it.phase === "idle" ? "Session" : open ? "Collapse" : "Expand"); chev.setAttribute("aria-expanded", String(open));
+      if (it.phase === "idle") chev.disabled = true;
+      else chev.addEventListener("click", () => { if (collapsed.has(it.id)) collapsed.delete(it.id); else collapsed.add(it.id); draw(last); });
+      const age = it.phase === "done" ? STALE_TEXT[o.threshold] : it.age;
+      const r1 = el("div", "pp-r1", indicator(it, o.indicator),
+        el("div", "pp-tx", title, it.prompt ? el("div", "pp-prompt", it.prompt) : null),
+        el("div", "pp-side", agent, term, el("span", "pp-age", age), chev));
+      const r = el("div", "pp-row", o.indicator === "bar" ? el("span", "pp-bar") : null, r1, open ? detail(it) : null);
+      r.dataset.phase = it.phase; r.dataset.ind = o.indicator; r.style.setProperty("--tc", TINT[it.phase]);
+      return r;
+    }
+    function sorted(o) {
+      const by = o.sort === "attention" ? (a, b) => a.attn - b.attn || a.upd - b.upd : (a, b) => a.upd - b.upd;
+      return ITEMS.slice().sort(by);
+    }
+    function groups(o, items) {
+      if (o.group === "state") return SECTIONS.map(([ph, title]) => ({ title, tint: TINT[ph], items: items.filter(i => i.phase === ph) })).filter(s => s.items.length);
+      if (o.group === "agent") return ["Codex", "Claude", "Cursor", "Gemini"].map(a => ({ title: a, brand: true, tint: (items.find(i => i.agent === a) || {}).color, items: items.filter(i => i.agent === a) })).filter(s => s.items.length);
+      if (o.group === "project") return ["open-island", "website", "docs"].map(p => ({ title: p, brand: true, tint: TINT[(items.find(i => i.project === p) || {}).phase], items: items.filter(i => i.project === p) })).filter(s => s.items.length);
+      return [{ title: null, items }];
+    }
+    function draw(o) {
+      panel.dataset.profile = o.profile;
+      panel.style.setProperty("--pp-fill", FILL[o.background] || FILL.graphite);
+      const kids = [];
+      for (const s of groups(o, sorted(o))) {
+        if (s.title) {
+          const dot = el("i"); dot.style.background = s.tint || "rgba(255,255,255,.35)";
+          const t = el("span", "", s.title); if (s.brand) noTr(t);
+          kids.push(el("div", "pp-sh", dot, t, el("b", "", String(s.items.length))));
+        }
+        for (const it of s.items) kids.push(row(it, o));
+      }
+      body.replaceChildren(...kids);
+    }
+    return {
+      el: panel,
+      /* profile: "notch" | "pill"; background / indicator / group / sort / threshold: the island_prefs.rs values */
+      update(o) { last = o; draw(o); },
+    };
+  }
+
+  /* ---------- the picture on each choice card ---------- */
+  const tile = (color, w, h, r, extra) => { const t = el("span"); t.style.cssText = "display:block;flex:none;width:" + w + "px;height:" + h + "px;border-radius:" + r + "px;background:" + color + ";" + (extra || ""); return t; };
+  const line = (w, a) => tile("rgba(244,242,234," + a + ")", w, 5, 2);
+  const col = (gap, align, ...kids) => { const c = el("span"); c.style.cssText = "display:flex;flex-direction:column;gap:" + gap + "px;align-items:" + align; c.append(...kids); return c; };
+  const rowOf = (gap, ...kids) => { const c = el("span"); c.style.cssText = "display:flex;align-items:center;gap:" + gap + "px"; c.append(...kids); return c; };
+  const chip = (a, b, c, color) => {
+    const x = el("span"); x.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:999px;background:rgba(255,255,255,.07);font:600 9.5px/1 " + MONO;
+    const n = (t, s) => { const q = el("span", "", t); q.style.cssText = s; return q; };
+    x.append(n(a, "color:rgba(244,242,234,.66)"), n(b, "color:rgba(244,242,234,.42);font-size:9px"), n(c, "color:" + color + ";font-weight:700"));
+    return x;
+  };
+
+  const ICONS = {
+    rightSlot: {
+      count: () => mono("\u00d73", "color:rgba(244,242,234,.72)"),
+      agents: () => rowOf(2, tile(CLAUDE, 8, 8, 1.5), tile(CLAUDE, 8, 8, 1.5), tile(CLAUDE, 8, 8, 1.5)),
+      none: () => mono("\u2014", "color:rgba(244,242,234,.5);font-size:14px"),
+    },
+    centerLabel: {
+      agentAction: () => mono("Claude \u00b7 editing", "font-weight:500;font-size:11.5px;color:rgba(244,242,234,.9)"),
+      sessionName: () => mono("open-island", "font-weight:500;font-size:11.5px;color:rgba(244,242,234,.9)"),
+      off: () => mono("\u2014", "font-weight:500;font-size:11.5px;color:rgba(244,242,234,.4)"),
+    },
+    background: {
+      graphite: () => pillShape(FILL.graphite),
+      black: () => pillShape(FILL.black),
+    },
+    usageDisplay: {
+      compact: () => { const r = rowOf(6, chip("Cl", "5h", "42%", CLAUDE), chip("Cx", "7d", "13%", CODEX)); r.style.width = "104px"; r.style.justifyContent = "center"; return r; },
+      hidden: () => line(72, 0.18),
+    },
+    stateIndicator: {
+      animatedDot: () => stateRow(() => { const d = tile(CODEX, 10, 10, 5, "box-shadow:0 0 5px " + CODEX + "8c"); return d; }, 0.22, false),
+      bar: () => stateRow(() => tile(CODEX, 4, 28, 2), 0.22, false),
+      glyph: () => stateRow(() => { const s = icon16(["M8 1l1.7 5.3L15 8l-5.3 1.7L8 15l-1.7-5.3L1 8l5.3-1.7z"]); s.style.cssText = "width:16px;height:16px;fill:" + CODEX + ";stroke:none"; return s; }, 0.22, false),
+      tint: () => stateRow(() => tile("rgba(244,242,234,.72)", 10, 10, 5), 0.55, true),
+    },
+    sessionGroup: {
+      none: () => col(4, "flex-start", line(72, 0.42), line(54, 0.28), line(64, 0.22)),
+      state: () => col(4, "flex-start", groupBlock(52), groupBlock(70)),
+      agent: () => col(4, "flex-start", agentBlock(CLAUDE), agentBlock(CODEX)),
+      project: () => col(4, "flex-start", groupBlock(76), groupBlock(46)),
+    },
+    sessionSort: {
+      attention: () => sortRows([["!", 62, CLAUDE], ["2", 48, "rgba(244,242,234,.28)"], ["3", 58, "rgba(244,242,234,.2)"]]),
+      lastUpdate: () => sortRows([["1", 64, "rgba(244,242,234,.38)"], ["2", 56, "rgba(244,242,234,.3)"], ["3", 42, "rgba(244,242,234,.22)"]]),
+    },
+  };
+  function pillShape(fill) {
+    const s = tile(fill, 72, 22, 0, "border-radius:0 0 11px 11px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)");
+    return s;
+  }
+  function stateRow(ind, lineAlpha, tinted) {
+    const l = line(58, lineAlpha); l.style.height = "6px";
+    const r = rowOf(8, ind(), l);
+    r.style.padding = "8px 10px"; r.style.borderRadius = "8px";
+    if (tinted) r.style.background = CODEX + "38";
+    return r;
+  }
+  function groupBlock(w) { return col(3, "flex-start", line(w * 0.48, 0.48), line(w, 0.22)); }
+  function agentBlock(c) { return rowOf(5, tile(c, 7, 7, 4), line(54, 0.25)); }
+  function sortRows(rows) {
+    const c = col(5, "flex-start");
+    for (const [rank, w, color] of rows) c.append(rowOf(6, mono(rank, "font-size:9px;color:rgba(244,242,234,.55);width:12px;display:block"), tile(color, w, 5, 2)));
+    c.style.width = "82px";
+    return c;
+  }
+  function staleIcon(value) { return mono(STALE_TEXT[value], "font-size:13px;color:rgba(244,242,234,.9)"); }
+
+  /* the picture of `value` for the choice `key` (a field of the island_prefs.rs `Appearance`) */
+  function iconFor(key, value) {
+    if (key === "completedStaleThreshold") return staleIcon(value);
+    return ICONS[key][value]();
+  }
+
+  return { APPEARANCE_DEFAULTS, closedPill, sessionList, icon: iconFor, icon16, checkPath: P.check, STALE_TEXT };
+})();

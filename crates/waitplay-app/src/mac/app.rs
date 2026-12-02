@@ -12,6 +12,7 @@ use crate::account_sync;
 use crate::account_ui::{AccountUi, Notify};
 use crate::logins;
 use crate::placement::{self, Screen};
+use waitplay_core::island_geometry::{Profile, Size};
 use crate::pages;
 use crate::island_adapter;
 use waitplay_core::i18n::{self, Lang};
@@ -99,6 +100,12 @@ enum Ev {
 
 /// Where the user dragged the widget: (the position setting it belongs to, anchor x, anchor y) in points.
 type WidgetAnchor = (WidgetPosition, f64, f64);
+
+/// The camera notch of a display as Open Island measures it (`NSScreen.notchSize`): what the display leaves free at the top plus 4 pt, so the
+/// island's content never touches the hardware's edge.
+fn camera_notch(screen: &Screen) -> Option<(f64, f64)> {
+    platform::notch_size(screen.frame.x, screen.frame.y).map(|(w, h)| (w + 4.0, h))
+}
 
 fn widget_anchor_file() -> PathBuf {
     paths::app_support_dir().join("widget-position.json")
@@ -874,6 +881,18 @@ impl App {
         let just_finished = view.sessions.iter().any(|r| !r.act.active() && now - r.at < 8_000);
         let ent = island::entertainment_line(self.rt.enabled, open_label, menu_model::site_label(key), view.active_sessions, opening, just_finished);
         let toast = if self.island.showing_card() { None } else { self.tracker.toast().map(|t| json!({ "id": t.id, "kind": t.kind, "title": t.title, "body": t.body, "secs": self.settings.notification_secs })) };
+        // Open Island's sizes for the profile of the display the island is on now (notch, top bar or floating pill); the page draws with exactly these
+        let screen = self.widget_screen();
+        let notch = screen.as_ref().and_then(camera_notch);
+        let say = placement::Say {
+            closed: &isl["closed"],
+            title,
+            active: matches!(st, Status::Working | Status::Entertainment | Status::Error),
+            paused: st == Status::Paused,
+            show_status: self.settings.widget_show_status,
+            compact: self.settings.widget_compact,
+        };
+        let geo = placement::island_layout(self.settings.widget_position, screen.as_ref(), notch, true, &say).json(isl["total"].as_u64().unwrap_or(0) as usize);
         json!({
             "status": st.as_str(),
             "label": title,
@@ -889,10 +908,8 @@ impl App {
             "compact": self.settings.widget_compact,
             "showStatus": self.settings.widget_show_status,
             "lang": self.lang.code(),
-            "corner": self.settings.widget_position.as_str(),
             "draggable": true,
-            // the camera notch of the display the widget is on (points), so the page can start exactly as big as the hardware
-            "notch": self.widget_screen().and_then(|s| platform::notch_size(s.frame.x, s.frame.y)).map(|(w, h)| json!({ "w": w, "h": h })),
+            "geo": geo,
             "since": view.working_since,
             "island": isl,
             "ent": { "state": ent.state, "text": ent.text, "hint": ent.hint },
@@ -1250,22 +1267,17 @@ impl App {
         }
         let Some((cw, ch)) = w.size else { return }; // wait for the page's first size report
         w.window.set_inner_size(LogicalSize::new(cw, ch));
-        // Top centre is the notch: flush with the very top of a display that has one (the window sits over the menu bar, above it),
-        // a floating island just under the menu bar on a display without. Every other position is a corner as before.
-        let notch = platform::notch_size(screen.frame.x, screen.frame.y);
-        let (x, y) = if pos == WidgetPosition::TopCenter {
-            (screen.frame.x + (screen.frame.w - cw) / 2.0, if notch.is_some() { screen.frame.y } else { screen.work.y })
-        } else {
-            placement::corner_origin(screen.work, (cw, ch), pos, 0.0)
-        };
-        // a dragged pill stays where it was dropped; the camera notch is fixed
+        // Top centre is the notch or, on a display without one, a top bar: both hang from the very top edge of the display (the window sits over
+        // the menu bar), centred, so a camera notch is wrapped exactly. Every other position is a floating pill in its corner.
+        let notch = camera_notch(&screen);
+        let profile = placement::island_profile(pos, notch.is_some());
+        let (x, y) = placement::island_origin(profile, &screen, (cw, ch), pos);
+        // a dragged pill stays where it was dropped; a notch and a top bar are fixed
         let (x, y) = match anchored {
-            Some((_, ax, ay)) if !(pos == WidgetPosition::TopCenter && notch.is_some()) => {
-                placement::origin_from_anchor(pos, (ax, ay), (cw, ch), &screens).unwrap_or((x, y))
-            }
+            Some((_, ax, ay)) if profile == Profile::Pill => placement::origin_from_anchor(pos, (ax, ay), (cw, ch), &screens).unwrap_or((x, y)),
             _ => (x, y),
         };
-        platform::set_window_level(w.window.ns_window(), if pos == WidgetPosition::TopCenter { 25 } else { 8 }); // 25 = status window level, above the menu bar
+        platform::set_window_level(w.window.ns_window(), if profile.fused() { 25 } else { 8 }); // 25 = status window level, above the menu bar
         w.window.set_outer_position(LogicalPosition::new(x, y));
         if !w.shown {
             w.window.set_visible(true);
@@ -2054,7 +2066,7 @@ impl App {
             }
             "size" => {
                 let (w, h) = (v.get("w").and_then(Value::as_f64).unwrap_or(0.0), v.get("h").and_then(Value::as_f64).unwrap_or(0.0));
-                if (40.0..=1000.0).contains(&w) && (20.0..=400.0).contains(&h) {
+                if (40.0..=1000.0).contains(&w) && (20.0..=800.0).contains(&h) {
                     if let Some(win) = self.widget.as_mut() {
                         win.size = Some((w.ceil(), h.ceil()));
                     }
@@ -2206,10 +2218,19 @@ impl App {
         }
     }
 
-    /// Open Island's display diagnostics (`OverlayPlacementDiagnostics`): the display the island is on and how it is laid out.
+    /// Open Island's display diagnostics (`OverlayPlacementDiagnostics`): the display the island is on, how it was found and how it is laid out
+    /// there (Settings > Display reads `runtime.placement`: "Current Screen" is `targetDescription`, "Layout Mode" is `modeLabel`).
     fn placement_json(&self) -> Value {
-        let screen = self.widget_screen_index().and_then(|i| self.display_infos.get(i)).map(|d| d.name.clone());
-        json!({ "screen": screen, "mode": if self.settings.widget_position == WidgetPosition::TopCenter { "notch" } else { "floating" } })
+        let screen = self.widget_screen();
+        let notch = screen.as_ref().and_then(camera_notch);
+        let profile = placement::island_profile(self.settings.widget_position, notch.is_some());
+        let overlay = self.widget.as_ref().and_then(|w| {
+            let scale = w.window.scale_factor();
+            let (p, s) = (w.window.outer_position().ok()?.to_logical::<f64>(scale), w.window.outer_size().to_logical::<f64>(scale));
+            Some(placement::LRect::new(p.x, p.y, s.width, s.height))
+        });
+        let d = placement::diagnostics(&self.settings.widget_display, &self.display_infos, &self.screens, self.widget_screen_index(), profile, notch.map(|(w, h)| Size { w, h }), overlay);
+        placement::placement_json(d.as_ref(), profile)
     }
 
     /// The harness timeline (see `harness`): the moments the run reached for the first time.

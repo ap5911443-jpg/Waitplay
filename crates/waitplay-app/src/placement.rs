@@ -2,33 +2,11 @@
 //! Where the floating widget and the entertainment window sit on a screen. Pure geometry in logical points with a TOP-LEFT origin
 //! (y grows downwards), so every rule here is unit tested without a display.
 
+use waitplay_core::island_geometry::{self as geometry, LayoutMode, Profile, Size};
 use waitplay_core::settings::WidgetPosition;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct LRect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl LRect {
-    pub fn new(x: f64, y: f64, w: f64, h: f64) -> LRect {
-        LRect { x, y, w, h }
-    }
-    pub fn right(&self) -> f64 {
-        self.x + self.w
-    }
-    pub fn bottom(&self) -> f64 {
-        self.y + self.h
-    }
-    pub fn contains(&self, px: f64, py: f64) -> bool {
-        px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
-    }
-    pub fn center(&self) -> (f64, f64) {
-        (self.x + self.w / 2.0, self.y + self.h / 2.0)
-    }
-}
+/// A rectangle in logical points (the island geometry's own rectangle, so both modules speak the same type).
+pub type LRect = geometry::Rect;
 
 /// One display: its full frame, its usable area (menu bar and Dock excluded) and its backing scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +172,167 @@ pub fn options_json(options: &[DisplayOption]) -> serde_json::Value {
 /// Whether the choice moves with the pointer or the window in front (the widget changes display while the app runs).
 pub fn follows(choice: &str) -> bool {
     matches!(choice, "cursor" | "active")
+}
+
+// ── the island on its display ─────────────────────────────────────────────────────────────────────────────────────────────
+// The numbers (sizes, corners, hit areas, centring) are `waitplay_core::island_geometry`; this is the part that knows displays.
+
+/// The profile of the island at `pos` on a display that has (or has not) a camera notch.
+pub fn island_profile(pos: WidgetPosition, hardware_notch: bool) -> Profile {
+    geometry::profile_for(pos == WidgetPosition::TopCenter, hardware_notch)
+}
+
+/// Top-left corner of the island's window: a notch or a top bar hangs from the very top edge of the display (over the menu bar),
+/// centred (so a camera notch, which is in the middle of its display, is wrapped exactly); a floating pill sits in its corner of the
+/// usable area.
+pub fn island_origin(profile: Profile, screen: &Screen, size: (f64, f64), pos: WidgetPosition) -> (f64, f64) {
+    if profile.fused() {
+        geometry::fused_origin(screen.frame, size)
+    } else {
+        corner_origin(screen.work, size, pos, 0.0)
+    }
+}
+
+/// What the closed island says, as the geometry needs it. `closed` is the island state's `closed` object (its label and right slot), `title`
+/// Vibe Play's own status text, `active` an agent is working. A MacBook's middle is the notch, so it never has a label; a top bar says
+/// the center label the user chose, else Vibe Play's status text while an agent works; the floating pill says its own word.
+pub fn island_content(profile: Profile, closed: &serde_json::Value, title: &str, active: bool, paused: bool, show_status: bool) -> geometry::Content {
+    let right_width = closed["right"]["width"].as_f64().unwrap_or(0.0);
+    let label_chars = match profile {
+        Profile::Notch => 0,
+        Profile::TopBar => closed["label"].as_str().filter(|s| !s.is_empty()).or(active.then_some(title)).map_or(0, |s| s.chars().count()),
+        Profile::Pill if !show_status => 0,
+        Profile::Pill => if paused { "Paused".len() } else { "Vibe Play".len() },
+    };
+    geometry::Content { label_chars, right_width }
+}
+
+/// The geometry's inputs for the island on `screen`. `notch`: the camera notch's size (macOS); `menu_bar`: the display reserves a strip
+/// at the top for one (macOS), whose height a top bar adopts; Windows has no top strip, so a top bar there is the canonical height.
+pub fn island_inputs(profile: Profile, screen: Option<&Screen>, notch: Option<(f64, f64)>, menu_bar: bool, content: geometry::Content, compact: bool) -> geometry::Inputs {
+    geometry::Inputs {
+        profile,
+        visible: screen.map_or(Size { w: 1440.0, h: 900.0 }, |s| Size { w: s.work.w, h: s.work.h }),
+        notch: notch.map(|(w, h)| Size { w, h }),
+        bar_height: screen.filter(|_| menu_bar).map(|s| s.work.y - s.frame.y),
+        content,
+        compact,
+    }
+}
+
+/// What the island says right now, as far as its size depends on it (see [`island_content`]).
+pub struct Say<'a> {
+    pub closed: &'a serde_json::Value,
+    pub title: &'a str,
+    pub active: bool,
+    pub paused: bool,
+    pub show_status: bool,
+    pub compact: bool,
+}
+
+/// The island's layout on `screen` for the position setting: the profile follows the position and the notch, the sizes are Open Island's.
+pub fn island_layout(pos: WidgetPosition, screen: Option<&Screen>, notch: Option<(f64, f64)>, menu_bar: bool, say: &Say) -> geometry::Layout {
+    let profile = island_profile(pos, notch.is_some());
+    let content = island_content(profile, say.closed, say.title, say.active, say.paused, say.show_status);
+    geometry::Layout::compute(&island_inputs(profile, screen, notch, menu_bar, content, say.compact))
+}
+
+/// How the display was found (`OverlayPlacementDiagnostics.selectionSummary`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Automatic,
+    Main,
+    Pointer,
+    ActiveWindow,
+    Manual,
+    /// A display was chosen but is not connected: placement fell back to the automatic one.
+    ManualMissing,
+}
+
+impl Selection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Selection::Automatic => "automatic",
+            Selection::Main => "main display",
+            Selection::Pointer => "follows the pointer",
+            Selection::ActiveWindow => "follows the active window",
+            Selection::Manual => "manual",
+            Selection::ManualMissing => "manual missing, automatic fallback",
+        }
+    }
+}
+
+/// The way the choice (`auto`, `main`, `cursor`, `active` or a display id) found its display among `infos`.
+pub fn selection_for(choice: &str, infos: &[DisplayInfo]) -> Selection {
+    match choice {
+        "auto" | "" => Selection::Automatic,
+        "main" => Selection::Main,
+        "cursor" => Selection::Pointer,
+        "active" => Selection::ActiveWindow,
+        id if infos.iter().any(|d| d.id == id) => Selection::Manual,
+        _ => Selection::ManualMissing,
+    }
+}
+
+/// Open Island's `OverlayPlacementDiagnostics`: the display the island is on and how it sits there. Settings > Display shows
+/// [`Diagnostics::target_description`] as "Current Screen" and [`Diagnostics::mode`]'s label as "Layout Mode".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostics {
+    pub screen_id: String,
+    pub screen_name: String,
+    pub selection: Selection,
+    pub profile: Profile,
+    pub screen_frame: LRect,
+    pub work: LRect,
+    pub notch: Option<Size>,
+    /// The island's window, once it has one.
+    pub overlay: Option<LRect>,
+}
+
+impl Diagnostics {
+    pub fn mode(&self) -> LayoutMode {
+        self.profile.layout_mode()
+    }
+    /// "Built-in Retina Display · automatic".
+    pub fn target_description(&self) -> String {
+        format!("{} \u{b7} {}", self.screen_name, self.selection.label())
+    }
+}
+
+/// `{{x, y}, {w, h}}` as Open Island prints a frame.
+pub fn describe_rect(r: LRect) -> String {
+    format!("{{{{{}, {}}}, {{{}, {}}}}}", r.x.round() as i64, r.y.round() as i64, r.w.round() as i64, r.h.round() as i64)
+}
+
+/// The diagnostics of the island on display number `resolved` (the one it is on now; `None` before its first placement).
+pub fn diagnostics(choice: &str, infos: &[DisplayInfo], screens: &[Screen], resolved: Option<usize>, profile: Profile, notch: Option<Size>, overlay: Option<LRect>) -> Option<Diagnostics> {
+    let i = resolved?;
+    let (info, screen) = (infos.get(i)?, screens.get(i)?);
+    Some(Diagnostics { screen_id: info.id.clone(), screen_name: info.name.clone(), selection: selection_for(choice, infos), profile, screen_frame: screen.frame, work: screen.work, notch, overlay })
+}
+
+/// The diagnostics as the settings page reads them (`runtime.placement`). Before the island has a display only the layout is known.
+/// `screen` and `mode` are the keys the page has always read; `mode` is `notch`, `topBar` or `pill`.
+pub fn placement_json(d: Option<&Diagnostics>, profile: Profile) -> serde_json::Value {
+    let Some(d) = d else {
+        return serde_json::json!({ "screen": null, "screenId": null, "selection": null, "targetDescription": null, "mode": profile.as_str(), "modeLabel": profile.layout_mode().label() });
+    };
+    let rect = |r: LRect| serde_json::json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h });
+    serde_json::json!({
+        "screen": d.screen_name,
+        "screenId": d.screen_id,
+        "selection": d.selection.label(),
+        "targetDescription": d.target_description(),
+        "mode": d.profile.as_str(),
+        "modeLabel": d.mode().label(),
+        "screenFrame": rect(d.screen_frame),
+        "screenFrameDescription": describe_rect(d.screen_frame),
+        "workFrame": rect(d.work),
+        "workFrameDescription": describe_rect(d.work),
+        "notch": d.notch.map(|n| serde_json::json!({ "w": n.w, "h": n.h })),
+        "overlayFrame": d.overlay.map(rect),
+        "overlayFrameDescription": d.overlay.map(describe_rect),
+    })
 }
 
 /// The screen whose PHYSICAL rectangle (Windows convention: `frame.x`/`frame.y` are physical, `frame.w`/`frame.h` logical) holds a
@@ -423,5 +562,127 @@ mod tests {
         assert_eq!(screen_at(&[a, b], 1500.0, 10.0), Some(1));
         assert_eq!(screen_at(&[a, b], 5000.0, 10.0), Some(0), "unplugged display");
         assert_eq!(screen_at(&[], 0.0, 0.0), None);
+    }
+}
+
+#[cfg(test)]
+mod island_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn info(id: &str, name: &str, notched: bool) -> DisplayInfo {
+        DisplayInfo { id: id.into(), name: name.into(), notched }
+    }
+    fn screen(x: f64, y: f64, w: f64, h: f64, menu_bar: f64) -> Screen {
+        Screen { frame: LRect::new(x, y, w, h), work: LRect::new(x, y + menu_bar, w, h - menu_bar), scale: 2.0 }
+    }
+
+    #[test]
+    fn a_notch_and_a_top_bar_hang_from_the_top_edge_centred_on_their_own_display() {
+        let builtin = screen(0.0, 0.0, 1512.0, 982.0, 32.0);
+        let external = screen(1512.0, -120.0, 2560.0, 1440.0, 24.0);
+        // 540 wide notch island plus the page's 24 px of slack on each side
+        assert_eq!(island_origin(Profile::Notch, &builtin, (588.0, 200.0), WidgetPosition::TopCenter), (462.0, 0.0));
+        assert_eq!(island_origin(Profile::TopBar, &external, (568.0, 140.0), WidgetPosition::TopCenter), (1512.0 + 996.0, -120.0), "over the menu bar, not under it");
+    }
+
+    #[test]
+    fn a_floating_pill_stays_in_the_usable_area_of_its_corner() {
+        let s = screen(0.0, 0.0, 1920.0, 1080.0, 0.0);
+        let s = Screen { work: LRect::new(0.0, 0.0, 1920.0, 1040.0), ..s };
+        assert_eq!(island_origin(Profile::Pill, &s, (200.0, 40.0), WidgetPosition::BottomRight), (1720.0, 1000.0));
+        assert_eq!(island_origin(Profile::Pill, &s, (200.0, 40.0), WidgetPosition::TopRight), (1720.0, 0.0));
+    }
+
+    #[test]
+    fn the_profile_is_the_position_and_the_notch() {
+        assert_eq!(island_profile(WidgetPosition::TopCenter, true), Profile::Notch);
+        assert_eq!(island_profile(WidgetPosition::TopCenter, false), Profile::TopBar);
+        assert_eq!(island_profile(WidgetPosition::BottomLeft, true), Profile::Pill);
+    }
+
+    #[test]
+    fn what_the_closed_island_says_depends_on_the_profile() {
+        let closed = json!({ "mode": "idle", "label": "Editing", "right": { "kind": "count", "n": 3, "width": 14.4 } });
+        let c = island_content(Profile::Notch, &closed, "Claude is working", true, false, true);
+        assert_eq!((c.label_chars, c.right_width), (0, 14.4), "the middle of a notch is hardware");
+        assert_eq!(island_content(Profile::TopBar, &closed, "Claude is working", true, false, true).label_chars, 7, "the center label the user chose");
+        let off = json!({ "mode": "idle", "label": null, "right": null });
+        assert_eq!(island_content(Profile::TopBar, &off, "Claude is working", true, false, true).label_chars, 17, "else Vibe Play's own text while an agent works");
+        assert_eq!(island_content(Profile::TopBar, &off, "Idle", false, false, true).label_chars, 0, "and nothing while idle");
+        assert_eq!(island_content(Profile::Pill, &off, "x", false, false, true).label_chars, 9, "the pill says its own name");
+        assert_eq!(island_content(Profile::Pill, &off, "x", false, true, true).label_chars, 6, "or that it is paused");
+        assert_eq!(island_content(Profile::Pill, &off, "x", false, false, false).label_chars, 0, "unless the status is off");
+    }
+
+    #[test]
+    fn a_menu_bar_sets_the_top_bar_height_and_windows_has_none() {
+        let s = screen(0.0, 0.0, 1920.0, 1080.0, 25.0);
+        let c = geometry::Content::default();
+        let mac = geometry::Layout::compute(&island_inputs(Profile::TopBar, Some(&s), None, true, c, false));
+        assert_eq!(mac.closed.height, 25.0, "the menu bar's height");
+        let win = geometry::Layout::compute(&island_inputs(Profile::TopBar, Some(&s), None, false, c, false));
+        assert_eq!(win.closed.height, 32.0, "no menu bar: the canonical pill");
+        let notch = geometry::Layout::compute(&island_inputs(Profile::Notch, Some(&s), Some((185.0, 32.0)), true, c, false));
+        assert_eq!((notch.closed.width, notch.closed.height), (273.0, 32.0));
+        assert_eq!(notch.opened.width, 540.0);
+    }
+
+    #[test]
+    fn the_selection_says_how_the_display_was_found() {
+        let infos = [info("a", "A", true), info("b", "B", false)];
+        assert_eq!(selection_for("auto", &infos), Selection::Automatic);
+        assert_eq!(selection_for("main", &infos), Selection::Main);
+        assert_eq!(selection_for("cursor", &infos), Selection::Pointer);
+        assert_eq!(selection_for("active", &infos), Selection::ActiveWindow);
+        assert_eq!(selection_for("b", &infos), Selection::Manual);
+        assert_eq!(selection_for("gone", &infos), Selection::ManualMissing, "an unplugged display: the fallback is said out loud");
+    }
+
+    #[test]
+    fn the_diagnostics_name_the_screen_and_the_layout_mode() {
+        let infos = [info("a", "Built-in Retina Display", true), info("b", "DELL U2723QE", false)];
+        let screens = [screen(0.0, 0.0, 1512.0, 982.0, 32.0), screen(1512.0, 0.0, 2560.0, 1440.0, 24.0)];
+        let d = diagnostics("auto", &infos, &screens, Some(0), Profile::Notch, Some(Size { w: 185.0, h: 32.0 }), Some(LRect::new(462.0, 0.0, 588.0, 200.0))).unwrap();
+        assert_eq!(d.target_description(), "Built-in Retina Display \u{b7} automatic");
+        assert_eq!(d.mode().label(), "Notch area");
+        let j = placement_json(Some(&d), Profile::Notch);
+        assert_eq!((j["screen"].as_str(), j["mode"].as_str(), j["modeLabel"].as_str()), (Some("Built-in Retina Display"), Some("notch"), Some("Notch area")));
+        assert_eq!(j["screenFrameDescription"], "{{0, 0}, {1512, 982}}");
+        assert_eq!(j["overlayFrameDescription"], "{{462, 0}, {588, 200}}");
+        assert_eq!(j["notch"], json!({ "w": 185.0, "h": 32.0 }));
+
+        let e = diagnostics("b", &infos, &screens, Some(1), Profile::TopBar, None, None).unwrap();
+        let j = placement_json(Some(&e), Profile::TopBar);
+        assert_eq!((j["targetDescription"].as_str(), j["modeLabel"].as_str(), j["selection"].as_str()), (Some("DELL U2723QE \u{b7} manual"), Some("Top bar"), Some("manual")));
+        assert!(j["notch"].is_null() && j["overlayFrame"].is_null());
+        let p = diagnostics("auto", &infos, &screens, Some(1), Profile::Pill, None, None).unwrap();
+        assert_eq!(p.mode().label(), "Floating pill");
+    }
+
+    #[test]
+    fn before_the_first_placement_only_the_layout_is_known() {
+        assert!(diagnostics("auto", &[], &[], None, Profile::TopBar, None, None).is_none());
+        let j = placement_json(None, Profile::TopBar);
+        assert!(j["screen"].is_null());
+        assert_eq!(j["modeLabel"], "Top bar");
+        // a stale index (the display was unplugged between two polls) is no display either
+        assert!(diagnostics("auto", &[info("a", "A", false)], &[], Some(3), Profile::TopBar, None, None).is_none());
+    }
+
+    #[test]
+    fn the_layout_follows_the_position_the_hardware_and_what_the_island_says() {
+        let s = screen(0.0, 0.0, 1512.0, 982.0, 32.0);
+        let closed = json!({ "mode": "idle", "label": null, "right": { "kind": "count", "n": 3, "width": 14.4 } });
+        let say = Say { closed: &closed, title: "Claude is working", active: true, paused: false, show_status: true, compact: false };
+        let mac = island_layout(WidgetPosition::TopCenter, Some(&s), Some((185.0, 32.0)), true, &say);
+        assert_eq!((mac.profile, mac.closed.width, mac.closed.height, mac.opened.shoulder), (Profile::Notch, 273.0, 32.0, 22.0));
+        let bar = island_layout(WidgetPosition::TopCenter, Some(&s), None, false, &say);
+        assert_eq!(bar.profile, Profile::TopBar);
+        let want = 32.0 + 24.0 + 6.0 + (17.0 * 7.3 + 10.0) + 6.0 + 14.4;
+        assert!((bar.closed.width - want).abs() < 1e-9, "the status text and the right slot widen a top bar");
+        let corner = island_layout(WidgetPosition::BottomRight, Some(&s), Some((185.0, 32.0)), true, &say);
+        assert_eq!((corner.profile, corner.opened.shoulder), (Profile::Pill, 0.0), "a corner is a floating pill whatever the hardware");
+        assert_eq!(island_layout(WidgetPosition::TopCenter, None, None, false, &say).opened.width, 520.0, "no display known yet: a default one");
     }
 }
