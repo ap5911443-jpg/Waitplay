@@ -58,11 +58,13 @@ pub struct Cues {
     pub all_done: bool,
     pub error: bool,
     pub opened: bool,
+    /// A session newly waits for the user (a permission request, a question). The app also raises it for a new approval in the queue.
+    pub waiting: bool,
 }
 
 impl Cues {
     pub fn any(self) -> bool {
-        self.started || self.completed || self.all_done || self.error || self.opened
+        self.started || self.completed || self.all_done || self.error || self.opened || self.waiting
     }
 }
 
@@ -161,7 +163,7 @@ impl Tracker {
                 (true, Act::Failed) => self.failed.push(s.name.clone()),
                 _ => {}
             }
-            if before == Some(Act::Working) && s.act == Act::Waiting {
+            if s.act == Act::Waiting && before != Some(Act::Waiting) {
                 self.waiting.push((s.name.clone(), s.prompt.clone()));
             }
         }
@@ -195,7 +197,7 @@ impl Tracker {
         let (started, done, failed) = (std::mem::take(&mut self.started), std::mem::take(&mut self.done), std::mem::take(&mut self.failed));
         let waiting = std::mem::take(&mut self.waiting);
         let opened = std::mem::take(&mut self.opened_pending);
-        let mut cues = Cues { started: !started.is_empty(), error: !failed.is_empty(), opened, ..Cues::default() };
+        let mut cues = Cues { started: !started.is_empty(), error: !failed.is_empty(), opened, waiting: !waiting.is_empty(), ..Cues::default() };
         let mut toasts: Vec<(&'static str, String, String)> = Vec::new();
         let others: Vec<&str> = sessions.iter().filter(|s| s.act.active()).map(|s| s.name.as_str()).collect();
 
@@ -345,7 +347,7 @@ mod tests {
     fn settle(tr: &mut Tracker, t: i64, list: &[Sess], open: bool) -> Cues {
         let a = tr.observe(t, list, &ctx(open), 5, true);
         let b = tr.observe(t + GROUP_MS, list, &ctx(open), 5, true);
-        Cues { started: a.started | b.started, completed: a.completed | b.completed, all_done: a.all_done | b.all_done, error: a.error | b.error, opened: a.opened | b.opened }
+        Cues { started: a.started | b.started, completed: a.completed | b.completed, all_done: a.all_done | b.all_done, error: a.error | b.error, opened: a.opened | b.opened, waiting: a.waiting | b.waiting }
     }
     fn drain(tr: &mut Tracker) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -520,9 +522,21 @@ mod tests {
         tr.dismiss_toast();
         let ask = Sess { id: "a".into(), name: "Claude Code".into(), act: Act::Waiting, prompt: "Claude needs your permission to use Bash".into() };
         let cues = settle(&mut tr, 9_000, &[ask], true);
-        assert!(!cues.any(), "waiting is a notification, not a sound");
+        assert!(cues.waiting && !cues.completed && !cues.error, "a session that needs the user asks for the attention sound");
         let t = tr.toast().unwrap();
         assert_eq!((t.kind, t.title.as_str(), t.body.as_str()), ("waiting", "Claude Code needs you.", "Claude needs your permission to use Bash"));
+    }
+
+    #[test]
+    fn waiting_cues_once_per_new_wait_and_not_while_it_stays_waiting() {
+        let mut tr = Tracker::new();
+        tr.observe(0, &[], &ctx(false), 5, true);
+        settle(&mut tr, 1_000, &[s("a", "Claude Code", Act::Working)], true);
+        let cues = settle(&mut tr, 5_000, &[s("a", "Claude Code", Act::Waiting)], true);
+        assert!(cues.waiting);
+        assert!(!settle(&mut tr, 9_000, &[s("a", "Claude Code", Act::Waiting)], true).any(), "still waiting: silent");
+        settle(&mut tr, 12_000, &[s("a", "Claude Code", Act::Working)], true);
+        assert!(settle(&mut tr, 16_000, &[s("a", "Claude Code", Act::Waiting)], true).waiting, "a new wait is a new cue");
     }
 }
 

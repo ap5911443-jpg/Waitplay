@@ -27,6 +27,8 @@ use waitplay_core::{now_ms, state, BridgeHealth};
 
 /// The body ceiling of `POST /discovered`: a report carries every agent process and every resolved jump target.
 const MAX_REPORT_BYTES: usize = 256 * 1024;
+/// A permission request carries the picture of the tool call (the diff of an edit, the command), so it may be bigger than an event.
+const MAX_PERMISSION_BYTES: usize = 64 * 1024;
 
 pub type HealthFn = Box<dyn Fn() -> BridgeHealth + Send + Sync>;
 
@@ -171,8 +173,13 @@ async fn handle(state: Arc<BridgeState>, remote: SocketAddr, mut req: Request<In
         return with_headers(crate::remote::handle(&state, &parts, body).await, &cors);
     }
 
-    // 3. JSON body (32 KB ceiling; 256 KB for the app's process report).
-    let json_body = match read_json_body(&parts.headers, body, if parts.uri.path() == "/discovered" { MAX_REPORT_BYTES } else { MAX_PAYLOAD_BYTES }).await {
+    // 3. JSON body (32 KB ceiling; 64 KB for a permission request, which carries the picture of the tool call; 256 KB for the app's process report).
+    let limit = match parts.uri.path() {
+        "/discovered" => MAX_REPORT_BYTES,
+        "/permissions" => MAX_PERMISSION_BYTES,
+        _ => MAX_PAYLOAD_BYTES,
+    };
+    let json_body = match read_json_body(&parts.headers, body, limit).await {
         Ok(v) => v,
         // The oversized body is not read, so the connection cannot be reused for another request.
         Err(BodyError::TooLarge) => {
@@ -374,7 +381,12 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|s| s.as_str().or_else(|| s.get("label").and_then(Value::as_str))).map(str::to_string).take(16).collect())
                 .unwrap_or_default();
-            let request = NewRequest { session_id: text("sessionId"), agent: text("agent"), tool: text("tool"), summary: text("summary"), kind: text("kind"), question: text("question"), options, questions, suggestions, corr: text("corr") };
+            let grants: Vec<crate::permissions::Grant> = body
+                .get("grants")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|g| Some(crate::permissions::Grant { id: g.get("id")?.as_str()?.to_string(), label: g.get("label").and_then(Value::as_str).unwrap_or("").to_string(), suggestion: g.get("suggestion").and_then(Value::as_u64).map(|n| n as usize) })).take(4).collect())
+                .unwrap_or_default();
+            let request = NewRequest { session_id: text("sessionId"), agent: text("agent"), tool: text("tool"), summary: text("summary"), kind: text("kind"), question: text("question"), options, questions, suggestions, grants, preview: body.get("preview").cloned(), corr: text("corr") };
             match state.permissions.create(request) {
                 Some(id) => json_response(200, &json!({ "id": id, "responder": state.permissions.responder_present() })),
                 None => too_many("Too many permission requests are waiting."),
@@ -387,7 +399,7 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
                 Decision::Pending => "pending".to_string(),
                 Decision::Decided(d, c) => {
                     let answers: Map<String, Value> = c.answers.iter().map(|(q, a)| (q.clone(), Value::String(a.clone()))).collect();
-                    return json_response(200, &json!({ "decision": d, "answer": c.answer, "answers": answers, "suggestion": c.suggestion, "interrupt": c.interrupt }));
+                    return json_response(200, &json!({ "decision": d, "answer": c.answer, "answers": answers, "suggestion": c.suggestion, "grant": c.grant, "interrupt": c.interrupt }));
                 }
                 Decision::Gone => "gone".to_string(),
             };
@@ -401,6 +413,7 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
                 answer: body.get("answer").and_then(Value::as_str).map(str::to_string),
                 answers: body.get("answers").and_then(Value::as_object).map(|o| o.iter().filter_map(|(q, a)| Some((q.clone(), a.as_str()?.to_string()))).collect()).unwrap_or_default(),
                 suggestion: body.get("suggestion").and_then(Value::as_u64).map(|s| s as usize),
+                grant: body.get("grant").and_then(Value::as_str).map(str::to_string),
                 interrupt: body.get("interrupt").and_then(Value::as_bool).unwrap_or(false),
             };
             if state.permissions.decide_with(&id, behavior, &choice) {

@@ -221,7 +221,7 @@
     ["Sounds", "声音", "聲音"],
     ["Mute all sounds", "全部静音", "全部靜音"],
     ["Nothing plays while this is on. You can also mute from the island.", "开启后不会播放任何声音。你也可以在岛上静音。", "開啟後不會播放任何聲音。你也可以在島上靜音。"],
-    ["Back to the gentle tone, 70% volume and finish-only sounds.", "恢复为柔和音、70% 音量，且仅在完成时播放声音。", "恢復為柔和音、70% 音量，且僅在完成時播放聲音。"],
+    ["Back to the gentle tone, 70% volume, and sounds for finishing and for an agent that needs you.", "恢复为柔和音、70% 音量，并在完成和代理需要你时播放声音。", "恢復為柔和音、70% 音量，並在完成和代理需要你時播放聲音。"],
     ["Play a sound when", "在以下情况播放声音", "在以下情況播放聲音"],
     ["Period", "时段", "時段"],
     ["Today", "今天", "今天"],

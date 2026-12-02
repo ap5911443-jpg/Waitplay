@@ -650,8 +650,13 @@ pub fn decision_output(tool: &str, input: &Value, decision: &str, choice: &Choic
             cc::Decision::Allow { updated_input: Some(cc::merged_question_input(Some(input), &answers)), updated_permissions: Vec::new() }
         }
         "allow" => {
-            let rule = choice.suggestion.and_then(|i| suggestions.get(i));
-            cc::Decision::Allow { updated_input: None, updated_permissions: rule.map(|r| vec![r.raw.clone()]).unwrap_or_default() }
+            let updates = match choice.grant.as_deref() {
+                _ if !can_grant(tool) => Vec::new(),
+                Some("always") => vec![always_update(tool, suggestions).0],
+                Some("bypass") => bypass_updates(tool),
+                _ => choice.suggestion.and_then(|i| suggestions.get(i)).map(|r| vec![r.raw.clone()]).unwrap_or_default(),
+            };
+            cc::Decision::Allow { updated_input: None, updated_permissions: updates }
         }
         "deny" if tool == "ExitPlanMode" => cc::Decision::Deny { message: Some("The plan is not approved yet. Stay in plan mode; the user will say what to change.".into()), interrupt: choice.interrupt },
         "deny" => cc::Decision::Deny { message: Some("Denied from Vibe Play.".into()), interrupt: choice.interrupt },
@@ -670,7 +675,63 @@ pub fn waiting_prompt(tool: &str) -> String {
 }
 
 fn choice_of(d: &PermissionDecision) -> Choice {
-    Choice { answer: d.answer.clone(), answers: d.answers.clone(), suggestion: d.suggestion, interrupt: d.interrupt }
+    Choice { answer: d.answer.clone(), answers: d.answers.clone(), suggestion: d.suggestion, grant: d.grant.clone(), interrupt: d.interrupt }
+}
+
+/// Tools an allowance can be widened for: not a question to answer, and not the plan (approving one plan is not approving the next).
+fn can_grant(tool: &str) -> bool {
+    !matches!(tool, "AskUserQuestion" | "ExitPlanMode")
+}
+
+/// What "Always allow" sends Claude: its own first proposal that adds an allow rule (it knows the right scope, `Bash(npm test:*)` in this
+/// project), else a rule for the whole tool for this session, as Open Island does. With the words of its button and, when it is one of
+/// the proposals, its index.
+pub fn always_update(tool: &str, suggestions: &[cc::PermissionUpdate]) -> (Value, String, Option<usize>) {
+    let adds_allow = |s: &cc::PermissionUpdate| s.raw.get("type").and_then(Value::as_str) == Some("addRules") && s.raw.get("behavior").and_then(Value::as_str) == Some("allow");
+    match suggestions.iter().enumerate().find(|(_, s)| adds_allow(s)) {
+        Some((i, s)) => (s.raw.clone(), s.label.clone(), Some(i)),
+        None => (tool_rule(tool), format!("Yes, always allow {} for this session", tool), None),
+    }
+}
+
+fn tool_rule(tool: &str) -> Value {
+    json!({ "type": "addRules", "rules": [{ "toolName": tool }], "behavior": "allow", "destination": "session" })
+}
+
+/// What "Bypass" sends Claude: the session's permission mode becomes `bypassPermissions` (Claude Code honours that only when the session
+/// was started with bypass available) and, so that it is never worth less than "always allow", the tool is allowed for the session.
+pub fn bypass_updates(tool: &str) -> Vec<Value> {
+    vec![json!({ "type": "setMode", "mode": "bypassPermissions", "destination": "session" }), tool_rule(tool)]
+}
+
+/// A file's text, for the diff of an edit: relative paths are the session's folder's. Not a big file, not a binary one.
+fn local_file(cwd: &str) -> impl Fn(&str) -> Option<String> + '_ {
+    move |p| {
+        let path = std::path::Path::new(p);
+        let full = if path.is_absolute() { path.to_path_buf() } else { std::path::Path::new(cwd).join(path) };
+        let meta = std::fs::metadata(&full).ok()?;
+        if !meta.is_file() || meta.len() > 1_048_576 {
+            return None;
+        }
+        std::fs::read_to_string(full).ok()
+    }
+}
+
+/// What a plain permission offers beyond allow and deny: the picture of the call, and "always" and "bypass" (not while Claude is
+/// planning, where leaving the mode is not the user's to give away from a button).
+pub fn add_offers(body: &mut Value, tool: &str, suggestions: &[cc::PermissionUpdate], mode: &str, preview: Option<Value>) {
+    if let Some(p) = preview {
+        body["preview"] = p;
+    }
+    if !can_grant(tool) {
+        return;
+    }
+    let (_, label, suggestion) = always_update(tool, suggestions);
+    let mut grants = vec![json!({ "id": "always", "label": label, "suggestion": suggestion })];
+    if mode != "plan" {
+        grants.push(json!({ "id": "bypass", "label": "Allow, and stop asking for the rest of this session" }));
+    }
+    body["grants"] = Value::Array(grants);
 }
 
 /// The body of `POST /permissions` for a request: what the card shows and what the answer can be.
@@ -711,7 +772,12 @@ fn run_permission(data: &Value) {
     let suggestions = cc::PermissionUpdate::parse_list(data.get("permission_suggestions"));
     let summary = summarize_tool(&tool, &input);
     let client = waitplay_core::BridgeClient::new();
-    let body = request_body(&session, &tool, &input, &summary, prompt.as_ref(), &suggestions);
+    let mut body = request_body(&session, &tool, &input, &summary, prompt.as_ref(), &suggestions);
+    if prompt.is_none() {
+        let cwd = data.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let mode = data.get("permission_mode").and_then(Value::as_str).unwrap_or("");
+        add_offers(&mut body, &tool, &suggestions, mode, waitplay_core::island_model::preview::tool_preview(&tool, &input, &local_file(cwd)));
+    }
     // a short probe first: a bridge that is not running must not stall Claude Code
     let port = waitplay_core::paths::bridge_port();
     if std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(150)).is_err() {
@@ -824,6 +890,81 @@ mod tests {
         let body = request_body("s", "Bash", &json!({"command": "npm test"}), "npm test", None, &list);
         assert_eq!(body["suggestions"].as_array().unwrap().len(), 2);
         assert_eq!(body["corr"], json!(call_key("Bash", Some(&json!({"command": "npm test"})))));
+    }
+
+    fn output(tool: &str, input: &Value, decision: &str, choice: Choice, list: &[cc::PermissionUpdate]) -> Value {
+        serde_json::from_str(&decision_output(tool, input, decision, &choice, list).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn always_allow_prefers_claudes_own_rule_and_falls_back_to_the_whole_tool_for_the_session() {
+        let proposed = json!({"type": "addRules", "destination": "localSettings", "behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}]});
+        let mode = json!({"type": "setMode", "destination": "session", "mode": "acceptEdits"});
+        let list = cc::PermissionUpdate::parse_list(Some(&json!([mode, proposed])));
+        let always = Choice { grant: Some("always".into()), ..Default::default() };
+        // Claude's own proposal that adds an allow rule (not the mode change before it) goes back unchanged
+        let out = output("Bash", &json!({"command": "npm test"}), "allow", always.clone(), &list);
+        assert_eq!(out["hookSpecificOutput"]["decision"], json!({"behavior": "allow", "updatedPermissions": [proposed]}));
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+        // nothing proposed: the whole tool, for this session
+        let out = output("Edit", &json!({"file_path": "/a"}), "allow", always.clone(), &[]);
+        assert_eq!(out["hookSpecificOutput"]["decision"]["updatedPermissions"], json!([{"type": "addRules", "rules": [{"toolName": "Edit"}], "behavior": "allow", "destination": "session"}]));
+        // what is sent is what Claude Code's own update shapes allow
+        assert!(cc::PermissionUpdate::parse(&always_update("Edit", &[]).0).is_some());
+        // a question or a plan is never widened
+        let plan = output("ExitPlanMode", &json!({"plan": "x"}), "allow", always, &[]);
+        assert!(plan["hookSpecificOutput"]["decision"].get("updatedPermissions").is_none());
+    }
+
+    #[test]
+    fn bypass_switches_the_session_to_bypass_permissions_and_allows_the_tool() {
+        let out = output("Bash", &json!({"command": "ls"}), "allow", Choice { grant: Some("bypass".into()), ..Default::default() }, &[]);
+        let d = &out["hookSpecificOutput"]["decision"];
+        assert_eq!(d["behavior"], "allow");
+        assert_eq!(d["updatedPermissions"][0], json!({"type": "setMode", "mode": "bypassPermissions", "destination": "session"}));
+        assert_eq!(d["updatedPermissions"][1]["rules"], json!([{"toolName": "Bash"}]));
+        assert!(bypass_updates("Bash").iter().all(|u| cc::PermissionUpdate::parse(u).is_some()));
+        // allow once is plain, deny carries no update and may stop Claude
+        let once = output("Bash", &json!({"command": "ls"}), "allow", Choice::default(), &[]);
+        assert_eq!(once["hookSpecificOutput"]["decision"], json!({"behavior": "allow"}));
+        let deny = output("Bash", &json!({"command": "ls"}), "deny", Choice { grant: Some("bypass".into()), ..Default::default() }, &[]);
+        assert_eq!(deny["hookSpecificOutput"]["decision"], json!({"behavior": "deny", "message": "Denied from Vibe Play."}));
+        let stop = output("Bash", &json!({"command": "ls"}), "deny", Choice { interrupt: true, ..Default::default() }, &[]);
+        assert_eq!(stop["hookSpecificOutput"]["decision"], json!({"behavior": "deny", "message": "Denied from Vibe Play.", "interrupt": true}));
+    }
+
+    #[test]
+    fn a_permission_offers_the_buttons_claude_can_honour_and_the_picture_of_the_call() {
+        let list = cc::PermissionUpdate::parse_list(Some(&json!([{"type": "addRules", "destination": "session", "behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}]}])));
+        let input = json!({"command": "npm test", "description": "Run the tests"});
+        let mut body = request_body("s", "Bash", &input, "npm test", None, &list);
+        add_offers(&mut body, "Bash", &list, "default", waitplay_core::island_model::preview::tool_preview("Bash", &input, &|_| None));
+        assert_eq!(body["preview"], json!({"kind": "command", "command": "npm test", "description": "Run the tests"}));
+        assert_eq!(body["grants"][0], json!({"id": "always", "label": list[0].label, "suggestion": 0}));
+        assert_eq!(body["grants"][1]["id"], "bypass");
+        // planning: the mode is not given away from a button
+        let mut planning = request_body("s", "Bash", &input, "npm test", None, &[]);
+        add_offers(&mut planning, "Bash", &[], "plan", None);
+        assert_eq!(planning["grants"].as_array().unwrap().len(), 1);
+        assert!(planning.get("preview").is_none());
+        // a plan or a question has no grants
+        let mut plan = request_body("s", "ExitPlanMode", &json!({"plan": "p"}), "p", None, &[]);
+        add_offers(&mut plan, "ExitPlanMode", &[], "plan", waitplay_core::island_model::preview::tool_preview("ExitPlanMode", &json!({"plan": "p"}), &|_| None));
+        assert!(plan.get("grants").is_none());
+        assert_eq!(plan["preview"]["kind"], "plan");
+    }
+
+    #[test]
+    fn the_diff_of_an_edit_is_read_from_the_file_on_disk() {
+        let dir = std::env::temp_dir().join(format!("wp-diff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let read = local_file(dir.to_str().unwrap());
+        // a relative path is the session's folder's
+        let v = waitplay_core::island_model::preview::tool_preview("Edit", &json!({"file_path": "a.txt", "old_string": "two", "new_string": "2"}), &read).unwrap();
+        assert_eq!(v["files"][0]["lines"][0], json!({"t": "-", "n": 2, "s": "two"}));
+        assert!(read("missing.txt").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn ask_input() -> Value {

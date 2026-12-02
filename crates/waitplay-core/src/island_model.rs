@@ -11,6 +11,8 @@ use crate::island_prefs::{Appearance, CenterLabel, RightSlot, SessionGroup, Sess
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub mod preview;
+
 /// `collapsedDetailAgeThreshold` and `islandActivityThreshold`.
 pub const COLLAPSED_DETAIL_AGE_MS: i64 = 20 * 60_000;
 pub const ISLAND_ACTIVITY_MS: i64 = 20 * 60_000;
@@ -296,9 +298,24 @@ pub struct PermissionCard {
     pub tool_name: Option<String>,
     /// The agent's own "always allow" proposals, by label (the request answers with the index).
     pub suggestions: Vec<String>,
+    /// What the agent can do beyond allow and deny (`always`, `bypass`), each with the words of its button; empty for an agent that only
+    /// allows or denies.
+    pub grants: Vec<GrantOffer>,
+    /// A picture of the tool call (`preview::tool_preview`): the diff of an edit, the command, the arguments.
+    pub preview: Option<Value>,
     /// `primaryActionTitle` / `secondaryActionTitle`: "Allow" / "Deny", for a plan "Approve plan" / "Keep planning".
     pub primary_title: String,
     pub secondary_title: String,
+}
+
+/// One thing a permission request can be allowed with besides plain "allow": `always` (a rule that stops the agent asking again) or
+/// `bypass` (stop asking for the rest of the session). `suggestion` is the agent's own proposal the rule is (an index into
+/// [`PermissionCard::suggestions`]), when it is one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GrantOffer {
+    pub id: String,
+    pub label: String,
+    pub suggestion: Option<usize>,
 }
 
 /// `QuestionOption`.
@@ -1157,6 +1174,17 @@ pub fn closed_label(sessions: &[IslandSession], listed: &[usize], label: CenterL
     }
 }
 
+/// What a closed top bar says while no centre label is chosen and a listed session needs the user: "Approve Bash" for a permission,
+/// "Question" for a question (the session the closed island spotlights).
+pub fn waiting_label(sessions: &[IslandSession], listed: &[usize]) -> Option<String> {
+    let s = &sessions[closed_spotlight(sessions, listed)?];
+    match s.phase {
+        Phase::WaitingForApproval => Some(s.row_status_text(0, false, false)),
+        Phase::WaitingForAnswer => Some("Question".into()),
+        _ => None,
+    }
+}
+
 /// `AgentGridCellState`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GridState {
@@ -1575,6 +1603,8 @@ pub fn row_json(s: &IslandSession, now: i64, app: &Appearance, actionable: bool,
                 "tool": p.tool_name, "primary": if p.primary_title.is_empty() { "Allow once" } else { p.primary_title.as_str() },
                 "secondary": if p.secondary_title.is_empty() { "Deny" } else { p.secondary_title.as_str() },
                 "suggestions": p.suggestions, "plan": plan, "stoppable": !plan && tool == Tool::ClaudeCode,
+                "grants": p.grants.iter().map(|g| json!({ "id": g.id, "label": g.label, "suggestion": g.suggestion })).collect::<Vec<_>>(),
+                "view": p.preview,
                 "label": s.command_label(),
             })
         }
@@ -2293,7 +2323,7 @@ mod tests {
     #[test]
     fn an_approval_row_carries_the_card() {
         let s = IslandSession {
-            permission: Some(PermissionCard { id: "p9".into(), summary: "rm -rf build".into(), affected_path: " /repo ".into(), tool_name: Some("Bash".into()), suggestions: vec!["Always allow Bash".into()], primary_title: "Allow".into(), secondary_title: "Deny".into() }),
+            permission: Some(PermissionCard { id: "p9".into(), summary: "rm -rf build".into(), affected_path: " /repo ".into(), tool_name: Some("Bash".into()), suggestions: vec!["Always allow Bash".into()], primary_title: "Allow".into(), secondary_title: "Deny".into(), ..Default::default() }),
             agent: "claude-code".into(),
             ..live("a", Phase::WaitingForApproval, 0)
         };
@@ -2303,6 +2333,24 @@ mod tests {
         assert_eq!((d["stoppable"].as_bool(), d["plan"].as_bool()), (Some(true), Some(false)));
         assert_eq!(j["tint"], "approval");
         assert_eq!(j["identity"], "a|approval|p9");
+    }
+
+    #[test]
+    fn an_approval_row_carries_what_it_can_be_allowed_with_and_the_picture_of_the_call() {
+        let view = json!({ "kind": "command", "command": "npm test" });
+        let card = PermissionCard {
+            id: "p1".into(), tool_name: Some("Bash".into()), preview: Some(view.clone()),
+            grants: vec![GrantOffer { id: "always".into(), label: "Bash(npm test) in this project".into(), suggestion: Some(0) }, GrantOffer { id: "bypass".into(), label: "Bypass".into(), suggestion: None }],
+            ..Default::default()
+        };
+        let s = IslandSession { permission: Some(card), agent: "claude-code".into(), ..live("a", Phase::WaitingForApproval, 0) };
+        let d = row_json(&s, T0, &Appearance::default(), true, RowPresentation::Notification, true)["detail"].clone();
+        assert_eq!(d["view"], view);
+        assert_eq!(d["grants"], json!([{ "id": "always", "label": "Bash(npm test) in this project", "suggestion": 0 }, { "id": "bypass", "label": "Bypass", "suggestion": null }]));
+        // an agent that only allows or denies offers nothing more
+        let plain = IslandSession { permission: Some(PermissionCard { id: "p2".into(), ..Default::default() }), ..live("b", Phase::WaitingForApproval, 0) };
+        let d = row_json(&plain, T0, &Appearance::default(), true, RowPresentation::List, true)["detail"].clone();
+        assert_eq!((d["grants"].clone(), d["view"].clone()), (json!([]), Value::Null));
     }
 
     #[test]

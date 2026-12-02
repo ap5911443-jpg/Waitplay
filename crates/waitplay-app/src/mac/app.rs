@@ -384,7 +384,9 @@ struct App {
     widget_anchor: Option<WidgetAnchor>,
     /// Timings of finished work for the Insights page (local only).
     recorder: insights::Recorder,
-    last_sound_ms: i64,
+    throttle: sound::Throttle,
+    /// When a new approval request or question last asked for the attention sound.
+    last_request_cue_ms: i64,
 }
 
 impl App {
@@ -438,7 +440,8 @@ impl App {
             island: island_adapter::Host::new(crate::jump::Os::Mac),
             widget_anchor: std::fs::read_to_string(widget_anchor_file()).ok().and_then(|t| parse_widget_anchor(&t)),
             recorder: insights::Recorder::new(),
-            last_sound_ms: 0,
+            throttle: sound::Throttle::default(),
+            last_request_cue_ms: i64::MIN / 2,
         }
     }
 
@@ -716,6 +719,9 @@ impl App {
             self.render();
             if new {
                 wp_info!("permission request from the agent: showing it in the island");
+                let now = now_ms();
+                self.last_request_cue_ms = now;
+                self.play_for(island::Cues { waiting: true, ..island::Cues::default() }, now);
             }
         }
     }
@@ -764,7 +770,11 @@ impl App {
         let ne = self.settings.notification_events;
         self.tracker.allowed = island::Allowed { started: ne.started, waiting: ne.waiting, done: ne.done, error: ne.error, ready: ne.ready };
         self.tracker.quiet = App::quiet_sessions(self.settings.suppress_frontmost_notifications, self.island.handles());
-        let cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
+        let mut cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
+        // the approval card that raised its own sound a moment ago already said "needs you" for this session
+        if cues.waiting && now - self.last_request_cue_ms < 6_000 {
+            cues.waiting = false;
+        }
         if cues.any() {
             self.play_for(cues, now);
         }
@@ -791,10 +801,13 @@ impl App {
         }
     }
 
-    /// One sound per group of events, chosen by priority, never closer than 1.5 s to the previous one.
+    /// One sound per group of events, chosen by priority (a request for the user first, then error, finish, start), never closer than
+    /// 1.5 s to the previous one; a request for the user is held back only by an earlier request for the user.
     fn play_for(&mut self, c: island::Cues, now: i64) {
         let e = self.settings.sound_events;
-        let cue = if c.error && e.error {
+        let cue = if c.waiting && e.waiting {
+            Some(sound::Cue::Waiting)
+        } else if c.error && e.error {
             Some(sound::Cue::Error)
         } else if c.all_done && e.all_done {
             Some(sound::Cue::AllDone)
@@ -808,8 +821,7 @@ impl App {
             None
         };
         if let Some(cue) = cue {
-            if now - self.last_sound_ms >= 1_500 {
-                self.last_sound_ms = now;
+            if self.throttle.allow(cue, now) {
                 sound::play(&self.settings, cue);
             }
         }
@@ -1664,7 +1676,7 @@ impl App {
         };
         self.clear_problem("custom-sound");
         self.apply_settings_patch(&json!({ "soundCustomFile": name, "soundName": "custom" }), target);
-        sound::preview(&self.settings);
+        sound::preview(&self.settings, sound::Cue::Completed);
     }
 
     fn send_insights(&self, range: &str, tz_min: i64) {
@@ -2037,7 +2049,7 @@ impl App {
                 }
             }
             "hideEntertainment" => self.hide_entertainment(),
-            "previewSound" => sound::preview(&self.settings),
+            "previewSound" => sound::preview(&self.settings, sound::cue_named(&str_of("cue"))),
             "chooseSound" => self.choose_sound(),
             "islandDebug" => {
                 self.configure_island();

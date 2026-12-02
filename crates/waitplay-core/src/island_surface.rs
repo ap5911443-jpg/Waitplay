@@ -463,6 +463,8 @@ pub enum Approval {
     AllowOnce,
     /// One of the agent's own proposals ("always allow Bash for this session"), by index.
     AlwaysAllow(usize),
+    /// Allow with one of the grants the request offered (`always`, `bypass`): the agent decides what rule it stands for.
+    Grant(&'static str),
     /// Deny and interrupt the turn.
     DenyAndStop,
 }
@@ -472,9 +474,26 @@ impl Approval {
     pub fn decision(self) -> (&'static str, Option<usize>, bool) {
         match self {
             Approval::Deny => ("deny", None, false),
-            Approval::AllowOnce => ("allow", None, false),
+            Approval::AllowOnce | Approval::Grant(_) => ("allow", None, false),
             Approval::AlwaysAllow(i) => ("allow", Some(i), false),
             Approval::DenyAndStop => ("deny", None, true),
+        }
+    }
+
+    /// The grant the decision carries, if it carries one.
+    pub fn grant(self) -> Option<&'static str> {
+        match self {
+            Approval::Grant(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// The grant a page's word stands for: only the two the bridge knows.
+    pub fn grant_named(name: &str) -> Option<Approval> {
+        match name {
+            "always" => Some(Approval::Grant("always")),
+            "bypass" => Some(Approval::Grant("bypass")),
+            _ => None,
         }
     }
 }
@@ -930,6 +949,9 @@ mod tests {
         assert_eq!(Approval::Deny.decision(), ("deny", None, false));
         assert_eq!(Approval::AllowOnce.decision(), ("allow", None, false));
         assert_eq!(Approval::AlwaysAllow(1).decision(), ("allow", Some(1), false));
+        assert_eq!((Approval::Grant("bypass").decision(), Approval::Grant("bypass").grant()), (("allow", None, false), Some("bypass")));
+        assert_eq!((Approval::AllowOnce.grant(), Approval::AlwaysAllow(0).grant(), Approval::Deny.grant()), (None, None, None));
+        assert_eq!((Approval::grant_named("always"), Approval::grant_named("bypass"), Approval::grant_named("root")), (Some(Approval::Grant("always")), Some(Approval::Grant("bypass")), None));
         assert_eq!(Approval::DenyAndStop.decision(), ("deny", None, true));
     }
 

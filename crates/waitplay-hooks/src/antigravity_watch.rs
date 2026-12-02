@@ -13,6 +13,11 @@
 //! `status` is 3 once a step is done; 6 and 9 mean it is still running. The format is Antigravity's own and not documented: the table
 //! above was read off real conversations, so an unknown step type is ignored (the turn then just ends by silence) and an unreadable
 //! database is skipped until the next poll. Override the folder with `WAITPLAY_ANTIGRAVITY_DIR`.
+//!
+//! A tool Antigravity wants permission for sits as the newest step with status 9 until the user answers (a `run_command` is step type
+//! 21 in real conversations, a file or URL tool 5, 8, 9, 31; the payload names the command, path or URL). That is `waiting_for_input`
+//! with the prompt and the workspace folder (`cwd`). The database does not hold the choices of the prompt (Allow once / Always /
+//! Skip): the app reads those off the IDE window and answers them there (`waitplay-app`'s `ide_approve`).
 
 use crate::common::{self, obj, PopRequest};
 use crate::env::{run_loop, Env, RealEnv, Watcher};
@@ -126,7 +131,7 @@ pub fn call_ids(raw: &[u8]) -> Vec<String> {
 /// What a tool step is about to run, for the permission prompt: the command line, else the file, else the tool's name.
 pub fn action_of(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
-    for key in ["\"CommandLine\":\"", "\"Path\":\"", "\"AbsolutePath\":\"", "\"TargetFile\":\""] {
+    for key in ["\"CommandLine\":\"", "\"Path\":\"", "\"AbsolutePath\":\"", "\"TargetFile\":\"", "\"Url\":\"", "\"DirectoryPath\":\""] {
         if let Some(at) = text.find(key) {
             let tail = &text[at + key.len()..];
             let end = tail.find(|c: char| c == '"' || c.is_control()).unwrap_or(tail.len());
@@ -581,6 +586,23 @@ mod tests {
         assert_eq!(call_ids(b"x call_12 y call_12 z call_345\x00 call_ call_a"), ["call_12", "call_345"]);
         assert_eq!(action_of(b"{\"CommandLine\":\"pnpm dev\",\"IsDaemon\":true}"), "pnpm dev");
         assert_eq!(action_of(b"call_9\x12\x0aedit_file\x1a{\"Path\":\"c:\\\\app\\\\a.ts\"}"), "c:\\app\\a.ts");
+    }
+
+    #[test]
+    fn a_pending_command_step_of_the_real_type_asks_with_its_command_and_files_and_urls_have_their_own_keys() {
+        let mut env = MockEnv::new();
+        let mut s = State::default();
+        s.follow("c1", -1);
+        // read off a real conversation: the pending `run_command` is step type 21, status 9, its payload names the command
+        let ask = step(2, 21, ASKING, b"call_1340063\x12\x0brun_command\x1a{\"CommandLine\":\"Get-Process python\",\"Cwd\":\"c:\\\\w\",\"toolAction\":\"Check running python processes\"}");
+        s.on_steps(&[user(0), reply_with_calls(1), ask.clone()], Some("c:/w"), &mut env);
+        s.on_last_status(&ask, &mut env);
+        assert_eq!(env.events().last(), Some(&"waiting_for_input"));
+        let data = env.data(env.events().len() - 1);
+        assert_eq!(data["prompt"], "Antigravity needs your permission: Get-Process python");
+        assert_eq!(data["cwd"], "c:/w", "the workspace tells the app which IDE window holds the prompt");
+        assert_eq!(action_of(b"call_5\x12\x08read_url\x1a{\"Url\":\"http://127.0.0.1:20128/\",\"toolAction\":\"x\"}"), "http://127.0.0.1:20128/");
+        assert_eq!(action_of(b"call_6\x12\x08list_dir\x1a{\"DirectoryPath\":\"C:\\\\Users\\\\me\\\\logs\"}"), "C:\\Users\\me\\logs");
     }
 
     #[test]

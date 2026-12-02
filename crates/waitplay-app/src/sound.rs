@@ -1,6 +1,5 @@
-//! Completion sounds. The built-in sounds are synthesized here (so there is nothing to license and nothing to ship); the user's own
-//! file lives in the app-support `sounds` folder. Playing never blocks the UI thread and never panics: a sound that cannot play
-//! is simply silent.
+//! Sounds. The built-in sounds are synthesized here (so there is nothing to license and nothing to ship); the user's own file lives
+//! in the app-support `sounds` folder. Playing never blocks the UI thread and never panics; a sound that cannot play is logged.
 
 use std::path::{Path, PathBuf};
 use waitplay_core::paths;
@@ -16,6 +15,8 @@ pub enum Cue {
     Started,
     Opened,
     Error,
+    /// An agent needs the user: a permission request, a question, a prompt that waits. Two quick rising notes.
+    Waiting,
 }
 
 impl Cue {
@@ -25,7 +26,33 @@ impl Cue {
             Cue::Started => "start",
             Cue::Opened => "open",
             Cue::Error => "error",
+            Cue::Waiting => "wait",
         }
+    }
+}
+
+/// Why a sound is held back. Sounds are never closer than [`MIN_GAP_MS`] to the previous one, except that a sound that asks for the
+/// user is never swallowed by one for something else: it is held back only by a repeat of itself.
+#[derive(Debug, Default)]
+pub struct Throttle {
+    last_any: Option<i64>,
+    last_waiting: Option<i64>,
+}
+
+pub const MIN_GAP_MS: i64 = 1_500;
+
+impl Throttle {
+    /// Whether `cue` may play at `now` (ms); remembers it when it does.
+    pub fn allow(&mut self, cue: Cue, now: i64) -> bool {
+        let recent = |t: Option<i64>| t.is_some_and(|t| now - t < MIN_GAP_MS);
+        let ok = if cue == Cue::Waiting { !recent(self.last_waiting) } else { !recent(self.last_any) };
+        if ok {
+            self.last_any = Some(now);
+            if cue == Cue::Waiting {
+                self.last_waiting = Some(now);
+            }
+        }
+        ok
     }
 }
 
@@ -72,6 +99,34 @@ pub fn render(name: &str, cue: Cue, volume: u32) -> Vec<u8> {
     if cue == Cue::Error {
         tone(&mut buf, 0.0, 0.18, 330.0, 310.0, Shape::Sine, 0.5);
         tone(&mut buf, 0.2, 0.32, 247.0, 220.0, Shape::Sine, 0.5);
+    } else if cue == Cue::Waiting {
+        // two quick rising notes (a fifth apart or more), shorter and higher than the finish sounds so it reads as "look here"
+        match name {
+            "soft" => {
+                tone(&mut buf, 0.0, 0.22, 659.0, 659.0, Shape::Sine, 0.45);
+                tone(&mut buf, 0.13, 0.4, 988.0, 988.0, Shape::Sine, 0.45);
+            }
+            "chime" => {
+                tone(&mut buf, 0.0, 0.5, 988.0, 988.0, Shape::Bell, 0.3);
+                tone(&mut buf, 0.12, 0.8, 1480.0, 1480.0, Shape::Bell, 0.22);
+            }
+            "retro" => {
+                tone(&mut buf, 0.0, 0.1, 698.0, 698.0, Shape::Square, 0.28);
+                tone(&mut buf, 0.11, 0.16, 1047.0, 1047.0, Shape::Square, 0.28);
+            }
+            "futuristic" => {
+                tone(&mut buf, 0.0, 0.18, 600.0, 900.0, Shape::Sine, 0.4);
+                tone(&mut buf, 0.12, 0.34, 900.0, 1500.0, Shape::Sine, 0.35);
+            }
+            "classic" => {
+                tone(&mut buf, 0.0, 0.3, 784.0, 784.0, Shape::Bell, 0.3);
+                tone(&mut buf, 0.13, 0.5, 1175.0, 1175.0, Shape::Bell, 0.25);
+            }
+            _ => {
+                tone(&mut buf, 0.0, 0.3, 659.0, 659.0, Shape::Sine, 0.4);
+                tone(&mut buf, 0.12, 0.5, 880.0, 880.0, Shape::Sine, 0.4);
+            }
+        }
     } else {
         let f = |hz: f32| hz * pitch;
         match name {
@@ -203,43 +258,125 @@ pub fn play(s: &Settings, cue: Cue) {
     play_unmuted(s, cue);
 }
 
-/// The "Preview" button: plays even while muted (the user asked to hear it), at the chosen volume.
-pub fn preview(s: &Settings) {
-    play_unmuted(s, Cue::Completed);
+/// The "Preview" button: plays `cue` even while muted (the user asked to hear it), at the chosen volume.
+pub fn preview(s: &Settings, cue: Cue) {
+    play_unmuted(s, cue);
+}
+
+/// The cue a settings-page preview button names (`completed`, `waiting`, ...); unknown names play the completion sound.
+pub fn cue_named(name: &str) -> Cue {
+    match name {
+        "allDone" => Cue::AllDone,
+        "started" => Cue::Started,
+        "opened" => Cue::Opened,
+        "error" => Cue::Error,
+        "waiting" => Cue::Waiting,
+        _ => Cue::Completed,
+    }
+}
+
+/// The WAV file of a built-in sound for `cue`, written once per (sound, cue, volume) under the temp folder.
+fn synth_file(name: &str, cue: Cue, volume: u32) -> std::io::Result<PathBuf> {
+    let dir = std::env::temp_dir().join("waitplay-sounds");
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{}-{}-{}.wav", name, cue.file_tag(), volume));
+    if std::fs::metadata(&file).map(|m| m.len() > 44).unwrap_or(false) {
+        return Ok(file);
+    }
+    // written under another name and renamed, so a player never opens half a file
+    let part = dir.join(format!("{}-{}-{}.{}.part", name, cue.file_tag(), volume, std::process::id()));
+    std::fs::write(&part, render(name, cue, volume))?;
+    std::fs::rename(&part, &file).or_else(|e| if file.is_file() { let _ = std::fs::remove_file(&part); Ok(()) } else { Err(e) })?;
+    Ok(file)
 }
 
 fn play_unmuted(s: &Settings, cue: Cue) {
     let source = resolve(s);
     let volume = s.sound_volume.min(100);
-    let _ = std::thread::Builder::new().name("wp-sound".into()).spawn(move || match source {
+    let spawned = std::thread::Builder::new().name("wp-sound".into()).spawn(move || match source {
         Source::File(p) | Source::System(p) => play_file(&p, volume),
-        Source::Synth(name) => {
-            let dir = std::env::temp_dir().join("waitplay-sounds");
-            let _ = std::fs::create_dir_all(&dir);
-            let file = dir.join(format!("{}-{}-{}.wav", name, cue.file_tag(), volume));
-            if !file.is_file() && std::fs::write(&file, render(&name, cue, volume)).is_err() {
-                return;
-            }
+        Source::Synth(name) => match synth_file(&name, cue, volume) {
             // the volume is already in the samples
-            play_file(&file, 100)
-        }
+            Ok(file) => play_file(&file, 100),
+            Err(e) => crate::wp_warn!("sound: could not write the {} sound for {:?}: {}", name, cue, e),
+        },
     });
+    if let Err(e) = spawned {
+        crate::wp_warn!("sound: could not start the sound thread: {}", e);
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn play_file(path: &Path, volume: u32) {
-    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg(format!("{:.2}", volume as f32 / 100.0)).arg(path).status();
+    match std::process::Command::new("/usr/bin/afplay").arg("-v").arg(format!("{:.2}", volume as f32 / 100.0)).arg(path).status() {
+        Ok(st) if st.success() => {}
+        Ok(st) => crate::wp_warn!("sound: afplay failed ({}) for {}", st, path.display()),
+        Err(e) => crate::wp_warn!("sound: afplay could not start: {}", e),
+    }
+}
+
+/// Plays a WAV file to the end on the default output device, inside this process (winmm). False when the system refused it: no
+/// output device, a file that is not PCM WAV, ...
+#[cfg(windows)]
+pub fn play_wav_blocking(path: &Path) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT, SND_SYNC};
+    // SAFETY: the string outlives the call; no module handle is involved with SND_FILENAME.
+    unsafe { PlaySoundW(&HSTRING::from(path.as_os_str()), None, SND_FILENAME | SND_SYNC | SND_NODEFAULT).as_bool() }
+}
+
+/// Master volume (0 to 1) and mute of the default playback device: the two things that make a sound that played fine inaudible.
+#[cfg(windows)]
+pub fn output_state() -> Option<(f32, bool)> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    // SAFETY: plain COM calls on this thread; every interface is owned and released by the wrappers. An already-initialized thread
+    // (S_FALSE, or another apartment model) is fine for these calls, so the result of the initialization is not needed.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+        Some((volume.GetMasterVolumeLevelScalar().ok()?, volume.GetMute().ok()?.as_bool()))
+    }
+}
+
+/// Writes to the log, on each change, that Windows itself is muted or at zero: such a sound is "played" but cannot be heard.
+#[cfg(windows)]
+fn note_output_state() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    let Some((level, muted)) = output_state() else { return };
+    let now = if muted { 2 } else if level < 0.01 { 3 } else { 1 };
+    if LAST.swap(now, Ordering::Relaxed) != now {
+        match now {
+            2 => crate::wp_warn!("sound: the Windows output device is muted (volume {:.0}%): Vibe Play sounds play but cannot be heard", level * 100.0),
+            3 => crate::wp_warn!("sound: the Windows output volume is 0: Vibe Play sounds play but cannot be heard"),
+            _ => crate::wp_info!("sound: the Windows output device is audible (volume {:.0}%)", level * 100.0),
+        }
+    }
 }
 
 #[cfg(windows)]
 fn play_file(path: &Path, _volume: u32) {
     use std::os::windows::process::CommandExt;
-    // only WAV plays through SoundPlayer; the settings page offers other formats on a Mac only
+    // only WAV plays on Windows; the settings page offers other formats on a Mac only
     if path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("wav") {
+        crate::wp_warn!("sound: {} is not a WAV file, which is all that plays on Windows", path.display());
         return;
     }
+    note_output_state();
+    if play_wav_blocking(path) {
+        return;
+    }
+    crate::wp_warn!("sound: the system sound player refused {}; trying PowerShell", path.display());
     let script = format!("(New-Object Media.SoundPlayer '{}').PlaySync()", path.display().to_string().replace('\'', "''"));
-    let _ = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]).creation_flags(0x0800_0000).status();
+    match std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]).creation_flags(0x0800_0000).output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => crate::wp_warn!("sound: PowerShell could not play {} ({}): {}", path.display(), o.status, String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => crate::wp_warn!("sound: PowerShell could not start: {}", e),
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -256,7 +393,7 @@ mod tests {
     #[test]
     fn every_sound_and_cue_renders_a_valid_wav_of_sensible_length() {
         for name in SOUND_NAMES.iter().chain(["unknown"].iter()) {
-            for cue in [Cue::Completed, Cue::AllDone, Cue::Started, Cue::Opened, Cue::Error] {
+            for cue in [Cue::Completed, Cue::AllDone, Cue::Started, Cue::Opened, Cue::Error, Cue::Waiting] {
                 let w = render(name, cue, 70);
                 assert_eq!(&w[..4], b"RIFF");
                 assert_eq!(&w[8..16], b"WAVEfmt ");
@@ -267,6 +404,56 @@ mod tests {
                 assert!(w[44..].chunks(2).any(|c| i16::from_le_bytes([c[0], c[1]]).abs() > 500), "{name} {cue:?} is silent");
             }
         }
+    }
+
+    #[test]
+    fn the_waiting_sound_is_its_own_and_follows_the_volume() {
+        for name in SOUND_NAMES.iter() {
+            let wait = render(name, Cue::Waiting, 70);
+            for other in [Cue::Completed, Cue::AllDone, Cue::Started, Cue::Opened, Cue::Error] {
+                assert_ne!(wait, render(name, other, 70), "{name}: waiting sounds like {other:?}");
+            }
+        }
+        let peak = |v: u32| render("chime", Cue::Waiting, v)[44..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]]).abs()).max().unwrap_or(0);
+        assert!(peak(100) > peak(40) && peak(40) > peak(10));
+        assert_eq!(cue_named("waiting"), Cue::Waiting);
+        assert_eq!(cue_named("allDone"), Cue::AllDone);
+        assert_eq!(cue_named("whatever"), Cue::Completed);
+    }
+
+    #[test]
+    fn an_approval_sound_is_not_swallowed_by_a_finish_sound_just_before_it() {
+        let mut t = Throttle::default();
+        assert!(t.allow(Cue::Completed, 10_000));
+        assert!(t.allow(Cue::Waiting, 10_300), "waiting is held back only by waiting");
+        assert!(!t.allow(Cue::Completed, 10_900), "a finish sound right after the approval sound waits its turn");
+        assert!(!t.allow(Cue::Waiting, 11_200), "the same waiting twice within 1.5 s plays once");
+        assert!(t.allow(Cue::Waiting, 11_800));
+        assert!(t.allow(Cue::Completed, 13_400));
+    }
+
+    /// Plays one sound per cue through winmm on this machine, which makes noise: run it by hand (`--ignored`) on a PC with speakers.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn every_cue_plays_through_winmm() {
+        let dir = std::env::temp_dir().join(format!("wp-winmm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for cue in [Cue::Waiting, Cue::Completed, Cue::Error] {
+            let f = dir.join(format!("{:?}.wav", cue));
+            std::fs::write(&f, render("chime", cue, 40)).unwrap();
+            assert!(play_wav_blocking(&f), "PlaySoundW refused {cue:?}");
+        }
+        assert!(!play_wav_blocking(&dir.join("missing.wav")), "a missing file is reported, not played");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn reports_the_default_output_device() {
+        let (level, muted) = output_state().expect("no default playback device");
+        eprintln!("output device: volume {:.0}% muted {}", level * 100.0, muted);
     }
 
     #[test]

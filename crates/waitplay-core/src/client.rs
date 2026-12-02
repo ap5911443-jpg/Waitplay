@@ -6,13 +6,14 @@ use crate::token;
 use std::time::Duration;
 
 /// What the user chose besides allow / deny: for a question the option picked (`answer`) or the answers to every question
-/// (`answers`: question text to answer), for a plain permission one of Claude's own suggested rules (`suggestion`: its index), and for a
-/// denial whether the agent should stop altogether (`interrupt`).
+/// (`answers`: question text to answer), for a plain permission one of Claude's own suggested rules (`suggestion`: its index) or one of
+/// the grants the request offered (`grant`: "always" or "bypass"), and for a denial whether the agent should stop altogether (`interrupt`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub answer: Option<String>,
     pub answers: Vec<(String, String)>,
     pub suggestion: Option<usize>,
+    pub grant: Option<String>,
     pub interrupt: bool,
 }
 
@@ -23,6 +24,7 @@ pub struct PermissionDecision {
     pub answer: Option<String>,
     pub answers: Vec<(String, String)>,
     pub suggestion: Option<usize>,
+    pub grant: Option<String>,
     pub interrupt: bool,
 }
 
@@ -100,6 +102,7 @@ impl BridgeClient {
             answer: v.get("answer").and_then(|a| a.as_str()).map(str::to_string),
             answers,
             suggestion: v.get("suggestion").and_then(|s| s.as_u64()).map(|s| s as usize),
+            grant: v.get("grant").and_then(|g| g.as_str()).map(str::to_string),
             interrupt: v.get("interrupt").and_then(|i| i.as_bool()).unwrap_or(false),
         })
     }
@@ -117,7 +120,7 @@ impl BridgeClient {
     /// POST /permissions/:id/decision with everything the user chose (see [`Choice`]).
     pub fn post_permission_choice(&self, id: &str, behavior: &str, choice: &Choice) -> Result<(), String> {
         let answers: serde_json::Map<String, serde_json::Value> = choice.answers.iter().map(|(q, a)| (q.clone(), serde_json::Value::String(a.clone()))).collect();
-        let body = serde_json::json!({ "behavior": behavior, "answer": choice.answer, "answers": answers, "suggestion": choice.suggestion, "interrupt": choice.interrupt });
+        let body = serde_json::json!({ "behavior": behavior, "answer": choice.answer, "answers": answers, "suggestion": choice.suggestion, "grant": choice.grant, "interrupt": choice.interrupt });
         Self::agent(Duration::from_millis(1500))
             .post(&self.url(&format!("/permissions/{}/decision", id)))
             .set("Content-Type", "application/json")

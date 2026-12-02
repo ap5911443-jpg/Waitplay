@@ -104,6 +104,10 @@ enum Ev {
     Reply(String, bool),
     /// A jump that could not place the session exactly, with what the island says about it: (toast kind, title, text).
     JumpNotice(&'static str, String, String),
+    /// What looking at an IDE window found for a waiting session: (session id, its permission prompt when one is readable).
+    Probed(String, Option<crate::ide_approve::Prompt>),
+    /// A choice pressed inside the IDE: (session id, outcome).
+    Approved(String, Result<(), String>),
 }
 
 /// The shell's spring (stiffness 200, damping 26) as the step response the page's CSS easing uses: progress at 22 equal steps.
@@ -438,9 +442,13 @@ struct App {
     tracker: island::Tracker,
     /// The island's sessions, requests and open / close rules (see `island_adapter`).
     island: island_adapter::Host,
+    /// The approvals that happen inside the agent's own app (Antigravity's prompt, see `ide_approve`).
+    external: crate::ide_approve::Tracker,
     /// Timings of finished work for the Insights page (local only).
     recorder: insights::Recorder,
-    last_sound_ms: i64,
+    throttle: sound::Throttle,
+    /// When a new approval request or question last asked for the attention sound.
+    last_request_cue_ms: i64,
     // after both windows: the webviews must drop before the browser profile they run in
     context: WebContext,
 }
@@ -498,8 +506,10 @@ impl App {
             pointer_in_window: false,
             tracker: island::Tracker::new(),
             island: island_adapter::Host::new(crate::jump::Os::Windows),
+            external: crate::ide_approve::Tracker::new(),
             recorder: insights::Recorder::new(),
-            last_sound_ms: 0,
+            throttle: sound::Throttle::default(),
+            last_request_cue_ms: i64::MIN / 2,
             context: WebContext::new(Some(dir)),
         }
     }
@@ -790,6 +800,9 @@ impl App {
             self.render();
             if new {
                 wp_info!("permission request from the agent: showing it in the island");
+                let now = now_ms();
+                self.last_request_cue_ms = now;
+                self.play_for(island::Cues { waiting: true, ..island::Cues::default() }, now);
             }
         }
     }
@@ -825,6 +838,7 @@ impl App {
             }
         }
         self.observe_sessions();
+        self.sync_external();
         self.render();
     }
 
@@ -838,7 +852,11 @@ impl App {
         let ne = self.settings.notification_events;
         self.tracker.allowed = island::Allowed { started: ne.started, waiting: ne.waiting, done: ne.done, error: ne.error, ready: ne.ready };
         self.tracker.quiet = App::quiet_sessions(self.settings.suppress_frontmost_notifications, self.island.handles());
-        let cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
+        let mut cues = self.tracker.observe(now, &sessions, &ctx, self.settings.notification_secs, self.settings.notifications);
+        // the approval card that raised its own sound a moment ago already said "needs you" for this session
+        if cues.waiting && now - self.last_request_cue_ms < 6_000 {
+            cues.waiting = false;
+        }
         if cues.any() {
             self.play_for(cues, now);
         }
@@ -865,10 +883,13 @@ impl App {
         }
     }
 
-    /// One sound per group of events, chosen by priority, never closer than 1.5 s to the previous one.
+    /// One sound per group of events, chosen by priority (a request for the user first, then error, finish, start), never closer than
+    /// 1.5 s to the previous one; a request for the user is held back only by an earlier request for the user.
     fn play_for(&mut self, c: island::Cues, now: i64) {
         let e = self.settings.sound_events;
-        let cue = if c.error && e.error {
+        let cue = if c.waiting && e.waiting {
+            Some(sound::Cue::Waiting)
+        } else if c.error && e.error {
             Some(sound::Cue::Error)
         } else if c.all_done && e.all_done {
             Some(sound::Cue::AllDone)
@@ -882,8 +903,7 @@ impl App {
             None
         };
         if let Some(cue) = cue {
-            if now - self.last_sound_ms >= 1_500 {
-                self.last_sound_ms = now;
+            if self.throttle.allow(cue, now) {
                 sound::play(&self.settings, cue);
             }
         }
@@ -940,7 +960,8 @@ impl App {
 
     fn widget_state(&mut self, st: Status, title: &str, detail: &str) -> Value {
         self.configure_island();
-        let isl = self.island.state_json(now_ms(), &usage::view(), self.settings.show_codex_usage);
+        let mut isl = self.island.state_json(now_ms(), &usage::view(), self.settings.show_codex_usage);
+        island_adapter::apply_external(&mut isl, &self.external.rows());
         let key = self.settings.preferred_platform.as_str();
         let view = &self.rt.view;
         let lead = view.agents.iter().find(|a| a.activity == status::Activity::Working).or_else(|| view.agents.iter().find(|a| a.activity != status::Activity::Idle));
@@ -1779,6 +1800,73 @@ impl App {
         }
     }
 
+    /// The Antigravity sessions waiting for the user are looked at in their IDE window (off the UI thread): what the prompt offers
+    /// becomes the choices of their row (see `ide_approve`). Only while approving from the island is on.
+    fn sync_external(&mut self) {
+        let now = now_ms();
+        let waiting: Vec<(String, String, String)> = if self.settings.approve_from_notch {
+            self.rt
+                .view
+                .sessions
+                .iter()
+                .filter(|r| r.agent_id == crate::ide_approve::AGENT && r.act == Act::Waiting)
+                .map(|r| (r.id.clone(), self.island.handle(&r.id).map(|h| h.cwd.clone()).unwrap_or_default(), r.prompt.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let list: Vec<crate::ide_approve::Waiting> = waiting.iter().map(|(id, cwd, prompt)| crate::ide_approve::Waiting { id, cwd, prompt }).collect();
+        for job in self.external.sync(now, &list) {
+            let proxy = self.proxy.clone();
+            let spawned = std::thread::Builder::new().name("wp-ide-look".into()).spawn({
+                let job = job.clone();
+                move || {
+                    let prompt = crate::ide_approve::probe(&job.cwd);
+                    let _ = proxy.send_event(Ev::Probed(job.id, prompt));
+                }
+            });
+            if spawned.is_err() {
+                self.external.on_probe(&job.id, now, None);
+            }
+        }
+    }
+
+    fn on_probed(&mut self, id: &str, prompt: Option<crate::ide_approve::Prompt>) {
+        self.external.on_probe(id, now_ms(), prompt);
+        self.render();
+    }
+
+    /// A button of an approval that happens inside another app (the IDE rows of the island). `open` only brings the IDE forward; the
+    /// others press the prompt's own buttons on a worker thread and the row shows the outcome.
+    fn external_approve(&mut self, id: &str, choice: &str) {
+        if choice == crate::ide_approve::OPEN {
+            self.island.coord.dismiss_for_jump();
+            self.focus_session(id);
+            return;
+        }
+        let Some(job) = self.external.begin(id, choice) else { return };
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new().name("wp-ide-approve".into()).spawn({
+            let job = job.clone();
+            move || {
+                let result = crate::ide_approve::approve(&job.cwd, &job.choice);
+                let _ = proxy.send_event(Ev::Approved(job.id, result));
+            }
+        });
+        if spawned.is_err() {
+            self.external.finish(&job.id, now_ms(), Err("Could not start the approval".into()));
+        }
+    }
+
+    fn on_approved(&mut self, id: &str, result: Result<(), String>) {
+        match &result {
+            Ok(()) => wp_info!("approved {} inside its IDE", id),
+            Err(why) => wp_warn!("approval of {} inside its IDE failed: {}", id, why),
+        }
+        self.external.finish(id, now_ms(), result);
+        self.render();
+    }
+
     fn open_entertainment(&mut self) {
         if self.account_gate() {
             return;
@@ -1837,7 +1925,7 @@ impl App {
         };
         self.clear_problem("custom-sound");
         self.apply_settings_patch(&json!({ "soundCustomFile": name, "soundName": "custom" }), target);
-        sound::preview(&self.settings);
+        sound::preview(&self.settings, sound::Cue::Completed);
     }
 
     fn send_insights(&self, range: &str, tz_min: i64) {
@@ -2190,7 +2278,7 @@ impl App {
                     let _ = w.webview.evaluate_script(&format!("window.wpRecent&&wpRecent({})", summary));
                 }
             }
-            "previewSound" => sound::preview(&self.settings),
+            "previewSound" => sound::preview(&self.settings, sound::cue_named(&str_of("cue"))),
             "chooseSound" => self.choose_sound(),
             "islandDebug" => {
                 self.configure_island();
@@ -2226,7 +2314,8 @@ impl App {
 
     fn on_widget_ipc(&mut self, body: &str, target: &EventLoopWindowTarget<Ev>) {
         let Ok(v) = serde_json::from_str::<Value>(body) else { return };
-        match v.get("t").and_then(Value::as_str).unwrap_or("") {
+        // the page names its message `t`; `type` is accepted too (the external approval of the IDE rows)
+        match v.get("t").or_else(|| v.get("type")).and_then(Value::as_str).unwrap_or("") {
             "ready" => {
                 self.last_widget_state = None;
                 // test-only, and only in the separate `--features test-hooks` build the smoke test uses for its screenshots (it
@@ -2317,6 +2406,11 @@ impl App {
             "sendText" => {
                 let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 self.send_text(&text("id"), &text("text"));
+            }
+            "externalApprove" => {
+                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let session = if v.get("session").is_some() { text("session") } else { text("id") };
+                self.external_approve(&session, &text("choice"));
             }
             other => wp_warn!("widget page sent an unknown message {:?}", other),
         }
@@ -2687,6 +2781,8 @@ pub fn run() -> Result<(), String> {
             Event::UserEvent(Ev::Update(f)) => app.on_update(f),
             Event::UserEvent(Ev::Reply(id, ok)) => app.on_reply(&id, ok),
             Event::UserEvent(Ev::JumpNotice(kind, title, body)) => app.on_jump_notice(kind, title, body),
+            Event::UserEvent(Ev::Probed(id, prompt)) => app.on_probed(&id, prompt),
+            Event::UserEvent(Ev::Approved(id, result)) => app.on_approved(&id, result),
             Event::UserEvent(Ev::Ipc(Target::Settings, body)) => app.on_settings_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Widget, body)) => app.on_widget_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Account, body)) => app.on_account_ipc(&body),

@@ -1096,11 +1096,12 @@ function paneSessions() {
 
 /* sounds and notifications */
 const SOUND_LABELS = [["gentle", "Gentle success tone"], ["soft", "Soft notification"], ["chime", "Minimal digital chime"], ["retro", "Retro computer"], ["futuristic", "Futuristic completion"], ["classic", IS_MAC ? "Classic Mac alert" : "Classic alert"]];
-const SOUND_EVENTS = [["completed", "An agent finishes", "Several finishing together play once."], ["allDone", "Every agent has finished", "Replaces the finish sound for the last one."], ["started", "An agent starts", null], ["error", "An agent hits an error", null], ["opened", "Entertainment opens", null]];
+const SOUND_EVENTS = [["waiting", "An agent needs you", "A permission request, a question or a prompt that waits for your answer."], ["completed", "An agent finishes", "Several finishing together play once."], ["allDone", "Every agent has finished", "Replaces the finish sound for the last one."], ["started", "An agent starts", null], ["error", "An agent hits an error", null], ["opened", "Entertainment opens", null]];
 function eventRow(key, title, desc) {
   const sw = switchBtn(title, () => settings().soundEvents[key], v => set({ soundEvents: { [key]: v } }));
+  const play = h("button", { class: "btn", type: "button", onclick: () => send({ t: "previewSound", cue: key }) }, "Preview");
   reg(sw.update);
-  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), sw.el);
+  return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, title), desc && h("div", { class: "rdesc" }, desc)), play, sw.el);
 }
 /* which events may show a notification (on top of "Show notifications") */
 const NOTIF_EVENTS = [["started", "An agent starts", null], ["waiting", "An agent needs you", "A permission request, a question or a prompt that waits for your answer."], ["done", "An agent finishes", "One agent finishing, and every agent having finished."], ["error", "An agent hits an error", null], ["ready", "Entertainment is ready", "When you open it by hand and no agent is working."]];
@@ -1124,7 +1125,7 @@ function paneSounds() {
   const chooseBtn = h("button", { class: "btn", type: "button", onclick: () => send({ t: "chooseSound" }) }, "Choose file\u2026");
   const removeBtn = h("button", { class: "btn", type: "button", onclick: () => send({ t: "removeSound" }) }, "Remove");
   const preview = h("button", { class: "btn", type: "button", onclick: () => send({ t: "previewSound" }) }, "Preview");
-  const reset = h("button", { class: "btn", type: "button", onclick: () => { send({ t: "removeSound" }); set({ soundName: "gentle", soundVolume: 70, soundMuted: false, soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false } }); } }, "Restore defaults");
+  const reset = h("button", { class: "btn", type: "button", onclick: () => { send({ t: "removeSound" }); set({ soundName: "gentle", soundVolume: 70, soundMuted: false, soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false, waiting: true } }); } }, "Restore defaults");
   reg(() => {
     const cf = runtime().customSound || settings().soundCustomFile || "";
     const opts = SOUND_LABELS.concat(cf ? [["custom", "Your sound"]] : []);
@@ -1151,7 +1152,7 @@ function paneSounds() {
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Volume"), vol, volTxt),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Sound"), pick, preview),
       h("div", { class: "row" }, h("div", { class: "grow" }, custom), chooseBtn, removeBtn),
-      h("div", { class: "row" }, h("div", { class: "grow rdesc" }, "Back to the gentle tone, 70% volume and finish-only sounds."), reset))),
+      h("div", { class: "row" }, h("div", { class: "grow rdesc" }, "Back to the gentle tone, 70% volume, and sounds for finishing and for an agent that needs you."), reset))),
     section("Play a sound when", group(SOUND_EVENTS.map(([k, t, d]) => eventRow(k, t, d)))));
 }
 
@@ -1822,7 +1823,7 @@ if (!window.ipc) {
       launchAtLogin: true, autoStartAutomation: false, showWidget: true, showDockIcon: false, appearance: "system",
       widgetPosition: "bottom-right", widgetCompact: false, widgetShowStatus: true, language: "system", widgetDisplay: "auto", widgetDisplayTitle: "",
       notifications: true, notificationSecs: 5, approveFromNotch: true, soundMuted: false, soundVolume: 70, soundName: "gentle", soundCustomFile: "",
-      soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false },
+      soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false, waiting: true },
       mascot: true, mascotIntensity: "subtle", mascotIdle: true, mascotPointer: true, reduceMotion: false,
       autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true, claudeLiveUsage: true,
       notificationEvents: { started: true, waiting: true, done: true, error: true, ready: true },

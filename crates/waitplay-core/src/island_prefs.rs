@@ -53,6 +53,10 @@ pref_enum!(
     /// How the island grows into its opened shape and folds back.
     OpenAnimation { Spring => "spring", Smooth => "smooth", Bouncy => "bouncy", Fade => "fade", Instant => "instant" } default Spring);
 pref_enum!(
+    /// How what the island shows gives way to what comes next (closed, list, a request's card): the old content blurs out and the new one
+    /// blurs in (`blur`, as Open Island does), slides, fades, or just changes.
+    CardTransition { Blur => "blur", Slide => "slide", Fade => "fade", None => "none" } default Blur);
+pref_enum!(
     /// The light the island casts around itself while an agent works or waits.
     Glow { Off => "off", Subtle => "subtle", Vivid => "vivid" } default Subtle);
 
@@ -92,6 +96,8 @@ pub struct Appearance {
     pub activity_waiting: Activity,
     pub glow: Glow,
     pub open_animation: OpenAnimation,
+    /// How the content of the island changes when it goes from the closed island to the list, to a request's card and back.
+    pub card_transition: CardTransition,
     /// Percent of the normal speed of every motion of the island ([`SPEED_MIN`]..=[`SPEED_MAX`]).
     pub animation_speed: u16,
     /// Row effects: the running dot pulses, a shimmer sweeps the working row, a row that needs the user breathes, a finished row flashes,
@@ -121,6 +127,7 @@ impl Default for Appearance {
             activity_waiting: Activity::default(),
             glow: Glow::default(),
             open_animation: OpenAnimation::default(),
+            card_transition: CardTransition::default(),
             animation_speed: 100,
             dot_pulse: true,
             row_shimmer: false,
@@ -180,6 +187,7 @@ impl Appearance {
         choice!("activityWaiting", Activity, self.activity_waiting);
         choice!("glow", Glow, self.glow);
         choice!("openAnimation", OpenAnimation, self.open_animation);
+        choice!("cardTransition", CardTransition, self.card_transition);
         boolean!("dotPulse", self.dot_pulse);
         boolean!("rowShimmer", self.row_shimmer);
         boolean!("needsGlow", self.needs_glow);
@@ -337,6 +345,19 @@ mod tests {
     }
 
     #[test]
+    fn the_card_transition_defaults_to_the_blur_morph_and_is_chosen_per_profile() {
+        let mut p = IslandPrefs::default();
+        assert_eq!((p.notch.card_transition, p.pill.card_transition), (CardTransition::Blur, CardTransition::Blur));
+        assert!(p.apply_patch(&json!({"notch": {"cardTransition": "slide"}, "pill": {"cardTransition": "none"}})).is_empty());
+        assert_eq!((p.notch.card_transition, p.pill.card_transition), (CardTransition::Slide, CardTransition::None));
+        assert_eq!(p.apply_patch(&json!({"notch": {"cardTransition": "Blur"}})), ["island.notch.cardTransition"]);
+        assert_eq!(p.notch.card_transition, CardTransition::Slide, "an unknown value keeps the old one");
+        for (name, t) in [("blur", CardTransition::Blur), ("slide", CardTransition::Slide), ("fade", CardTransition::Fade), ("none", CardTransition::None)] {
+            assert_eq!((CardTransition::parse(name), t.as_str()), (Some(t), name));
+        }
+    }
+
+    #[test]
     fn an_unknown_animation_value_is_rejected_and_keeps_the_old_one() {
         let mut p = IslandPrefs::default();
         let mut r = p.apply_patch(&json!({"notch": {"activityIdle": "fireworks", "glow": 3, "openAnimation": "Spring", "animationSpeed": 20, "dotPulse": "no", "rowStagger": true}, "pill": {"animationSpeed": 201}}));
@@ -350,7 +371,7 @@ mod tests {
     #[test]
     fn the_animation_choices_serialize_under_their_page_names() {
         let v = serde_json::to_value(IslandPrefs::default()).unwrap();
-        for key in ["activityIdle", "activityRunning", "activityWaiting", "glow", "openAnimation", "animationSpeed", "dotPulse", "rowShimmer", "needsGlow", "completionFlash", "rowStagger", "tickNumbers"] {
+        for key in ["activityIdle", "activityRunning", "activityWaiting", "glow", "openAnimation", "cardTransition", "animationSpeed", "dotPulse", "rowShimmer", "needsGlow", "completionFlash", "rowStagger", "tickNumbers"] {
             assert!(v["notch"].get(key).is_some() && v["pill"].get(key).is_some(), "{key}");
         }
         assert_eq!((v["notch"]["activityRunning"].as_str(), v["notch"]["glow"].as_str(), v["pill"]["animationSpeed"].as_u64()), (Some("none"), Some("subtle"), Some(100)));

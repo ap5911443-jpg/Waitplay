@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use waitplay_core::client::Choice;
 use waitplay_core::island_model::{
-    self as model, GridTracker, IslandSession, PermissionCard, Phase, QuestionCard, QuestionItem, QuestionOption, RowPresentation, Subagent, Task, TaskStatus, Tool,
+    self as model, GrantOffer, GridTracker, IslandSession, PermissionCard, Phase, QuestionCard, QuestionItem, QuestionOption, RowPresentation, Subagent, Task, TaskStatus, Tool,
 };
 use waitplay_core::island_geometry::ACTIVITY_WIDTH;
 use waitplay_core::island_prefs::{Activity, Appearance, IslandPrefs, UsageDisplay};
@@ -59,6 +59,9 @@ pub struct Pending {
     pub question: Option<QuestionCard>,
     /// The agent's own "always allow" proposals (a plain permission only).
     pub suggestions: Vec<String>,
+    /// What the agent can do beyond allow and deny (`always`, `bypass`) and a picture of the call, as the hook sent them.
+    pub grants: Vec<GrantOffer>,
+    pub preview: Option<Value>,
 }
 
 /// The questions of a request body: every question needs a text and at least one option. A request with a question that does not fit
@@ -120,7 +123,16 @@ fn pending_from(p: &Value) -> Option<Pending> {
     } else {
         p.get("suggestions").and_then(Value::as_array).map(|s| s.iter().filter_map(Value::as_str).map(|s| s.chars().take(120).collect::<String>()).filter(|s| !s.trim().is_empty()).take(4).collect()).unwrap_or_default()
     };
-    Some(Pending { id, session_id: text(p, "sessionId", 128), agent, tool: text(p, "tool", 40), summary: text(p, "summary", 300), question, suggestions })
+    let grants: Vec<GrantOffer> = if question.is_some() {
+        Vec::new()
+    } else {
+        p.get("grants")
+            .and_then(Value::as_array)
+            .map(|l| l.iter().filter_map(|g| Some(GrantOffer { id: opt_text(g, "id", 16)?, label: text(g, "label", 160), suggestion: g.get("suggestion").and_then(Value::as_u64).map(|n| n as usize) })).filter(|g| g.id == "always" || g.id == "bypass").take(2).collect())
+            .unwrap_or_default()
+    };
+    let preview = if question.is_some() { None } else { p.get("preview").filter(|v| v.get("kind").is_some_and(Value::is_string)).cloned() };
+    Some(Pending { id, session_id: text(p, "sessionId", 128), agent, tool: text(p, "tool", 40), summary: text(p, "summary", 300), question, suggestions, grants, preview })
 }
 
 /// The pending requests of `GET /permissions`; empty when the body is anything else.
@@ -138,6 +150,8 @@ impl Pending {
             affected_path: String::new(),
             tool_name: (!self.tool.is_empty()).then(|| self.tool.clone()),
             suggestions: self.suggestions.clone(),
+            grants: self.grants.clone(),
+            preview: self.preview.clone(),
             primary_title: if plan { "Approve plan" } else { "Allow" }.into(),
             secondary_title: if plan { "Keep planning" } else { "Deny" }.into(),
         }
@@ -510,6 +524,7 @@ fn demo_scenario(sc: Scenario, now: i64) -> (Vec<IslandSession>, Option<String>)
                 suggestions: Vec::new(),
                 primary_title: "Allow".into(),
                 secondary_title: "Deny".into(),
+                ..Default::default()
             });
             s.current_tool = Some("exec_command".into());
             s.command_preview = Some("head -5000 /Users/wangruobing/Personal/claude-research/extracts/claude-bun-2.1.81-v3/islands/000_cli.js.txt".into());
@@ -840,7 +855,7 @@ impl Host {
                 }
                 None
             }
-            "approval" => self.on_approval(&str_of("id"), &str_of("action"), v.get("index").and_then(Value::as_u64).map(|n| n as usize), now),
+            "approval" => self.on_approval(&str_of("id"), &str_of("action"), v.get("index").and_then(Value::as_u64).map(|n| n as usize), &str_of("grant"), now),
             "qform" => self.on_qform(v, now),
             "debug" => {
                 if self.prefs.debug_tools {
@@ -852,7 +867,8 @@ impl Host {
         }
     }
 
-    fn on_approval(&mut self, request: &str, action: &str, index: Option<usize>, now: i64) -> Option<Decision> {
+    /// `grant`: for a "grant" action, the name of the grant the card's button stands for (`always`, `bypass`).
+    fn on_approval(&mut self, request: &str, action: &str, index: Option<usize>, grant: &str, now: i64) -> Option<Decision> {
         let session = self.sessions().iter().find(|s| s.permission.as_ref().is_some_and(|p| p.id == request))?.clone();
         let demo = session.demo;
         let (behavior, choice) = if action == "ask" {
@@ -861,11 +877,12 @@ impl Host {
             let approval = match action {
                 "allow" => Approval::AllowOnce,
                 "always" => Approval::AlwaysAllow(index?),
+                "grant" => Approval::grant_named(grant)?,
                 "stop" => Approval::DenyAndStop,
                 _ => Approval::Deny,
             };
             let (behavior, suggestion, interrupt) = approval.decision();
-            (behavior, Choice { suggestion, interrupt, ..Default::default() })
+            (behavior, Choice { suggestion, grant: approval.grant().map(str::to_string), interrupt, ..Default::default() })
         };
         let d = Decision { request: request.to_string(), session: session.id, behavior, choice, demo };
         self.resolve(&d, now);
@@ -1051,10 +1068,52 @@ fn activity_json(app: &Appearance, mode: &str) -> Value {
     }
 }
 
+/// Puts the approvals that happen inside another app (`ide_approve`) on the island state `isl` (`state_json`): the row of a session in
+/// `ext` (session id -> `external`, `externalError`) gets them, and so does the card that shows that row.
+pub fn apply_external(isl: &mut Value, ext: &HashMap<String, (Value, Option<String>)>) {
+    if ext.is_empty() {
+        return;
+    }
+    let put = |row: &mut Value| {
+        let Some((external, error)) = row.get("id").and_then(Value::as_str).and_then(|id| ext.get(id)) else { return };
+        row["external"] = external.clone();
+        if let Some(e) = error {
+            row["externalError"] = json!(e);
+        }
+    };
+    if let Some(rows) = isl.get_mut("rows").and_then(Value::as_array_mut) {
+        rows.iter_mut().for_each(&put);
+    }
+    if let Some(card) = isl.get_mut("cardRow").filter(|c| c.is_object()) {
+        put(card);
+    }
+}
+
+#[cfg(test)]
+mod external_tests {
+    use super::*;
+
+    #[test]
+    fn the_row_and_the_card_of_a_session_carry_its_external_approval() {
+        let mut isl = json!({ "rows": [{ "id": "a" }, { "id": "b" }], "cardRow": { "id": "a" } });
+        let ext = HashMap::from([("a".to_string(), (json!({ "app": "Antigravity", "choices": [] }), Some("still there".to_string())))]);
+        apply_external(&mut isl, &ext);
+        assert_eq!(isl["rows"][0]["external"]["app"], "Antigravity");
+        assert_eq!(isl["rows"][0]["externalError"], "still there");
+        assert_eq!(isl["cardRow"]["external"]["app"], "Antigravity");
+        assert!(isl["rows"][1].get("external").is_none() && isl["rows"][1].get("externalError").is_none());
+        // no card, no rows, nothing to add: the state stays as it is
+        let mut none = json!({ "rows": [], "cardRow": null });
+        apply_external(&mut none, &ext);
+        assert_eq!(none, json!({ "rows": [], "cardRow": null }));
+    }
+}
+
 /// The island's animation choices as the page reads them (`S.island.fx`): the speed is a factor, the rest are the preference names.
 fn fx_json(app: &Appearance) -> Value {
     json!({
         "open": app.open_animation.as_str(),
+        "card": app.card_transition.as_str(),
         "speed": f64::from(app.animation_speed) / 100.0,
         "glow": app.glow.as_str(),
         "dotPulse": app.dot_pulse,
@@ -1273,6 +1332,54 @@ mod tests {
         assert_eq!(d.behavior, "ask");
     }
 
+    fn rich_body(session: &str) -> String {
+        format!(
+            r#"{{"permissions":[{{"id":"p-1","sessionId":"{session}","agent":"claude-code","tool":"Edit","summary":"/w/a.rs","kind":"permission","suggestions":["Yes, always allow Edit for this session"],
+            "grants":[{{"id":"always","label":"Yes, always allow Edit for this session","suggestion":0}},{{"id":"bypass","label":"Allow, and stop asking"}},{{"id":"root","label":"x"}}],
+            "preview":{{"kind":"diff","files":[{{"path":"/w/a.rs","name":"a.rs","adds":1,"dels":1,"isNew":false,"more":0,"lines":[{{"t":"-","n":3,"s":"old"}},{{"t":"+","n":3,"s":"new"}}]}}],"moreFiles":0}}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn a_request_carries_its_grants_and_the_picture_of_the_call_to_the_card() {
+        let list = parse_pending(&rich_body("c1"));
+        assert_eq!(list[0].grants.iter().map(|g| (g.id.as_str(), g.suggestion)).collect::<Vec<_>>(), [("always", Some(0)), ("bypass", None)], "only the grants the island knows");
+        let mut h = host();
+        h.set_sessions(Some(&sessions_body(&waiting("c1"))), NOW, &quiet_none);
+        h.set_pending(list, NOW + 1, &quiet_none);
+        let st = h.state_json(NOW + 2, &Value::Null, true);
+        let d = &st["cardRow"]["detail"];
+        assert_eq!((d["view"]["kind"].as_str(), d["view"]["files"][0]["lines"][1]["s"].as_str()), (Some("diff"), Some("new")));
+        assert_eq!((d["grants"][0]["id"].as_str(), d["grants"][1]["id"].as_str(), d["grants"].as_array().map(Vec::len)), (Some("always"), Some("bypass"), Some(2)));
+        // a question has neither, a request without them (an older hook) has none
+        let q = parse_pending(r#"{"permissions":[{"id":"q","kind":"question","grants":[{"id":"always"}],"preview":{"kind":"plan"},"questions":[{"question":"Which?","options":[{"label":"A"}]}]}]}"#);
+        assert!(q[0].grants.is_empty() && q[0].preview.is_none());
+        let old = parse_pending(&perm_body("c1"));
+        assert!(old[0].grants.is_empty() && old[0].preview.is_none());
+    }
+
+    #[test]
+    fn the_buttons_of_the_card_are_the_decisions_the_bridge_takes() {
+        let ask = |action: &str, extra: Value| {
+            let mut h = host();
+            h.set_sessions(Some(&sessions_body(&waiting("c1"))), NOW, &quiet_none);
+            h.set_pending(parse_pending(&rich_body("c1")), NOW, &quiet_none);
+            let mut m = json!({"t": "approval", "id": "p-1", "action": action});
+            m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            h.on_ipc(&m, NOW + 1)
+        };
+        let once = ask("allow", json!({})).unwrap();
+        assert_eq!((once.behavior, once.choice.grant, once.choice.suggestion, once.choice.interrupt), ("allow", None, None, false));
+        let always = ask("grant", json!({"grant": "always"})).unwrap();
+        assert_eq!((always.behavior, always.choice.grant.as_deref(), always.choice.suggestion), ("allow", Some("always"), None));
+        let bypass = ask("grant", json!({"grant": "bypass"})).unwrap();
+        assert_eq!((bypass.behavior, bypass.choice.grant.as_deref()), ("allow", Some("bypass")));
+        let deny = ask("deny", json!({"grant": "bypass"})).unwrap();
+        assert_eq!((deny.behavior, deny.choice.grant, deny.choice.interrupt), ("deny", None, false));
+        assert_eq!(ask("grant", json!({"grant": "root"})), None, "a grant the island does not know is not a decision");
+        assert_eq!(ask("grant", json!({})), None);
+    }
+
     #[test]
     fn two_requests_take_their_turns() {
         let mut h = host();
@@ -1431,7 +1538,7 @@ mod tests {
         assert_eq!(st["card"], Value::Null);
         assert_eq!(st["hoverOpen"], true);
         assert_eq!(st["closed"]["act"], Value::Null, "no graphic is chosen: the closed island takes no room for one");
-        assert_eq!(st["fx"], json!({"open":"spring","speed":1.0,"glow":"subtle","dotPulse":true,"shimmer":false,"needsGlow":false,"flash":false,"stagger":false,"tick":false}), "the defaults are what the island did before");
+        assert_eq!(st["fx"], json!({"open":"spring","card":"blur","speed":1.0,"glow":"subtle","dotPulse":true,"shimmer":false,"needsGlow":false,"flash":false,"stagger":false,"tick":false}), "the defaults are what the island did before");
         let sessions_pane = h.rows_json(NOW);
         assert_eq!(sessions_pane.len(), 3);
     }

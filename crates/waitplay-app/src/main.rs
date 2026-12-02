@@ -30,6 +30,8 @@ mod logins;
 mod logo;
 #[cfg(any(target_os = "macos", windows, test))]
 mod island;
+#[cfg(any(windows, test))]
+mod ide_approve;
 #[cfg(any(target_os = "macos", windows, test))]
 mod island_adapter;
 #[cfg(any(target_os = "macos", windows, test))]

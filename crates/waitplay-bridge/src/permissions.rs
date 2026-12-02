@@ -10,6 +10,7 @@
 //! after a few seconds instead of staying on the island until it expires (Open Island's "Hook process disconnected").
 
 use serde::Serialize;
+use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use waitplay_core::client::Choice;
@@ -31,6 +32,10 @@ const MAX_OPTION: usize = 80;
 const MAX_QUESTIONS: usize = 4;
 /// Suggested rules offered with a permission.
 const MAX_SUGGESTIONS: usize = 4;
+/// What a request can be allowed with besides plain "allow" (`always`, `bypass`).
+const GRANT_IDS: [&str; 2] = ["always", "bypass"];
+/// The picture of a tool call (`preview`) is dropped when it is bigger than this once serialized.
+const MAX_PREVIEW: usize = 48 * 1024;
 const MAX_ANSWER: usize = 400;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -47,6 +52,15 @@ pub struct Question {
     pub header: String,
     pub options: Vec<QuestionOption>,
     pub multi_select: bool,
+}
+
+/// One way to allow a permission besides plain "allow": `id` is `always` or `bypass`, `label` the words of its button, `suggestion` the
+/// agent's own proposal it is (an index into [`Request::suggestions`]), when it is one.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Grant {
+    pub id: String,
+    pub label: String,
+    pub suggestion: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -68,6 +82,10 @@ pub struct Request {
     pub questions: Vec<Question>,
     /// The agent's own proposals ("Yes, always allow Bash for this session"), by label; the user picks one by its index.
     pub suggestions: Vec<String>,
+    /// What the agent can do with an allowance beyond "allow once"; empty for an agent that only allows or denies.
+    pub grants: Vec<Grant>,
+    /// A picture of the tool call (`kind`: diff, command, plan, fields), built by the hook (`island_model::preview`).
+    pub preview: Option<Value>,
     pub created_at: i64,
     #[serde(skip)]
     corr: String,
@@ -93,6 +111,8 @@ pub struct NewRequest<'a> {
     pub options: Vec<String>,
     pub questions: Vec<Question>,
     pub suggestions: Vec<String>,
+    pub grants: Vec<Grant>,
+    pub preview: Option<Value>,
     /// Identifies the tool call (tool and input), so that finishing exactly that call withdraws exactly this request.
     pub corr: &'a str,
 }
@@ -170,6 +190,26 @@ fn clean_questions(list: &[Question]) -> Vec<Question> {
         return Vec::new();
     }
     out
+}
+
+/// The grants a permission offers: only `always` and `bypass`, each once, with a label (a missing one is the id) and, when it stands
+/// for one of the `suggestions` (there are `known` of them), that index.
+fn clean_grants(list: &[Grant], known: usize) -> Vec<Grant> {
+    let mut out: Vec<Grant> = Vec::new();
+    for g in list {
+        if !GRANT_IDS.contains(&g.id.as_str()) || out.iter().any(|x| x.id == g.id) {
+            continue;
+        }
+        let label = clip(&g.label);
+        out.push(Grant { id: g.id.clone(), label: if label.trim().is_empty() { g.id.clone() } else { label }, suggestion: g.suggestion.filter(|&i| i < known) });
+    }
+    out
+}
+
+/// The picture of the call, when it has the shape the island draws (an object that says its `kind`) and is not too big.
+fn clean_preview(preview: Option<&Value>) -> Option<Value> {
+    let v = preview.filter(|v| v.get("kind").is_some_and(Value::is_string))?;
+    (v.to_string().len() <= MAX_PREVIEW).then(|| v.clone())
 }
 
 impl Permissions {
@@ -256,6 +296,7 @@ impl Permissions {
             _ => ("question", String::new(), Vec::new()),
         };
         let suggestions: Vec<String> = if kind == "permission" { new.suggestions.iter().map(|s| clip(s)).filter(|s| !s.trim().is_empty()).take(MAX_SUGGESTIONS).collect() } else { Vec::new() };
+        let (grants, preview) = if kind == "permission" { (clean_grants(&new.grants, suggestions.len()), clean_preview(new.preview.as_ref())) } else { (Vec::new(), None) };
         g.counter += 1;
         let id = format!("p{}-{}", now, g.counter);
         g.items.push(Request {
@@ -269,6 +310,8 @@ impl Permissions {
             options,
             questions,
             suggestions,
+            grants,
+            preview,
             created_at: now,
             corr: new.corr.chars().take(80).collect(),
             created: at,
@@ -370,6 +413,12 @@ impl Permissions {
                 }
                 chosen.suggestion = Some(i);
             }
+            if let Some(g) = choice.grant.as_deref() {
+                if !r.grants.iter().any(|x| x.id == g) {
+                    return false;
+                }
+                chosen.grant = Some(g.to_string());
+            }
         } else if behavior == "deny" {
             chosen.interrupt = choice.interrupt;
         }
@@ -413,6 +462,7 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn decided(behavior: &str) -> Decision {
         Decision::Decided(behavior.into(), Choice::default())
@@ -645,6 +695,41 @@ mod tests {
         assert_eq!((r.kind.as_str(), r.question.as_str(), r.options.len()), ("permission", "", 0));
         p.create(NewRequest { session_id: "s", agent: "a", tool: "Bash", options: vec!["x".into()], ..Default::default() }).unwrap();
         assert!(p.pending()[1].options.is_empty(), "options only belong to questions");
+    }
+
+    fn grant(id: &str, suggestion: Option<usize>) -> Grant {
+        Grant { id: id.into(), label: format!("{} label", id), suggestion }
+    }
+
+    #[test]
+    fn a_permission_carries_its_grants_and_the_picture_of_the_call_and_an_allowance_can_use_a_grant() {
+        let p = Permissions::default();
+        let view = json!({ "kind": "diff", "files": [] });
+        let id = p.create(NewRequest { session_id: "s", agent: "claude-code", tool: "Edit", suggestions: vec!["Yes, always allow Edit".into()], grants: vec![grant("always", Some(0)), grant("bypass", Some(9)), grant("bogus", None), grant("always", None)], preview: Some(view.clone()), ..Default::default() }).unwrap();
+        let r = &p.pending()[0];
+        assert_eq!(r.grants, vec![grant("always", Some(0)), grant("bypass", None)], "only the known ones, once each, a suggestion that does not exist is no suggestion");
+        assert_eq!(r.preview, Some(view));
+        let listed = serde_json::to_value(r).unwrap();
+        assert_eq!((listed["grants"][0]["id"].as_str(), listed["preview"]["kind"].as_str()), (Some("always"), Some("diff")));
+        assert!(!p.decide_with(&id, "allow", &Choice { grant: Some("sudo".into()), ..Default::default() }), "a grant the request did not offer");
+        assert!(p.decide_with(&id, "allow", &Choice { grant: Some("bypass".into()), ..Default::default() }));
+        assert_eq!(p.take_decision(&id), Decision::Decided("allow".into(), Choice { grant: Some("bypass".into()), ..Default::default() }));
+        // a denial drops the grant, a request that offered none refuses one
+        let d = p.create(NewRequest { session_id: "s", agent: "claude-code", tool: "Bash", grants: vec![grant("always", None)], ..Default::default() }).unwrap();
+        assert!(p.decide_with(&d, "deny", &Choice { grant: Some("always".into()), ..Default::default() }));
+        assert_eq!(p.take_decision(&d), Decision::Decided("deny".into(), Choice::default()));
+        let codex = perm(&p, "codex-t", "Bash", "ls").unwrap();
+        assert!(!p.decide_with(&codex, "allow", &Choice { grant: Some("always".into()), ..Default::default() }));
+        assert!(p.decide(&codex, "allow", None));
+    }
+
+    #[test]
+    fn a_picture_that_is_not_one_or_is_too_big_is_dropped_and_a_question_has_none() {
+        let p = Permissions::default();
+        p.create(NewRequest { session_id: "s", agent: "a", tool: "Edit", preview: Some(json!({ "no": "kind" })), ..Default::default() }).unwrap();
+        p.create(NewRequest { session_id: "s", agent: "a", tool: "Edit", preview: Some(json!({ "kind": "plan", "text": "x".repeat(MAX_PREVIEW + 1) })), ..Default::default() }).unwrap();
+        p.create(NewRequest { session_id: "s", agent: "a", tool: "AskUserQuestion", kind: "question", options: vec!["x".into()], grants: vec![grant("always", None)], preview: Some(json!({ "kind": "plan" })), ..Default::default() }).unwrap();
+        assert!(p.pending().iter().all(|r| r.preview.is_none() && r.grants.is_empty()));
     }
 
     #[test]
