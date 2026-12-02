@@ -3,20 +3,33 @@
 //!
 //! * Claude Code hands its rate limits to its status line command (JSON on stdin, field `rate_limits`). `waitplay-hook statusline`
 //!   keeps the latest numbers in `claude-rate-limits.json`; this module installs that command into `~/.claude/settings.json`
-//!   (only when the user has no status line of their own, and never over one) and reads the file.
+//!   (only when the user has no status line of their own, and never over one) with a `refreshInterval`, so Claude Code re-runs it every
+//!   few seconds while a session is open and the file's time doubles as a heartbeat, and reads the file.
 //! * Codex records `rate_limits` in the `token_count` events of its session logs (`~/.codex/sessions/**/rollout-*.jsonl`).
 //!
-//! The last readings are cached in `usage-cache.json` so Settings can still show them when the source is unavailable.
+//! The sources are polled once a second ([`tick`]) and only re-read when their modification time changed; the view says whether a
+//! number is live (`stale`) and how old it is (`ago`). The last readings are cached in `usage-cache.json` so Settings can still show
+//! them when the source is unavailable.
 
 use serde_json::{json, Map, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use waitplay_core::{now_ms, paths};
 
-/// How long a computed view is reused before the files are read again (a refresh from Settings always reads them).
-const VIEW_TTL_SECS: u64 = 30;
+/// Claude Code re-runs the status line command every this many seconds (`refreshInterval`, minimum 1) while a session is open. Its
+/// numbers only change with a reply, but the run keeps `capturedAt` current, which is how "a session is reporting" is told from "the
+/// last numbers seen".
+pub const STATUSLINE_REFRESH_SECS: u64 = 5;
+/// Older than this (several missed runs) a Claude Code reading is no longer live; Codex only writes after a reply, so it is given longer.
+const CLAUDE_STALE_MS: i64 = 60_000;
+const CODEX_STALE_MS: i64 = 30 * 60_000;
+/// The cache file is rewritten for the same numbers at most this often (a heartbeat would rewrite it every few seconds).
+const CACHE_REFRESH_MS: i64 = 5 * 60_000;
+/// Codex's session folders are listed again after this long, and the newest log is read again after this long once it has changed.
+const CODEX_RESCAN: Duration = Duration::from_secs(10);
+const CODEX_REREAD: Duration = Duration::from_secs(3);
 /// Newest Codex session folders (days) and files looked at, and how much of the end of each file is scanned.
 const CODEX_DAYS: usize = 4;
 const CODEX_FILES: usize = 40;
@@ -30,6 +43,8 @@ pub struct Window {
     pub used: f64,
     /// When the window resets, ms since the epoch.
     pub resets_at: Option<i64>,
+    /// The length of the window in minutes (Claude Code: 300 and 10080; Codex reports its own, a monthly plan has 43200).
+    pub minutes: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -47,14 +62,14 @@ impl Reading {
     }
 
     fn to_json(&self) -> Value {
-        let w = |w: &Option<Window>| w.map(|w| json!({ "used": w.used, "resetsAt": w.resets_at }));
+        let w = |w: &Option<Window>| w.map(|w| json!({ "used": w.used, "resetsAt": w.resets_at, "minutes": w.minutes }));
         json!({ "fiveHour": w(&self.five_hour), "sevenDay": w(&self.seven_day), "capturedAt": self.captured_at, "plan": self.plan })
     }
 
     fn from_json(v: &Value) -> Option<Reading> {
         let w = |k: &str| {
             let o = v.get(k)?;
-            Some(Window { used: percent(o.get("used")?)?, resets_at: o.get("resetsAt").and_then(Value::as_i64) })
+            Some(Window { used: percent(o.get("used")?)?, resets_at: o.get("resetsAt").and_then(Value::as_i64), minutes: o.get("minutes").and_then(Value::as_i64) })
         };
         let r = Reading {
             five_hour: w("fiveHour"),
@@ -99,16 +114,16 @@ fn time_ms(v: &Value) -> Option<i64> {
 
 // ── Claude Code ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-fn claude_window(rate_limits: &Value, key: &str) -> Option<Window> {
+fn claude_window(rate_limits: &Value, key: &str, minutes: i64) -> Option<Window> {
     let w = rate_limits.get(key)?;
     let used = w.get("used_percentage").or_else(|| w.get("utilization")).and_then(percent)?;
-    Some(Window { used, resets_at: w.get("resets_at").and_then(time_ms) })
+    Some(Window { used, resets_at: w.get("resets_at").and_then(time_ms), minutes: Some(minutes) })
 }
 
 /// The `rate_limits` object of Claude Code's status line input (`five_hour` and `seven_day`, each with `used_percentage` and
 /// `resets_at`).
 pub fn parse_claude_rate_limits(rate_limits: &Value, captured_at: Option<i64>) -> Option<Reading> {
-    let r = Reading { five_hour: claude_window(rate_limits, "five_hour"), seven_day: claude_window(rate_limits, "seven_day"), captured_at, plan: None };
+    let r = Reading { five_hour: claude_window(rate_limits, "five_hour", 300), seven_day: claude_window(rate_limits, "seven_day", 10_080), captured_at, plan: None };
     r.has_window().then_some(r)
 }
 
@@ -153,9 +168,10 @@ pub fn parse_codex_line(line: &str, fallback_ms: Option<i64>) -> Option<Reading>
                 _ => None,
             },
         };
-        let slot = if codex_slot(w.get("window_minutes").and_then(Value::as_i64), primary) { &mut r.five_hour } else { &mut r.seven_day };
+        let minutes = w.get("window_minutes").and_then(Value::as_i64);
+        let slot = if codex_slot(minutes, primary) { &mut r.five_hour } else { &mut r.seven_day };
         if slot.is_none() {
-            *slot = Some(Window { used, resets_at });
+            *slot = Some(Window { used, resets_at, minutes });
         }
     }
     r.has_window().then_some(r)
@@ -213,18 +229,23 @@ fn collect_rollouts(dir: &Path, depth: u32, budget: &mut usize, out: &mut Vec<(P
     }
 }
 
-/// The newest rate-limit reading in the Codex session logs under `sessions_dir`.
-pub fn latest_codex(sessions_dir: &Path) -> Option<Reading> {
+/// The newest session logs under `sessions_dir`, newest first.
+fn scan_codex(sessions_dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files = Vec::new();
     let mut budget = CODEX_DAYS;
     collect_rollouts(sessions_dir, 0, &mut budget, &mut files);
     files.sort_by(|a, b| b.1.cmp(&a.1));
     files.truncate(CODEX_FILES);
+    files
+}
+
+/// The newest rate-limit reading in the tails of the given session logs (newest first).
+fn read_codex(files: &[(PathBuf, SystemTime)]) -> Option<Reading> {
     let mut best: Option<Reading> = None;
     let mut hits = 0;
     for (path, modified) in files {
         let fallback = modified.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64);
-        let Some(r) = read_tail(&path, CODEX_TAIL_BYTES).and_then(|t| latest_in_log(&t, fallback)) else { continue };
+        let Some(r) = read_tail(path, CODEX_TAIL_BYTES).and_then(|t| latest_in_log(&t, fallback)) else { continue };
         if best.as_ref().map_or(true, |b| r.captured_at.unwrap_or(0) > b.captured_at.unwrap_or(0)) {
             best = Some(r);
         }
@@ -237,14 +258,49 @@ pub fn latest_codex(sessions_dir: &Path) -> Option<Reading> {
     best
 }
 
+/// Codex's part of the polled state: the logs are listed now and then, and the tail of the newest one is only read when that log
+/// (or the list) changed.
+#[derive(Default)]
+struct CodexState {
+    scanned: Option<Instant>,
+    newest: Option<(PathBuf, SystemTime)>,
+    reading: Option<Reading>,
+    loaded: bool,
+    /// Tests: read a changed log at once.
+    eager: bool,
+}
+
+impl CodexState {
+    fn poll(&mut self, sessions_dir: &Path, force: bool) {
+        let reread = if self.eager { Duration::ZERO } else { CODEX_REREAD };
+        let age = self.scanned.map(|t| t.elapsed());
+        let due = force || age.map_or(true, |a| a >= CODEX_RESCAN);
+        let moved = age.map_or(false, |a| a >= reread) && self.newest.as_ref().map_or(false, |(p, m)| stamp(p).map(|s| s.0) != Some(*m));
+        if !(due || moved) {
+            return;
+        }
+        let files = scan_codex(sessions_dir);
+        self.scanned = Some(Instant::now());
+        let newest = files.first().cloned();
+        if self.loaded && !force && newest == self.newest {
+            return;
+        }
+        self.newest = newest;
+        self.reading = read_codex(&files);
+        self.loaded = true;
+    }
+}
+
 // ── Claude Code status line (settings.json) ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusLine {
     /// The user has no status line.
     Missing,
-    /// Vibe Play's, pointing at the current hook executable.
+    /// Vibe Play's, pointing at the current hook executable, re-run on a timer.
     Ours,
+    /// Vibe Play's, pointing at the current hook executable, but without a `refreshInterval` (installed by an earlier version).
+    NoRefresh,
     /// Vibe Play's, pointing at another location (the app moved).
     Outdated,
     /// The user's own: never touched.
@@ -255,6 +311,7 @@ pub enum StatusLine {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Install {
+    /// Written: added, repointed at this executable or given its `refreshInterval`.
     Added,
     Current,
     /// The user has a status line of their own and keeps it.
@@ -308,6 +365,10 @@ fn write_settings(path: &Path, root: &Value) -> Result<(), String> {
     paths::write_atomic(path, &body).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
+fn has_refresh(line: &Value) -> bool {
+    line.get("refreshInterval").and_then(Value::as_f64).map_or(false, |n| n >= 1.0)
+}
+
 pub fn statusline_state(settings: &Path, hook_exe: &Path) -> StatusLine {
     let root = match read_settings(settings) {
         Ok(v) => v,
@@ -320,26 +381,40 @@ pub fn statusline_state(settings: &Path, hook_exe: &Path) -> StatusLine {
         return StatusLine::Custom(shown);
     }
     match wanted_command(hook_exe) {
-        Ok(w) if w == command => StatusLine::Ours,
+        Ok(w) if w == command => {
+            if has_refresh(line) {
+                StatusLine::Ours
+            } else {
+                StatusLine::NoRefresh
+            }
+        }
         _ => StatusLine::Outdated,
     }
 }
 
-/// Adds Vibe Play's status line when there is none, or points an earlier one of ours at the current executable. A status line of
+/// Adds Vibe Play's status line when there is none, points an earlier one of ours at the current executable and gives it the
+/// `refreshInterval` it lacks (a value the user set is kept, and so are the entry's other keys, such as `padding`). A status line of
 /// the user's own is never replaced, wrapped or edited; an unreadable settings file is never overwritten.
 pub fn statusline_install(settings: &Path, hook_exe: &Path) -> Result<Install, String> {
     let wanted = wanted_command(hook_exe)?;
-    match statusline_state(settings, hook_exe) {
+    let state = statusline_state(settings, hook_exe);
+    match &state {
         StatusLine::Ours => return Ok(Install::Current),
         StatusLine::Custom(_) => return Ok(Install::KeptCustom),
-        StatusLine::Error(e) => return Err(e),
-        StatusLine::Missing | StatusLine::Outdated => {}
+        StatusLine::Error(e) => return Err(e.clone()),
+        StatusLine::Missing | StatusLine::Outdated | StatusLine::NoRefresh => {}
     }
     let mut root = read_settings(settings)?;
     let obj = root.as_object_mut().ok_or_else(|| format!("{} is not a JSON object", settings.display()))?;
-    let mut line = Map::new();
+    let mut line = match obj.get("statusLine") {
+        Some(Value::Object(o)) if state != StatusLine::Missing => o.clone(),
+        _ => Map::new(),
+    };
     line.insert("type".into(), json!("command"));
     line.insert("command".into(), json!(wanted));
+    if !has_refresh(&Value::Object(line.clone())) {
+        line.insert("refreshInterval".into(), json!(STATUSLINE_REFRESH_SECS));
+    }
     obj.insert("statusLine".into(), Value::Object(line));
     write_settings(settings, &root)?;
     Ok(Install::Added)
@@ -447,11 +522,47 @@ fn resolve(fresh: Option<Reading>, cached: Option<Reading>) -> Option<(Reading, 
     }
 }
 
+/// "5h", "7d", "30d": the name of a window of `minutes`.
+fn window_label(minutes: i64) -> String {
+    if minutes > 0 && minutes % 1440 == 0 {
+        format!("{}d", minutes / 1440)
+    } else if minutes > 0 && minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{}m", minutes.max(1))
+    }
+}
+
+/// "just now", "12 min ago", "2 h ago", "3 d ago".
+fn ago_label(ms: i64) -> String {
+    let m = ms.max(0) / 60_000;
+    if m < 1 {
+        "just now".to_string()
+    } else if m < 60 {
+        format!("{} min ago", m)
+    } else if m < 24 * 60 {
+        format!("{} h ago", m / 60)
+    } else {
+        format!("{} d ago", m / (24 * 60))
+    }
+}
+
+/// A reading is live while it is younger than `limit`; one without a time cannot be shown to be.
+fn is_stale(captured_at: Option<i64>, now: i64, limit: i64) -> bool {
+    captured_at.map_or(true, |c| now - c > limit)
+}
+
+/// Per window: `key` (`fiveHour`/`sevenDay`: the slot), `label` and `minutes` (the real length: Codex's monthly plan is "30d"), `used`
+/// and `resetsAt` as last reported, and `expired`: the window has reset since, so `used` is out of date (it is 0 now).
 fn windows_json(r: &Reading, now: i64) -> Value {
-    let one = |key: &str, w: &Option<Window>| {
-        json!({ "key": key, "used": w.map(|w| w.used), "resetsAt": w.and_then(|w| w.resets_at), "expired": w.and_then(|w| w.resets_at).map_or(false, |t| t <= now) })
+    let one = |key: &str, default_minutes: i64, w: &Option<Window>| {
+        let minutes = w.and_then(|w| w.minutes).unwrap_or(default_minutes);
+        json!({
+            "key": key, "label": window_label(minutes), "minutes": minutes, "used": w.map(|w| w.used), "resetsAt": w.and_then(|w| w.resets_at),
+            "expired": w.and_then(|w| w.resets_at).map_or(false, |t| t <= now),
+        })
     };
-    json!([one("fiveHour", &r.five_hour), one("sevenDay", &r.seven_day)])
+    json!([one("fiveHour", 300, &r.five_hour), one("sevenDay", 10_080, &r.seven_day)])
 }
 
 struct Agent<'a> {
@@ -465,97 +576,224 @@ struct Agent<'a> {
     /// "enable" or "repair": what the Settings button offers.
     action: Option<&'a str>,
     status_line: Option<&'a str>,
+    /// How old a reading may be and still be called live.
+    stale_after_ms: i64,
 }
 
+/// `stale`: the reading is not live (nothing has reported for a while); `ago` says how old it is ("2 h ago"), `capturedAt` when.
 fn agent_json(a: Agent, now: i64) -> Value {
     let (windows, captured, cached, plan) = match &a.reading {
         Some((r, cached)) => (windows_json(r, now), r.captured_at, *cached, r.plan.clone()),
         None => (windows_json(&Reading::default(), now), None, false, None),
     };
+    let stale = a.reading.is_some() && is_stale(captured, now, a.stale_after_ms);
+    let ago = captured.filter(|_| a.reading.is_some()).map(|c| ago_label(now - c));
     json!({
         "name": a.name, "detected": a.detected, "available": a.reading.is_some(), "windows": windows, "capturedAt": captured,
-        "cached": cached, "plan": plan, "reason": a.reason, "note": a.note, "action": a.action, "statusLine": a.status_line,
+        "stale": stale, "ago": ago, "cached": cached, "plan": plan, "reason": a.reason, "note": a.note, "action": a.action, "statusLine": a.status_line,
     })
 }
 
-/// Reads the sources, updates the cache and describes both agents for the Settings page.
-pub fn load_view(p: &Paths, now: i64) -> Value {
-    let (cached_claude, cached_codex) = load_cache(&p.cache);
+/// A file's modification time and size: what tells that it changed without opening it.
+type Stamp = (SystemTime, u64);
 
-    // Claude Code
-    let settings = claude_settings_file(&p.claude_dir);
-    let line = statusline_state(&settings, &p.hook_exe);
-    let claude_detected = p.claude_dir.exists();
-    let fresh_claude = std::fs::read_to_string(&p.claude_limits).ok().and_then(|t| parse_claude_file(&t));
-    let claude = resolve(fresh_claude, cached_claude.clone());
-    let (status_line, action): (&str, Option<&str>) = match &line {
-        StatusLine::Missing => ("missing", Some("enable")),
-        StatusLine::Outdated => ("outdated", Some("repair")),
-        StatusLine::Ours => ("ours", None),
-        StatusLine::Custom(_) => ("custom", None),
-        StatusLine::Error(_) => ("error", None),
-    };
-    let (reason, note) = match (&claude, &line) {
-        (None, _) if !claude_detected => (Some("Claude Code was not found on this PC.".to_string()), None),
-        (None, StatusLine::Custom(c)) => {
-            let shown: String = c.chars().take(80).collect();
-            (Some(format!("Claude Code already uses a status line of your own ({}). Vibe Play does not replace it, so it cannot see the limits.", shown)), None)
-        }
-        (None, StatusLine::Error(e)) => (Some(format!("Claude Code's settings could not be read: {}", e)), None),
-        (None, StatusLine::Missing) => (Some("Not connected yet. Enable it so Claude Code reports its limits to Vibe Play.".to_string()), None),
-        (None, StatusLine::Outdated) => (Some("The connection points to an old Vibe Play location. Repair it to read the limits.".to_string()), None),
-        (None, StatusLine::Ours) => (
-            Some("Waiting for Claude Code. It reports limits after its next reply, only on Claude.ai Pro and Max plans. Restart sessions that were already open.".to_string()),
-            None,
-        ),
-        (Some(_), StatusLine::Custom(_)) => (None, Some("These are the last numbers seen. Your own status line stops them from updating.".to_string())),
-        (Some(_), StatusLine::Missing | StatusLine::Outdated) => (None, Some("These are the last numbers seen. Enable the connection to keep them current.".to_string())),
-        _ => (None, None),
-    };
-    let claude_view = agent_json(Agent { name: "Claude Code", detected: claude_detected, reading: claude.clone(), reason, note, action: action.filter(|_| claude_detected), status_line: Some(status_line) }, now);
-
-    // Codex
-    let codex_detected = p.codex_home.exists();
-    let fresh_codex = latest_codex(&p.codex_home.join("sessions"));
-    let codex = resolve(fresh_codex, cached_codex.clone());
-    let reason = match (&codex, codex_detected) {
-        (Some(_), _) => None,
-        (None, false) => Some("Codex was not found on this PC.".to_string()),
-        (None, true) => Some("Codex has not recorded its limits yet. It does after a reply, when signed in with a ChatGPT plan.".to_string()),
-    };
-    let codex_view = agent_json(Agent { name: "Codex", detected: codex_detected, reading: codex.clone(), reason, note: None, action: None, status_line: None }, now);
-
-    // keep what was just learned (a reading that came from the cache is already there)
-    let new_claude = claude.as_ref().map(|(r, _)| r.clone());
-    let new_codex = codex.as_ref().map(|(r, _)| r.clone());
-    if new_claude != cached_claude || new_codex != cached_codex {
-        save_cache(&p.cache, &new_claude, &new_codex);
-    }
-
-    json!({ "claude": claude_view, "codex": codex_view, "refreshedAt": now })
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
 }
 
-static LAST: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
-
-/// The view for Settings: reuses a recent one so frequent pushes do not touch the disk.
-pub fn view() -> Value {
-    if let Ok(g) = LAST.lock() {
-        if let Some((at, v)) = g.as_ref() {
-            if at.elapsed().as_secs() < VIEW_TTL_SECS {
-                return v.clone();
-            }
-        }
+/// Runs `read` and keeps its result when the file's stamp is not the one it was last read at (or `force`); true when it ran.
+fn gated<T>(slot: &mut Option<(Option<Stamp>, T)>, now: Option<Stamp>, force: bool, read: impl FnOnce() -> T) -> bool {
+    if !force && slot.as_ref().is_some_and(|(s, _)| *s == now) {
+        return false;
     }
-    refresh()
+    *slot = Some((now, read()));
+    true
+}
+
+/// Whether the cache file has to be written for `new`: other numbers than saved, or the same ones long after the saved time.
+fn cache_differs(new: &Option<Reading>, old: &Option<Reading>) -> bool {
+    match (new, old) {
+        (None, None) => false,
+        (Some(n), Some(o)) => {
+            let same = Reading { captured_at: o.captured_at, ..n.clone() } == *o;
+            !same || n.captured_at.unwrap_or(0) - o.captured_at.unwrap_or(0) >= CACHE_REFRESH_MS
+        }
+        _ => true,
+    }
+}
+
+/// What was read from the files, each part kept until its file changes.
+#[derive(Default)]
+struct Sources {
+    cache: Option<(Option<Reading>, Option<Reading>)>,
+    claude: Option<(Option<Stamp>, Option<Reading>)>,
+    line: Option<(Option<Stamp>, StatusLine)>,
+    codex: CodexState,
+    /// Give a status line of ours that lacks `refreshInterval` the one it needs (the running app; not a one-off read).
+    auto_repair: bool,
+}
+
+impl Sources {
+    /// Looks at the files (a stat each) and reads the ones that changed; `force` reads them all.
+    fn poll(&mut self, p: &Paths, force: bool) {
+        let settings = claude_settings_file(&p.claude_dir);
+        if gated(&mut self.line, stamp(&settings), force, || statusline_state(&settings, &p.hook_exe)) && self.auto_repair && self.line.as_ref().is_some_and(|l| l.1 == StatusLine::NoRefresh) {
+            match statusline_install(&settings, &p.hook_exe) {
+                Ok(_) => crate::wp_info!("usage: status line now refreshes every {} s", STATUSLINE_REFRESH_SECS),
+                Err(e) => crate::wp_warn!("usage: status line not updated: {}", e),
+            }
+            self.line = Some((stamp(&settings), statusline_state(&settings, &p.hook_exe)));
+        }
+        gated(&mut self.claude, stamp(&p.claude_limits), force, || std::fs::read_to_string(&p.claude_limits).ok().and_then(|t| parse_claude_file(&t)));
+        self.codex.poll(&p.codex_home.join("sessions"), force);
+    }
+
+    /// Describes both agents for the Settings page and the island at `now`.
+    fn build(&mut self, p: &Paths, now: i64) -> Value {
+        let (cached_claude, cached_codex) = self.cache.get_or_insert_with(|| load_cache(&p.cache)).clone();
+
+        // Claude Code
+        let line = self.line.as_ref().map_or(StatusLine::Missing, |l| l.1.clone());
+        let claude_detected = p.claude_dir.exists();
+        let fresh_claude = self.claude.as_ref().and_then(|c| c.1.clone());
+        let claude = resolve(fresh_claude, cached_claude.clone());
+        let (status_line, action): (&str, Option<&str>) = match &line {
+            StatusLine::Missing => ("missing", Some("enable")),
+            StatusLine::Outdated => ("outdated", Some("repair")),
+            StatusLine::Ours => ("ours", None),
+            StatusLine::NoRefresh => ("ours", Some("repair")),
+            StatusLine::Custom(_) => ("custom", None),
+            StatusLine::Error(_) => ("error", None),
+        };
+        let claude_stale = claude.as_ref().is_some_and(|(r, _)| is_stale(r.captured_at, now, CLAUDE_STALE_MS));
+        let (reason, note) = match (&claude, &line) {
+            (None, _) if !claude_detected => (Some("Claude Code was not found on this PC.".to_string()), None),
+            (None, StatusLine::Custom(c)) => {
+                let shown: String = c.chars().take(80).collect();
+                (Some(format!("Claude Code already uses a status line of your own ({}). Vibe Play does not replace it, so it cannot see the limits.", shown)), None)
+            }
+            (None, StatusLine::Error(e)) => (Some(format!("Claude Code's settings could not be read: {}", e)), None),
+            (None, StatusLine::Missing) => (Some("Not connected yet. Enable it so Claude Code reports its limits to Vibe Play.".to_string()), None),
+            (None, StatusLine::Outdated) => (Some("The connection points to an old Vibe Play location. Repair it to read the limits.".to_string()), None),
+            (None, StatusLine::Ours | StatusLine::NoRefresh) => (
+                Some("Waiting for Claude Code. It reports limits after its next reply, only on Claude.ai Pro and Max plans. Restart sessions that were already open.".to_string()),
+                None,
+            ),
+            (Some(_), StatusLine::Custom(_)) => (None, Some("These are the last numbers seen. Your own status line stops them from updating.".to_string())),
+            (Some(_), StatusLine::Missing | StatusLine::Outdated) => (None, Some("These are the last numbers seen. Enable the connection to keep them current.".to_string())),
+            (Some(_), StatusLine::Ours | StatusLine::NoRefresh) if claude_stale => (None, Some("No Claude Code session is reporting right now. These are the numbers from its last reply.".to_string())),
+            _ => (None, None),
+        };
+        let claude_view = agent_json(
+            Agent { name: "Claude Code", detected: claude_detected, reading: claude.clone(), reason, note, action: action.filter(|_| claude_detected), status_line: Some(status_line), stale_after_ms: CLAUDE_STALE_MS },
+            now,
+        );
+
+        // Codex
+        let codex_detected = p.codex_home.exists();
+        let codex = resolve(self.codex.reading.clone(), cached_codex.clone());
+        let reason = match (&codex, codex_detected) {
+            (Some(_), _) => None,
+            (None, false) => Some("Codex was not found on this PC.".to_string()),
+            (None, true) => Some("Codex has not recorded its limits yet. It does after a reply, when signed in with a ChatGPT plan.".to_string()),
+        };
+        let codex_view = agent_json(Agent { name: "Codex", detected: codex_detected, reading: codex.clone(), reason, note: None, action: None, status_line: None, stale_after_ms: CODEX_STALE_MS }, now);
+
+        // keep what was just learned (a reading that came from the cache is already there)
+        let new_claude = claude.map(|(r, _)| r);
+        let new_codex = codex.map(|(r, _)| r);
+        if cache_differs(&new_claude, &cached_claude) || cache_differs(&new_codex, &cached_codex) {
+            save_cache(&p.cache, &new_claude, &new_codex);
+            self.cache = Some((new_claude, new_codex));
+        }
+
+        json!({ "claude": claude_view, "codex": codex_view })
+    }
+}
+
+/// Reads every source now and describes both agents (`refreshedAt` is the time of the call).
+pub fn load_view(p: &Paths, now: i64) -> Value {
+    let mut sources = Sources::default();
+    sources.poll(p, true);
+    let mut v = sources.build(p, now);
+    v["refreshedAt"] = json!(now);
+    v
+}
+
+/// The running app's view of the files: kept between ticks.
+struct Live {
+    paths: Paths,
+    /// Vibe Play's own settings file decides which Claude folder is read, so `paths` is rebuilt when it changes.
+    settings_stamp: Option<Stamp>,
+    sources: Sources,
+    /// The last view, without `refreshedAt` (which changes every call and would make every call look like news).
+    view: Option<Value>,
+    polled_at: i64,
+}
+
+impl Live {
+    fn new() -> Live {
+        Live { paths: Paths::system(), settings_stamp: stamp(&waitplay_core::settings::Settings::path()), sources: Sources { auto_repair: true, ..Sources::default() }, view: None, polled_at: 0 }
+    }
+
+    /// Looks at the sources and rebuilds the view; true when the view is not the one before. `polled_at` (shown as "checked ... ago" in
+    /// Settings) moves with a change or a forced read, not with every second, so the page is not rebuilt for nothing.
+    fn update(&mut self, force: bool) -> bool {
+        let settings_stamp = stamp(&waitplay_core::settings::Settings::path());
+        if force || settings_stamp != self.settings_stamp {
+            self.settings_stamp = settings_stamp;
+            self.paths = Paths::system();
+        }
+        self.sources.poll(&self.paths, force);
+        let now = now_ms();
+        let v = self.sources.build(&self.paths, now);
+        let changed = self.view.as_ref() != Some(&v);
+        if changed {
+            self.view = Some(v);
+        }
+        if changed || force {
+            self.polled_at = now;
+        }
+        changed
+    }
+
+    fn out(&self) -> Value {
+        let mut v = self.view.clone().unwrap_or(Value::Null);
+        v["refreshedAt"] = json!(self.polled_at);
+        v
+    }
+}
+
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+fn with_live<R>(f: impl FnOnce(&mut Live) -> R) -> R {
+    let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Live::new))
+}
+
+/// Once a second: looks at the usage files (a stat each; a file is only read again when it changed) and returns true when what the
+/// island or Settings shows changed: new numbers, a window that has reset, a reading that went stale. The caller then draws again.
+pub fn tick() -> bool {
+    with_live(|l| l.update(false))
+}
+
+/// The view for the island and Settings, as of the last [`tick`] (no disk access once there is one).
+pub fn view() -> Value {
+    with_live(|l| {
+        if l.view.is_none() {
+            l.update(false);
+        }
+        l.out()
+    })
 }
 
 /// Reads the sources now.
 pub fn refresh() -> Value {
-    let v = load_view(&Paths::system(), now_ms());
-    if let Ok(mut g) = LAST.lock() {
-        *g = Some((Instant::now(), v.clone()));
-    }
-    v
+    with_live(|l| {
+        l.update(true);
+        l.out()
+    })
 }
 
 #[cfg(test)]
@@ -575,6 +813,14 @@ mod tests {
 
     const CLAUDE_FILE: &str = r#"{"capturedAt":1738400000000,"rateLimits":{"five_hour":{"used_percentage":23.5,"resets_at":1738425600},"seven_day":{"used_percentage":41.2,"resets_at":1738857600}}}"#;
 
+    fn latest_codex(dir: &Path) -> Option<Reading> {
+        read_codex(&scan_codex(dir))
+    }
+
+    fn set_mtime(path: &Path, t: SystemTime) {
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
     fn token_line(ts: &str, primary: f64, secondary: f64) -> String {
         format!(
             r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":10}}}},"rate_limits":{{"primary":{{"used_percent":{primary},"window_minutes":300,"resets_at":1738425600}},"secondary":{{"used_percent":{secondary},"window_minutes":10080,"resets_at":1738857600}},"plan_type":"plus"}}}}}}"#
@@ -584,8 +830,8 @@ mod tests {
     #[test]
     fn claude_status_line_numbers_are_read() {
         let r = parse_claude_file(CLAUDE_FILE).unwrap();
-        assert_eq!(r.five_hour, Some(Window { used: 23.5, resets_at: Some(1_738_425_600_000) }));
-        assert_eq!(r.seven_day, Some(Window { used: 41.2, resets_at: Some(1_738_857_600_000) }));
+        assert_eq!(r.five_hour, Some(Window { used: 23.5, resets_at: Some(1_738_425_600_000), minutes: Some(300) }));
+        assert_eq!(r.seven_day, Some(Window { used: 41.2, resets_at: Some(1_738_857_600_000), minutes: Some(10_080) }));
         assert_eq!(r.captured_at, Some(1_738_400_000_000));
     }
 
@@ -593,7 +839,7 @@ mod tests {
     fn claude_one_window_strings_and_iso_times_are_accepted() {
         let v: Value = serde_json::from_str(r#"{"five_hour":{"utilization":"12","resets_at":"2025-02-01T16:00:00Z"}}"#).unwrap();
         let r = parse_claude_rate_limits(&v, None).unwrap();
-        assert_eq!(r.five_hour, Some(Window { used: 12.0, resets_at: Some(1_738_425_600_000) }));
+        assert_eq!(r.five_hour, Some(Window { used: 12.0, resets_at: Some(1_738_425_600_000), minutes: Some(300) }));
         assert_eq!(r.seven_day, None);
     }
 
@@ -626,8 +872,8 @@ mod tests {
     #[test]
     fn codex_token_count_lines_give_both_windows() {
         let r = parse_codex_line(&token_line("2025-02-01T12:00:00.500Z", 9.0, 33.0), None).unwrap();
-        assert_eq!(r.five_hour, Some(Window { used: 9.0, resets_at: Some(1_738_425_600_000) }));
-        assert_eq!(r.seven_day, Some(Window { used: 33.0, resets_at: Some(1_738_857_600_000) }));
+        assert_eq!(r.five_hour, Some(Window { used: 9.0, resets_at: Some(1_738_425_600_000), minutes: Some(300) }));
+        assert_eq!(r.seven_day, Some(Window { used: 33.0, resets_at: Some(1_738_857_600_000), minutes: Some(10_080) }));
         assert_eq!(r.captured_at, Some(1_738_411_200_500));
         assert_eq!(r.plan.as_deref(), Some("plus"));
     }
@@ -700,7 +946,7 @@ mod tests {
 
     #[test]
     fn the_newer_reading_wins_and_a_cached_one_is_flagged() {
-        let at = |t| Reading { five_hour: Some(Window { used: t as f64, resets_at: None }), captured_at: Some(t), ..Reading::default() };
+        let at = |t| Reading { five_hour: Some(Window { used: t as f64, resets_at: None, minutes: None }), captured_at: Some(t), ..Reading::default() };
         assert_eq!(resolve(Some(at(5)), Some(at(3))), Some((at(5), false)));
         assert_eq!(resolve(Some(at(3)), Some(at(5))), Some((at(5), true)));
         assert_eq!(resolve(None, Some(at(3))), Some((at(3), true)));
@@ -712,7 +958,7 @@ mod tests {
     fn readings_survive_the_cache_file() {
         let r = parse_claude_file(CLAUDE_FILE).unwrap();
         assert_eq!(Reading::from_json(&r.to_json()), Some(r));
-        let c = Reading { plan: Some("pro".into()), seven_day: Some(Window { used: 1.0, resets_at: None }), ..Reading::default() };
+        let c = Reading { plan: Some("pro".into()), seven_day: Some(Window { used: 1.0, resets_at: None, minutes: Some(10_080) }), ..Reading::default() };
         assert_eq!(Reading::from_json(&c.to_json()), Some(c));
         assert!(Reading::from_json(&json!({"fiveHour": null, "sevenDay": null})).is_none());
     }
@@ -863,5 +1109,205 @@ mod tests {
         assert_eq!(v["codex"]["plan"], "plus");
         assert_eq!(v["codex"]["windows"][0]["used"], 9.0);
         assert_eq!(v["codex"]["windows"][1]["resetsAt"], 1_738_857_600_000i64);
+    }
+
+    // ── reset windows, stale readings, polling ──────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn windows_are_named_by_their_length() {
+        assert_eq!(window_label(300), "5h");
+        assert_eq!(window_label(10_080), "7d");
+        assert_eq!(window_label(43_200), "30d");
+        assert_eq!(window_label(1_440), "1d");
+        assert_eq!(window_label(90), "90m");
+    }
+
+    #[test]
+    fn a_monthly_codex_plan_is_not_called_seven_days() {
+        let dir = scratch("v-month");
+        let p = paths_in(&dir);
+        let d = p.codex_home.join("sessions/2025/02/01");
+        std::fs::create_dir_all(&d).unwrap();
+        let line = r#"{"timestamp":"2025-02-01T12:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":77,"window_minutes":43200,"resets_at":1738857600},"secondary":null}}}"#;
+        std::fs::write(d.join("rollout-m.jsonl"), format!("{}\n", line)).unwrap();
+        let v = load_view(&p, 1_738_411_200_000);
+        assert_eq!(v["codex"]["windows"][0]["used"], Value::Null);
+        assert_eq!(v["codex"]["windows"][1]["used"], 77.0);
+        assert_eq!(v["codex"]["windows"][1]["label"], "30d");
+        assert_eq!(v["codex"]["windows"][1]["minutes"], 43_200);
+        // a Claude Code window is always 5h / 7d
+        assert_eq!(v["claude"]["windows"][0]["label"], "5h");
+        assert_eq!(v["claude"]["windows"][1]["label"], "7d");
+    }
+
+    #[test]
+    fn a_window_that_has_reset_and_an_old_reading_are_reported_as_such() {
+        let dir = scratch("v-stale");
+        let p = paths_in(&dir);
+        std::fs::create_dir_all(p.home.join(".claude")).unwrap();
+        std::fs::create_dir_all(p.claude_limits.parent().unwrap()).unwrap();
+        std::fs::write(&p.claude_limits, CLAUDE_FILE).unwrap();
+        // 30 s after it was written: live, nothing has reset
+        let v = load_view(&p, 1_738_400_030_000);
+        assert_eq!(v["claude"]["stale"], false);
+        assert_eq!(v["claude"]["ago"], "just now");
+        assert_eq!(v["claude"]["windows"][0]["expired"], false);
+        // a minute: still live; a moment later it is not
+        assert_eq!(load_view(&p, 1_738_400_060_000)["claude"]["stale"], false);
+        assert_eq!(load_view(&p, 1_738_400_060_001)["claude"]["stale"], true);
+        // seven hours later the 5-hour window has reset (its old percentage no longer counts), the weekly one has not
+        let v = load_view(&p, 1_738_425_601_000);
+        assert_eq!(v["claude"]["stale"], true);
+        assert_eq!(v["claude"]["ago"], "7 h ago");
+        assert_eq!(v["claude"]["capturedAt"], 1_738_400_000_000i64);
+        assert_eq!(v["claude"]["windows"][0]["expired"], true);
+        assert_eq!(v["claude"]["windows"][1]["expired"], false);
+        assert_eq!(v["claude"]["windows"][1]["used"], 41.2);
+        // nothing reports for Codex: not stale before half an hour
+        assert_eq!(v["codex"]["stale"], false);
+        assert!(v["codex"]["ago"].is_null());
+    }
+
+    #[test]
+    fn the_view_only_changes_when_something_shown_changes() {
+        let dir = scratch("v-same");
+        let p = paths_in(&dir);
+        std::fs::create_dir_all(p.home.join(".claude")).unwrap();
+        std::fs::create_dir_all(p.claude_limits.parent().unwrap()).unwrap();
+        std::fs::write(&p.claude_limits, CLAUDE_FILE).unwrap();
+        let mut s = Sources::default();
+        s.poll(&p, false);
+        let t = 1_738_400_010_000;
+        let a = s.build(&p, t);
+        s.poll(&p, false);
+        assert_eq!(a, s.build(&p, t + 1_000), "a second later nothing on show differs");
+        assert_ne!(a, s.build(&p, 1_738_400_061_000), "but it goes stale");
+    }
+
+    #[test]
+    fn the_claude_file_is_only_read_again_when_it_changed() {
+        let dir = scratch("p-claude");
+        let p = paths_in(&dir);
+        std::fs::create_dir_all(p.claude_limits.parent().unwrap()).unwrap();
+        std::fs::write(&p.claude_limits, CLAUDE_FILE).unwrap();
+        let mtime = std::fs::metadata(&p.claude_limits).unwrap().modified().unwrap();
+        let used = |s: &Sources| s.claude.as_ref().unwrap().1.as_ref().unwrap().five_hour.unwrap().used;
+        let mut s = Sources::default();
+        s.poll(&p, false);
+        assert_eq!(used(&s), 23.5);
+        // other numbers, same size and time: the file is not opened
+        std::fs::write(&p.claude_limits, CLAUDE_FILE.replace("23.5", "99.5")).unwrap();
+        set_mtime(&p.claude_limits, mtime);
+        s.poll(&p, false);
+        assert_eq!(used(&s), 23.5);
+        // a later modification time is read
+        set_mtime(&p.claude_limits, mtime + Duration::from_secs(2));
+        s.poll(&p, false);
+        assert_eq!(used(&s), 99.5);
+        // a forced poll (Settings' Refresh) always reads
+        std::fs::write(&p.claude_limits, CLAUDE_FILE.replace("23.5", "11.5")).unwrap();
+        set_mtime(&p.claude_limits, mtime + Duration::from_secs(2));
+        s.poll(&p, true);
+        assert_eq!(used(&s), 11.5);
+        // the file going away is noticed too
+        std::fs::remove_file(&p.claude_limits).unwrap();
+        s.poll(&p, false);
+        assert!(s.claude.as_ref().unwrap().1.is_none());
+    }
+
+    #[test]
+    fn the_codex_logs_are_only_read_when_the_newest_one_changed() {
+        let dir = scratch("p-codex");
+        let p = paths_in(&dir);
+        let d = p.codex_home.join("sessions/2025/02/01");
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("rollout-x.jsonl");
+        std::fs::write(&log, token_line("2025-02-01T12:00:00Z", 9.0, 33.0) + "\n").unwrap();
+        let mtime = std::fs::metadata(&log).unwrap().modified().unwrap();
+        let used = |s: &Sources| s.codex.reading.as_ref().unwrap().five_hour.unwrap().used;
+        let mut s = Sources::default();
+        s.poll(&p, false);
+        assert_eq!(used(&s), 9.0);
+        // same time: not read
+        std::fs::write(&log, token_line("2025-02-01T12:05:00Z", 70.0, 33.0) + "\n").unwrap();
+        set_mtime(&log, mtime);
+        s.poll(&p, false);
+        assert_eq!(used(&s), 9.0);
+        // a new time, but a log that is written to all the time is not read more than every few seconds
+        set_mtime(&log, mtime + Duration::from_secs(5));
+        s.poll(&p, false);
+        assert_eq!(used(&s), 9.0);
+        s.codex.eager = true;
+        s.poll(&p, false);
+        assert_eq!(used(&s), 70.0);
+    }
+
+    #[test]
+    fn the_status_line_gets_a_refresh_interval_and_older_entries_are_repaired() {
+        let dir = scratch("sl-r");
+        let f = dir.join("settings.json");
+        let exe = Path::new(EXE);
+        assert_eq!(statusline_install(&f, exe), Ok(Install::Added));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["statusLine"]["refreshInterval"], STATUSLINE_REFRESH_SECS);
+        assert_eq!(statusline_state(&f, exe), StatusLine::Ours);
+
+        // an entry an earlier version wrote: ours, without the interval, with a key of the user's
+        let command = wanted_command(exe).unwrap();
+        std::fs::write(&f, json!({"model": "opus", "statusLine": {"type": "command", "command": command, "padding": 2}}).to_string()).unwrap();
+        assert_eq!(statusline_state(&f, exe), StatusLine::NoRefresh);
+        assert_eq!(statusline_install(&f, exe), Ok(Install::Added));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["statusLine"]["refreshInterval"], STATUSLINE_REFRESH_SECS);
+        assert_eq!(v["statusLine"]["padding"], 2);
+        assert_eq!(v["statusLine"]["command"], command.as_str());
+        assert_eq!(v["model"], "opus");
+        assert_eq!(statusline_install(&f, exe), Ok(Install::Current));
+
+        // an interval the user chose stays
+        std::fs::write(&f, json!({"statusLine": {"type": "command", "command": command, "refreshInterval": 30}}).to_string()).unwrap();
+        assert_eq!(statusline_state(&f, exe), StatusLine::Ours);
+        assert_eq!(statusline_install(&f, exe), Ok(Install::Current));
+
+        // an entry that points elsewhere is repointed and given the interval, keeping its other keys
+        std::fs::write(&f, json!({"statusLine": {"type": "command", "command": "\"C:/old/waitplay-hook.exe\" statusline", "padding": 1}}).to_string()).unwrap();
+        assert_eq!(statusline_install(&f, exe), Ok(Install::Added));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["statusLine"]["refreshInterval"], STATUSLINE_REFRESH_SECS);
+        assert_eq!(v["statusLine"]["padding"], 1);
+        assert_eq!(statusline_state(&f, exe), StatusLine::Ours);
+
+        // a status line of the user's own is not given one
+        let mine = r#"{"statusLine":{"type":"command","command":"~/bin/my-status.sh"}}"#;
+        std::fs::write(&f, mine).unwrap();
+        assert_eq!(statusline_install(&f, exe), Ok(Install::KeptCustom));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), mine);
+    }
+
+    #[test]
+    fn the_running_app_repairs_a_missing_interval_but_never_connects_or_edits_anything_else() {
+        let dir = scratch("p-repair");
+        let p = paths_in(&dir);
+        let settings = claude_settings_file(&p.claude_dir);
+        std::fs::create_dir_all(&p.claude_dir).unwrap();
+        let command = wanted_command(Path::new(EXE)).unwrap();
+        std::fs::write(&settings, json!({"statusLine": {"type": "command", "command": command}}).to_string()).unwrap();
+        // a one-off read (Settings) reports it and leaves the file alone
+        let v = load_view(&p, 1);
+        assert_eq!(v["claude"]["action"], "repair");
+        assert_eq!(statusline_state(&settings, Path::new(EXE)), StatusLine::NoRefresh);
+        // the running app fixes it
+        let mut s = Sources { auto_repair: true, ..Sources::default() };
+        s.poll(&p, false);
+        assert_eq!(statusline_state(&settings, Path::new(EXE)), StatusLine::Ours);
+        assert_eq!(s.line.as_ref().unwrap().1, StatusLine::Ours);
+        assert_eq!(s.build(&p, 1)["claude"]["action"], Value::Null);
+        // no status line (disconnected on purpose), a user's own and another location are left as they are
+        for text in [r#"{"effortLevel":"high"}"#, r#"{"statusLine":{"type":"command","command":"my-line"}}"#, r#"{"statusLine":{"type":"command","command":"\"C:/old/waitplay-hook.exe\" statusline"}}"#] {
+            std::fs::write(&settings, text).unwrap();
+            let mut s = Sources { auto_repair: true, ..Sources::default() };
+            s.poll(&p, false);
+            assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+        }
     }
 }

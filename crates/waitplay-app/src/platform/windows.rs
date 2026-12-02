@@ -275,6 +275,8 @@ pub(crate) fn agent_process_names(lower_agent: &str) -> Option<&'static [&'stati
         Some(&["cursor", "code"]) // Cursor, or Code when Cursor isn't running
     } else if a.contains("cursor") {
         Some(&["cursor"])
+    } else if a.contains("antigravity") {
+        Some(&["antigravity ide", "antigravity"])
     } else if a.contains("chatgpt") || a.contains("codex") {
         Some(&["codex"])
     } else {
@@ -430,18 +432,9 @@ fn session_host(pid: u32, term_env: &waitplay_core::term_env::TermEnv) -> (Windo
     (window, host)
 }
 
-/// Brings the place of the agent running as `pid` to the front through `jump_service` (the port of Open Island's
-/// `TerminalJumpService`, Windows branch: WSL tmux and Zellij panes, WezTerm panes, an editor's project, the window of the terminal or
-/// app that owns the session). The session's resolved `jump_target` is used when there is one; a session no probe has placed yet gets
-/// the target its hook environment, folder and process tree describe. When the service cannot place the session, or nothing but the
-/// window that hosts the agent is known, that window comes forward (a terminal's tabs share one window). `false` when nothing could be
-/// brought forward.
-pub fn jump_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
-    let (window, host) = session_host(pid, term_env);
-    raise_session(window, &host, cwd, term_env, jump_target)
-}
-
-/// [`jump_to_session`] for a session whose host window and executable are known.
+/// Brings the place of the session to the front: see `win_session.rs` (`jump_session`). This one keeps the older contract for a
+/// session whose host window and executable are already known: the service's own target (an editor's project, a WSL multiplexer pane,
+/// a WezTerm pane) or, failing that, the host window.
 fn raise_session(window: WindowId, host: &str, cwd: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
     let target = match jump_target {
         Some(t) => t.clone(),
@@ -467,13 +460,16 @@ fn raise_session(window: WindowId, host: &str, cwd: &str, term_env: &waitplay_co
     }
 }
 
+#[path = "win_session.rs"]
+mod session;
+pub use self::session::{jump_session, JumpKind, JumpRequest};
+
 /// The Windows half of sending text (see `text_send.rs`).
 struct WinSend<'a> {
+    pid: u32,
     cwd: &'a str,
     term_env: &'a waitplay_core::term_env::TermEnv,
     jump_target: Option<&'a waitplay_core::session_state::JumpTarget>,
-    window: WindowId,
-    host: String,
 }
 
 impl crate::text_send::Host for WinSend<'_> {
@@ -486,21 +482,28 @@ impl crate::text_send::Host for WinSend<'_> {
         None
     }
 
-    /// Brings the terminal window forward and types into it, but only once that window really is in front: keys typed while another
-    /// window has the focus would go to that window.
+    /// Brings the session's own terminal tab forward and types into it, but only once that window really is in front: keys typed
+    /// while another window has the focus would go to that window. A terminal whose tab could not be told from the others gets nothing,
+    /// since the text would land in another agent's prompt.
     fn keystrokes(&mut self, keys: &[crate::text_send::Key]) -> bool {
-        if self.window == NO_WINDOW || !is_window(self.window) || window_pid(self.window) == current_pid() {
+        let req = JumpRequest {
+            id: String::new(),
+            agent: String::new(),
+            pid: self.pid,
+            cwd: self.cwd.to_string(),
+            term_env: self.term_env.clone(),
+            target: self.jump_target.cloned(),
+        };
+        let landed = jump_session(&req);
+        if landed.kind != JumpKind::Exact || landed.window == NO_WINDOW || !is_window(landed.window) || window_pid(landed.window) == current_pid() {
             return false;
         }
-        // the same raise as a click on "Jump"
-        if !raise_session(self.window, &self.host, self.cwd, self.term_env, self.jump_target) {
-            return false;
-        }
-        let target_pid = window_pid(self.window);
+        let window = landed.window;
+        let target_pid = window_pid(window);
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
         loop {
             let front = foreground_window();
-            if front == self.window || (front != NO_WINDOW && window_pid(front) == target_pid) {
+            if front == window || (front != NO_WINDOW && window_pid(front) == target_pid) {
                 break;
             }
             if std::time::Instant::now() >= deadline {
@@ -557,8 +560,8 @@ fn type_keys(keys: &[crate::text_send::Key]) -> bool {
 /// Types `text` (an Enter after it) into the terminal of the agent running as `pid`: through its multiplexer pane or terminal when
 /// that can name the pane, otherwise by bringing its window forward and typing. `false` when it could not be delivered.
 pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
-    let (window, host) = session_host(pid, term_env);
-    let mut h = WinSend { cwd, term_env, jump_target, window, host: host.clone() };
+    let (_, host) = session_host(pid, term_env);
+    let mut h = WinSend { pid, cwd, term_env, jump_target };
     // the resolved jump target (a WezTerm pane, a tmux pane of the WSL distribution the hook named) completes what the hook reported
     let (env, _) = crate::text_send::with_jump_target(crate::jump::Os::Windows, term_env, "", jump_target);
     crate::text_send::execute(crate::jump::Os::Windows, &env, "", &host, text, &mut h)
@@ -703,11 +706,7 @@ pub(crate) trait TabSource {
     fn name(&self, i: usize) -> String;
 }
 
-/// Title with spinner/emoji/status glyphs removed: ASCII only, leading punctuation trimmed.
-pub(crate) fn stable_title(name: &str) -> String {
-    let ascii: String = name.chars().filter(|c| (' '..'\u{7f}').contains(c)).collect();
-    ascii.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).trim().to_string()
-}
+pub(crate) use crate::jump::win_tabs::stable_title;
 
 /// Selected-tab bookkeeping (port of the logic in `TerminalTabTracker`). Tabs are tracked by position because UIA RuntimeIds
 /// are not stable and titles churn; when tabs are added/closed the tab is re-located by its stable title.
@@ -844,6 +843,18 @@ mod uia {
                     .and_then(|e| e.CurrentName())
                     .map(|b| b.to_string())
                     .unwrap_or_default()
+            }
+        }
+    }
+
+    impl Items {
+        /// Selects tab `i` (the same as a click on it).
+        pub(super) fn select(&self, i: usize) -> bool {
+            unsafe {
+                let Ok(e) = self.0.GetElement(i as i32) else { return false };
+                let Ok(p) = e.GetCurrentPattern(UIA_SelectionItemPatternId) else { return false };
+                let Ok(p) = p.cast::<IUIAutomationSelectionItemPattern>() else { return false };
+                p.Select().is_ok()
             }
         }
     }

@@ -231,13 +231,16 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
     let display = opt_text(s, "agentDisplayName", 40).unwrap_or_else(|| tool.display_name().to_string());
     let title = if workspace.is_empty() { display } else { format!("{} \u{b7} {}", display, workspace) };
     let terminal = jump_text(s, "terminalApp").or_else(|| opt_text(s, "terminal", 80));
-    // `liveAttachmentKey` of the Open Island view of the session: the terminal place it is attached to
+    let pid = s.get("pid").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
+    // `liveAttachmentKey` of the Open Island view of the session: the terminal place it is attached to. A place that is only a folder
+    // (two tabs of one terminal in one project look the same) is not told apart by that: such sessions are one place only when they are
+    // one process.
     let attachment_key = serde_json::from_value::<waitplay_core::AgentSessionInfo>(s.clone())
         .ok()
         .and_then(|i| waitplay_core::session_bridge::session_from_info(&i))
         .and_then(|o| waitplay_core::process_monitoring::live_attachment_key(&o))
-        .or_else(|| opt_text(s, "tty", 40));
-    let pid = s.get("pid").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
+        .map(|k| if k.contains(":cwd:") { (pid != 0).then(|| format!("pid:{}", pid)) } else { Some(k) })
+        .unwrap_or_else(|| opt_text(s, "tty", 40));
     let tty = text(s, "tty", 40);
     let term_env = s.get("termEnv").and_then(Value::as_object).map(waitplay_core::term_env::sanitize).unwrap_or_default();
     // the resolved jump target completes what the hook reported (a session found by its process has no hook environment)
@@ -311,7 +314,11 @@ pub fn build(body: &str, pending: &[Pending], answered: &HashSet<String>, now: i
         let sid = text(raw, "sessionId", 128);
         let id_for_pending = if sid.is_empty() { text(raw, "agent", 40) } else { sid };
         let p = pending.iter().find(|p| p.session_id == id_for_pending);
-        let Some((s, h, finished)) = session_from(raw, p, answered.contains(&id_for_pending), now, os) else { continue };
+        let Some((mut s, h, finished)) = session_from(raw, p, answered.contains(&id_for_pending), now, os) else { continue };
+        // two sessions that say the same id (none at all: the agent's name) are two rows, never one
+        if snap.handles.contains_key(&s.id) {
+            s.id = format!("{}~{}", s.id, snap.sessions.len());
+        }
         if let Some(p) = p {
             claimed.insert(p.id.as_str());
         }
@@ -944,8 +951,18 @@ impl Host {
         let app = self.appearance();
         let sessions = self.sessions();
         let (primary, _) = model::session_buckets(sessions, now, app.completed_stale_threshold.ms());
+        let suffixes = model::row_suffixes(sessions, &primary);
         let sorted = model::sort_sessions(sessions, primary, app.session_sort);
-        sorted.iter().map(|&i| model::row_json(&sessions[i], now, &app, false, RowPresentation::List, self.prefs.completion_reply)).collect()
+        sorted
+            .iter()
+            .map(|&i| {
+                let mut v = model::row_json(&sessions[i], now, &app, false, RowPresentation::List, self.prefs.completion_reply);
+                if let Some(s) = suffixes.get(&sessions[i].id) {
+                    v["suffix"] = json!(s);
+                }
+                v
+            })
+            .collect()
     }
 
     fn form_json(&mut self, card: &IslandSession) -> Value {
@@ -970,10 +987,19 @@ impl Host {
         let sections = model::sections(&sessions, &primary, &app, now);
         let overview = model::overview_items(&sessions, &primary, stale, now);
         let shown: Vec<usize> = sections.iter().flat_map(|s| s.sessions.iter().copied()).take(MAX_ROWS).collect();
-        let rows: Vec<Value> = shown.iter().map(|&i| model::row_json(&sessions[i], now, &app, false, RowPresentation::List, reply)).collect();
+        let suffixes = model::row_suffixes(&sessions, &primary);
+        let row_of = |i: usize, presentation: RowPresentation| {
+            let mut v = model::row_json(&sessions[i], now, &app, presentation == RowPresentation::Notification, presentation, reply);
+            if let Some(s) = suffixes.get(&sessions[i].id) {
+                v["suffix"] = json!(s);
+            }
+            v
+        };
+        let rows: Vec<Value> = shown.iter().map(|&i| row_of(i, RowPresentation::List)).collect();
         let section_json: Vec<Value> = sections.iter().map(|s| json!({ "id": s.id, "title": s.title, "ids": s.sessions.iter().filter(|i| shown.contains(i)).map(|&i| sessions[i].id.clone()).collect::<Vec<_>>() })).collect();
-        let card_session = self.coord.surface.session_id().and_then(|id| sessions.iter().find(|s| s.id == id)).cloned();
-        let card = card_session.as_ref().map(|s| model::row_json(s, now, &app, true, RowPresentation::Notification, reply));
+        let card_session = self.coord.surface.session_id().and_then(|id| sessions.iter().position(|s| s.id == id));
+        let card = card_session.map(|i| row_of(i, RowPresentation::Notification));
+        let card_session = card_session.map(|i| sessions[i].clone());
         let form = card_session.as_ref().map(|s| self.form_json(s)).unwrap_or(Value::Null);
         let closed_label = model::closed_label(&sessions, &primary, app.center_label);
         let right = self.grid.right_slot(&sessions, &primary, app.right_slot).map(|c| model::right_slot_json(&c));
@@ -1063,6 +1089,24 @@ mod tests {
         let mut h = Host::new(Os::Windows);
         h.configure(&IslandPrefs::default(), false, true);
         h
+    }
+
+    /// Two tabs of one terminal in one folder are two rows told apart by their suffix, and two sessions that name no id stay two rows.
+    #[test]
+    fn two_terminals_in_one_project_stay_two_rows_with_a_suffix() {
+        let tab = |id: &str, pid: u32| format!(r#"{{"sessionId":"{id}","agent":"omp","status":"WORKING","lastEventAt":{n},"currentTaskStartedAt":{n},"cwd":"C:\\work\\app","pid":{pid},"terminal":"Windows Terminal","discovered":true}}"#, n = NOW - 500);
+        let body = sessions_body(&format!("{},{}", tab("found-omp-15120", 15120), tab("found-omp-26032", 26032)));
+        let mut h = host();
+        h.set_sessions(Some(&body), NOW, &quiet_none);
+        let rows = h.state_json(NOW, &json!({}), true)["rows"].clone();
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2, "same folder, same terminal: still two sessions");
+        let mut suffixes: Vec<&str> = rows.iter().map(|r| r["suffix"].as_str().unwrap()).collect();
+        suffixes.sort();
+        assert_eq!(suffixes, ["15120", "26032"]);
+        let anon = |pid: u32| format!(r#"{{"agent":"omp","status":"WORKING","lastEventAt":{n},"cwd":"C:\\a","pid":{pid},"terminal":"Windows Terminal","discovered":true}}"#, n = NOW - 500);
+        let snap = build(&sessions_body(&format!("{},{}", anon(1), anon(2))), &[], &HashSet::new(), NOW, Os::Windows).unwrap();
+        assert_eq!((snap.sessions.len(), snap.handles.len()), (2, 2), "an id both say is not the row's identity twice");
     }
 
     #[test]

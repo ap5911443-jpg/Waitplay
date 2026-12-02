@@ -84,7 +84,7 @@ pub const HEADER_TOP_PAD: f64 = 2.0;
 /// Vibe Play's status row under the header strip (what the agents do and the chevron).
 pub const STATUS_ROW: f64 = 56.0;
 /// `sessionPanelHeader` / `sessionPanelFooter`, `sessionListSideInset` (notch / top bar), `maxSessionListHeight`,
-/// `openedEmptyStateHeight`, `maxVisibleSessionRows`, the least a row is tall (`estimatedIslandRowHeight`).
+/// `openedEmptyStateHeight`, `maxVisibleSessionRows`, the least a row is tall (`estimatedIslandRowHeight`: the title and the prompt line).
 pub const LIST_HEADER: f64 = 36.0;
 pub const LIST_FOOTER: f64 = 10.0;
 pub const NOTCH_SIDE_INSET: f64 = 46.0;
@@ -92,7 +92,7 @@ pub const TOP_BAR_SIDE_INSET: f64 = 16.0;
 pub const MAX_LIST_HEIGHT: f64 = 560.0;
 pub const EMPTY_STATE_HEIGHT: f64 = 108.0;
 pub const MAX_VISIBLE_ROWS: usize = 6;
-pub const ROW_HEIGHT: f64 = 40.0;
+pub const ROW_HEIGHT: f64 = 56.0;
 /// The room an opened island leaves on a display above its list (header strip, status row, controls) when the list is capped to fit.
 const LIST_RESERVE: f64 = 220.0;
 
@@ -431,7 +431,7 @@ mod tests {
         let l = mac();
         assert_eq!(l.opened_height(0), 32.0 + 108.0, "the empty state");
         assert_eq!(l.opened_height(1), 32.0 + 108.0, "one row still fits the empty state's height");
-        assert_eq!(l.opened_height(3), 32.0 + 36.0 + 10.0 + 120.0);
+        assert_eq!(l.opened_height(3), 32.0 + 36.0 + 10.0 + 3.0 * 56.0);
         assert_eq!(l.opened_height(6), l.opened_height(50), "at most six rows are counted");
         let small = Layout::compute(&Inputs { visible: Size { w: 1000.0, h: 400.0 }, ..inputs(Profile::Notch, Some(MACBOOK), Content::default()) });
         assert!(small.list.max_height < 560.0 && small.list.max_height >= 108.0, "a short display caps the list");
@@ -500,7 +500,7 @@ mod tests {
         assert_eq!(j["closed"], json!({ "w": 273.0, "h": 32.0, "f": 0.0, "r": 16.0 }));
         assert_eq!(j["open"]["w"], 540.0);
         assert_eq!(j["open"]["f"], 22.0);
-        assert_eq!(j["open"]["h"], 32.0 + 36.0 + 10.0 + 120.0);
+        assert_eq!(j["open"]["h"], 32.0 + 36.0 + 10.0 + 3.0 * 56.0);
         assert_eq!(j["notice"]["w"], 620.0);
         assert_eq!((j["hdr"]["padX"].clone(), j["list"]["side"].clone()), (json!(46.0), json!(46.0)));
         assert_eq!(j["notch"], json!({ "w": 185.0, "h": 32.0 }));

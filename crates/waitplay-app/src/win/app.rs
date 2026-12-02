@@ -102,6 +102,8 @@ enum Ev {
     Update(Fetched),
     /// A reply typed into the island was handed to the agent's terminal: (session id, delivered).
     Reply(String, bool),
+    /// A jump that could not place the session exactly, with what the island says about it: (toast kind, title, text).
+    JumpNotice(&'static str, String, String),
 }
 
 /// The shell's spring (stiffness 200, damping 26) as the step response the page's CSS easing uses: progress at 22 equal steps.
@@ -698,6 +700,10 @@ impl App {
         self.configure_island();
         let suppress = self.settings.suppress_frontmost_notifications;
         if self.island.tick(now_ms(), &|h| App::quiet_sessions(suppress, h)) {
+            self.render();
+        }
+        // the usage limits follow their files every second (a stat each, read again only when one changed); drawn again only when what shows changed
+        if usage::tick() {
             self.render();
         }
         // a notification on screen is timed to the second; everything else refreshes every REFRESH_EVERY ticks
@@ -1711,24 +1717,33 @@ impl App {
         }
     }
 
-    /// A click on "Jump to this session": brings the window (on a Mac the exact terminal tab or editor project) the agent runs in to the
-    /// front. Off the UI thread, since on a Mac it runs a script.
+    /// A click on "Jump to this session": brings the exact place of the session to the front: its Windows Terminal tab (found by the
+    /// agent's process or `WT_SESSION`, not by guessing a window), or the IDE window that has its folder open. Off the UI thread, since
+    /// it reads the terminal's tab strip. A session that cannot be placed says so on the island instead of raising something else.
     fn focus_session(&mut self, id: &str) {
         let Some(h) = self.island.handle(id) else { return };
-        let (pid, cwd, tty, term_env, agent, jump_target) = (h.pid, h.cwd.clone(), h.tty.clone(), h.term_env.clone(), h.agent.clone(), h.jump_target.clone());
-        let id = id.to_string();
+        let req = platform::JumpRequest { id: id.to_string(), agent: h.agent.clone(), pid: h.pid, cwd: h.cwd.clone(), term_env: h.term_env.clone(), target: h.jump_target.clone() };
+        let (id, proxy) = (id.to_string(), self.proxy.clone());
         let _ = std::thread::Builder::new().name("wp-jump".into()).spawn(move || {
-            if (pid != 0 || jump_target.is_some()) && platform::jump_to_session(pid, &cwd, &tty, &term_env, jump_target.as_ref()) {
-                return;
-            }
-            // agents followed by a watcher (OMP, Codex, ...) report no process: bring up the window of that agent's program instead
-            let w = platform::find_window_for_agent(&agent);
-            if w != platform::NO_WINDOW {
-                platform::focus_window(w);
-            } else {
-                wp_info!("jump: no window found for session {}", id);
+            let out = platform::jump_session(&req);
+            match out.kind {
+                platform::JumpKind::Exact => wp_info!("jump {}: {}", id, out.message),
+                platform::JumpKind::Partial => {
+                    wp_warn!("jump {}: {}", id, out.message);
+                    let _ = proxy.send_event(Ev::JumpNotice("waiting", "Not sure which tab.".into(), out.message));
+                }
+                platform::JumpKind::Missing => {
+                    wp_warn!("jump {}: {}", id, out.message);
+                    let _ = proxy.send_event(Ev::JumpNotice("error", "No terminal found.".into(), out.message.trim_start_matches("No terminal found: ").to_string()));
+                }
             }
         });
+    }
+
+    /// The island tells what a jump could not do.
+    fn on_jump_notice(&mut self, kind: &'static str, title: String, body: String) {
+        self.tracker.notice(kind, title, body);
+        self.render();
     }
 
     /// "Send" in a reply box of the island: types the text into the terminal of the session. Only called for a click or Enter in the
@@ -2671,6 +2686,7 @@ pub fn run() -> Result<(), String> {
             Event::UserEvent(Ev::Prefs(id, data, ok)) => app.on_prefs(id, data, ok, target),
             Event::UserEvent(Ev::Update(f)) => app.on_update(f),
             Event::UserEvent(Ev::Reply(id, ok)) => app.on_reply(&id, ok),
+            Event::UserEvent(Ev::JumpNotice(kind, title, body)) => app.on_jump_notice(kind, title, body),
             Event::UserEvent(Ev::Ipc(Target::Settings, body)) => app.on_settings_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Widget, body)) => app.on_widget_ipc(&body, target),
             Event::UserEvent(Ev::Ipc(Target::Account, body)) => app.on_account_ipc(&body),

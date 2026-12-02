@@ -634,6 +634,10 @@ impl App {
         if self.island.tick(now_ms(), &|h| App::quiet_sessions(suppress, h)) {
             self.render();
         }
+        // the usage limits follow their files every second (a stat each, read again only when one changed); drawn again only when what shows changed
+        if usage::tick() {
+            self.render();
+        }
         // a notification on screen is timed to the second; everything else refreshes every REFRESH_EVERY ticks
         if self.tracker.toast().is_some() && self.ticks % REFRESH_EVERY != 0 {
             self.render();

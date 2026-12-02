@@ -146,6 +146,19 @@ const PersonalizationPreview = (function () {
 .pp-d1{font-size:12.5px;font-weight:600;color:rgba(255,255,255,.84)}
 .pp-d2{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78)}
 .pp-cmd{font:600 11.5px/1.3 ${MONO};color:rgba(255,255,255,.78);background:rgba(255,255,255,.045);border-radius:7px;padding:6px 10px}
+.pp-dh{display:flex;align-items:center;gap:10px;align-self:stretch;min-height:22px}
+.pp-jump{margin-left:auto;flex:none;padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.08);color:#fff;white-space:nowrap}
+.pp-jump.pp-solo{margin-left:0}
+.pp-note{font-size:11.2px;line-height:15px;color:rgba(255,255,255,.62)}
+.pp-btns{display:flex;gap:6px;align-self:stretch}
+.pp-pb{flex:1;height:26px;border-radius:13px;display:flex;align-items:center;justify-content:center;padding:0 14px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.08);color:#fff}
+.pp-pb.allow{background:rgba(47,210,139,.22);box-shadow:inset 0 0 0 1px rgba(47,210,139,.55)} .pp-pb.deny{background:rgba(255,97,89,.2);box-shadow:inset 0 0 0 1px rgba(255,97,89,.5)}
+.pp-btns .pp-pb:nth-child(3){flex:1.4;font-weight:500;color:rgba(255,255,255,.62)}
+.pp-reply{display:flex;align-items:center;gap:6px;align-self:stretch} .pp-reply .pp-pb{flex:none}
+.pp-input{flex:1;height:28px;border-radius:14px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:rgba(255,255,255,.55);background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.pp-usage{margin-left:auto;display:flex;gap:6px;flex:none}
+.pp-usage+.pp-gear{margin-left:0}
+.pp-uchip{display:inline-flex;align-items:center;gap:6px;font:600 10px/1 ${MONO};background:rgba(255,255,255,.08);border-radius:999px;padding:4px 8px;color:rgba(255,255,255,.62);white-space:nowrap}
 @media (max-width:640px){.pp-term{display:none}.pp-eyebrow{display:none}}
 `;
   (function () { const s = document.createElement("style"); s.textContent = CSS; document.head.append(s); })();
@@ -259,13 +272,14 @@ const PersonalizationPreview = (function () {
     const mc = glyph();
     mc.show("waiting", { on: true, intensity: "subtle" });
     const metric = (n, text, tint) => el("span", "", tint ? Object.assign(el("i"), { style: "background:" + tint }) : null, text == null ? String(n) : n + " " + text);
+    const usage = el("div", "pp-usage", ...[["Cl", [["5h", 3, "#2fd28b"], ["7d", 50, "#2fd28b"]]], ["Cx", [["7d", 77, "#ffb02e"]]]].map(([n, ws]) => el("span", "pp-uchip", el("b", "", n), ...ws.map(([l, p, c]) => Object.assign(el("span", "", l + " " + p + "%"), { style: "color:" + c })))));
     const metrics = el("div", "pp-metrics", Object.assign(metric(5, null), { className: "tot" }), metric(2, "wait", TINT.approval), metric(1, "run", TINT.running), metric(1, "done", TINT.done), metric(1, "idle", TINT.idle));
     const gear = el("span", "pp-gear", icon16(P.gear));
-    const head = el("div", "pp-head", mc.el, el("span", "pp-eyebrow", "Sessions"), metrics, gear);
+    const head = el("div", "pp-head", mc.el, el("span", "pp-eyebrow", "Sessions"), metrics, usage, gear);
     const body = el("div");
     const clip = el("div", "pp-clip", head, body, el("div", "pp-foot"));
     const panel = el("div", "pp-panel", clip);
-    const collapsed = new Set();
+    const opened = new Set(ITEMS.filter(i => i.phase !== "idle").map(i => i.id));   // like the island: every live row starts open
     let last = null;
 
     function indicator(it, ind) {
@@ -277,16 +291,23 @@ const PersonalizationPreview = (function () {
         : el("span", "pp-gl", Object.assign(el("i"), { style: "height:10px" }), Object.assign(el("i"), { style: "height:10px" }));
       return el("span", "pp-ind", g);
     }
+    /* the body of an open row, as the island draws it: the label (or what the session does) with the jump button on its line, then what
+       the session needs: the command with Allow / Deny, the question, the reply box */
     function detail(it) {
       const d = el("div", "pp-detail");
-      if (it.phase === "approval") d.append(el("div", "pp-d1", "Tool permission requested"), noTr(el("div", "pp-cmd", "$ npm run build")));
-      else if (it.phase === "answer") d.append(el("div", "pp-d1", "Pick or type an answer"));
-      else if (it.phase === "running") d.append(el("div", "pp-d2", it.detail));
-      else if (it.phase === "done") d.append(el("div", "pp-d1", "Reply available"));
+      const dh = el("div", "pp-dh");
+      const jump = el("span", "pp-jump", "Jump to this session");
+      const btns = (...names) => el("div", "pp-btns", ...names.map((n, i) => el("span", "pp-pb" + (i === 0 ? " allow" : i === 1 ? " deny" : ""), n)));
+      if (it.phase === "approval") d.append(dh, noTr(el("div", "pp-cmd", "$ npm run build")), btns("Allow", "Deny", "Ask in terminal")), dh.append(el("div", "pp-d1", "Tool permission requested"));
+      else if (it.phase === "answer") d.append(dh, el("div", "pp-note", "Which notification copy?"), el("span", "pp-jump pp-solo", "Answer\u2026")), dh.append(el("div", "pp-d1", "Pick or type an answer"));
+      else if (it.phase === "running") d.append(dh), dh.append(el("div", "pp-d2", it.detail));
+      else if (it.phase === "done") d.append(dh, el("div", "pp-reply", el("span", "pp-input", "Reply to Gemini\u2026"), el("span", "pp-pb", "Send"))), dh.append(el("div", "pp-d1", "Reply available"));
+      else d.append(dh, el("div", "pp-note", "You: wrap up the release notes"));
+      dh.append(jump);
       return d;
     }
     function row(it, o) {
-      const open = it.phase !== "idle" && !collapsed.has(it.id);
+      const open = opened.has(it.id);
       const title = el("div", "pp-title");
       title.append(noTr(el("b", "", it.project)));
       if (it.branch) title.append(noTr(el("u", "", " (" + it.branch + ")")));
@@ -294,9 +315,9 @@ const PersonalizationPreview = (function () {
       const agent = noTr(el("span", "pp-agent", it.short)); agent.style.setProperty("--ac", it.color);
       const term = noTr(el("span", "pp-term", it.term));
       const chev = el("button", "pp-chev", icon16(open ? P.down : P.right));
-      chev.type = "button"; chev.setAttribute("aria-label", it.phase === "idle" ? "Session" : open ? "Collapse" : "Expand"); chev.setAttribute("aria-expanded", String(open));
-      if (it.phase === "idle") chev.disabled = true;
-      else chev.addEventListener("click", () => { if (collapsed.has(it.id)) collapsed.delete(it.id); else collapsed.add(it.id); draw(last); });
+      chev.type = "button"; chev.setAttribute("aria-label", open ? "Collapse" : "Expand"); chev.setAttribute("aria-expanded", String(open));
+      /* one open at a time: opening a row closes the others, closing one closes only it */
+      chev.addEventListener("click", () => { if (opened.has(it.id)) opened.delete(it.id); else { opened.clear(); opened.add(it.id); } draw(last); });
       const age = it.phase === "done" ? STALE_TEXT[o.threshold] : it.age;
       const r1 = el("div", "pp-r1", indicator(it, o.indicator),
         el("div", "pp-tx", title, it.prompt ? el("div", "pp-prompt", it.prompt) : null),

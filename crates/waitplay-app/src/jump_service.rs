@@ -1242,6 +1242,18 @@ return """#
         let hints = [Some(target.pane_title.as_str()).filter(|t| !t.is_empty()), Some(target.workspace_name.as_str()).filter(|t| !t.is_empty()), None];
         match app {
             Some(app) => {
+                // an editor runs all its windows in one process, so the host window of an agent is merely the first of them: the window
+                // that has the session's folder open comes first
+                if matches!(app.kind, WinKind::Editor(_) | WinKind::JetBrains(_) | WinKind::Zed(_)) {
+                    if let Some(folder) = hints[1] {
+                        for stem in app.stems {
+                            let found = w.find_window(stem, Some(folder));
+                            if found != NO_WINDOW && w.focus_window(found) {
+                                return Some(app.display_name.to_string());
+                            }
+                        }
+                    }
+                }
                 if host != NO_WINDOW && w.window_stem(host).is_some_and(|s| app.stems.contains(&s.as_str())) && w.focus_window(host) {
                     return Some(app.display_name.to_string());
                 }
@@ -1316,6 +1328,7 @@ const WINDOWS_APPS: &[WinApp] = &[
     WinApp { display_name: "Claude.app", aliases: &["claude.app", "claude desktop", "claude"], stems: &["claude"], kind: WinKind::Plain },
     WinApp { display_name: "Conductor", aliases: &["conductor"], stems: &["conductor"], kind: WinKind::Plain },
     WinApp { display_name: "Cursor", aliases: &["cursor"], stems: &["cursor"], kind: WinKind::Editor("cursor") },
+    WinApp { display_name: "Antigravity", aliases: &["antigravity", "antigravity ide", "antigravity-ide"], stems: &["antigravity ide", "antigravity"], kind: WinKind::Editor("antigravity-ide") },
     WinApp { display_name: "VS Code", aliases: &["vscode", "code", "visual studio code"], stems: &["code"], kind: WinKind::Editor("code") },
     WinApp { display_name: "VS Code Insiders", aliases: &["vscode-insiders", "code-insiders", "code - insiders"], stems: &["code - insiders"], kind: WinKind::Editor("code-insiders") },
     WinApp { display_name: "Windsurf", aliases: &["windsurf"], stems: &["windsurf"], kind: WinKind::Editor("windsurf") },
@@ -1340,6 +1353,13 @@ fn normalize_windows_app_name(preferred_name: &str) -> String {
 
 fn resolve_windows_app(normalized: &str) -> Option<&'static WinApp> {
     WINDOWS_APPS.iter().find(|a| a.display_name.to_lowercase() == normalized || a.aliases.contains(&normalized) || a.stems.contains(&normalized))
+}
+
+/// The display name and executable stems of the Windows editor `name` stands for (`"Cursor"`, `"VS Code"`, `"antigravity"`): an
+/// application whose windows each have a folder open. `None` for a terminal, any other application, an unknown name or an empty one.
+pub fn editor_app(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let app = resolve_windows_app(&normalize_windows_app_name(name))?;
+    matches!(app.kind, WinKind::Editor(_) | WinKind::JetBrains(_) | WinKind::Zed(_)).then_some((app.display_name, app.stems))
 }
 
 // ---------------------------------------------------------------------------------------------------------------- pure helpers

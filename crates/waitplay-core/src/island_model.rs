@@ -689,17 +689,36 @@ impl IslandSession {
         self.latest_prompt_text().is_some() || non_empty(&self.last_assistant_message).is_some()
     }
 
-    /// `spotlightAgeBadge`: "<1m", "5m", "2h", "3d".
+    /// `spotlightAgeBadge`: "now", "5m", "2h", "3d".
     pub fn age_badge(&self, now: i64) -> String {
         let age = ((now - self.activity_date()) / 1000).max(0);
         if age < 60 {
-            "<1m".into()
+            "now".into()
         } else if age < 3_600 {
             format!("{}m", (age / 60).max(1))
         } else if age < 86_400 {
             format!("{}h", (age / 3_600).max(1))
         } else {
             format!("{}d", (age / 86_400).max(1))
+        }
+    }
+
+    /// The age slot of a row: the age, or "idle" for a finished session that has been quiet for a long time.
+    pub fn age_label(&self, now: i64, inactive: bool) -> String {
+        if inactive && self.phase == Phase::Completed {
+            "idle".into()
+        } else {
+            self.age_badge(now)
+        }
+    }
+
+    /// The hover text of the age slot: how long ago the session last did something.
+    pub fn age_title(&self, now: i64) -> String {
+        let age = self.age_badge(now);
+        if age == "now" {
+            "Active just now".into()
+        } else {
+            format!("Last activity {} ago", age)
         }
     }
 
@@ -798,6 +817,28 @@ impl IslandSession {
             return if self.phase == Phase::Completed { self.notification_completed_prompt_line() } else { self.notification_header_prompt_line(now) };
         }
         self.prompt_line_text(now).or_else(|| if expanded { self.latest_prompt_text().map(|p| format!("You: {}", p)) } else { None })
+    }
+
+    /// What the row says after "workspace (branch) ·": what the session needs or does right now. `inactive`: a finished session that has been quiet for a long time ("Completed earlier").
+    pub fn row_status_text(&self, now: i64, can_reply: bool, inactive: bool) -> String {
+        match self.phase {
+            Phase::WaitingForApproval => {
+                let tool = self.permission.as_ref().and_then(|p| non_empty(&p.tool_name)).map(current_tool_display_name);
+                match tool {
+                    Some(t) => format!("Approve {}", t),
+                    None => "Approval needed".into(),
+                }
+            }
+            Phase::WaitingForAnswer => "Waiting for answer".into(),
+            Phase::Running => match self.activity_line_text(now).map(|a| trimmed(&a).to_string()).filter(|a| !a.is_empty()) {
+                Some(a) => a,
+                None => "Running".into(),
+            },
+            Phase::Completed if self.failed => "Failed".into(),
+            Phase::Completed if inactive => "Completed earlier".into(),
+            Phase::Completed if can_reply => "Reply available".into(),
+            Phase::Completed => "Completed".into(),
+        }
     }
 
     /// `notificationCardIdentity`: a card with another identity is a new card (it animates in again, its fields start empty).
@@ -927,7 +968,7 @@ pub fn session_buckets(sessions: &[IslandSession], now: i64, stale: Option<i64>)
     ranked.sort_by(|&a, &b| {
         let (sa, sb) = (&sessions[a], &sessions[b]);
         let (pa, pb) = (display_priority(sa, now, stale), display_priority(sb, now, stale));
-        pb.cmp(&pa).then_with(|| sb.activity_date().cmp(&sa.activity_date())).then_with(|| natural_cmp(&sa.title, &sb.title))
+        pb.cmp(&pa).then_with(|| sb.activity_date().cmp(&sa.activity_date())).then_with(|| natural_cmp(&sa.title, &sb.title)).then_with(|| sa.id.cmp(&sb.id))
     });
     let mut primary = Vec::new();
     let mut claimed: Vec<&str> = Vec::new();
@@ -965,7 +1006,7 @@ pub fn sort_sessions(sessions: &[IslandSession], list: Vec<usize>, sort: Session
             let mut l = list;
             l.sort_by(|&a, &b| {
                 let (sa, sb) = (&sessions[a], &sessions[b]);
-                sb.activity_date().cmp(&sa.activity_date()).then_with(|| natural_cmp(&sa.title, &sb.title))
+                sb.activity_date().cmp(&sa.activity_date()).then_with(|| natural_cmp(&sa.title, &sb.title)).then_with(|| sa.id.cmp(&sb.id))
             });
             l
         }
@@ -1309,12 +1350,26 @@ impl UsageWindow {
     }
 }
 
-/// `UsageProviderPresentation`.
+/// `UsageProviderPresentation`. `captured_at`: when the reading was taken; `flagged_stale`: the usage view itself says it is not fresh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageProvider {
     pub id: String,
     pub title: String,
     pub windows: Vec<UsageWindow>,
+    pub captured_at: Option<i64>,
+    pub flagged_stale: bool,
+    /// The usage view's own words for how old the reading is ("2 h ago").
+    pub ago: Option<String>,
+}
+
+/// A reading older than this is shown with its age.
+pub const USAGE_STALE_MS: i64 = 15 * 60_000;
+
+impl UsageProvider {
+    /// The reading is not fresh: the view says so, or it was taken long ago.
+    pub fn is_stale(&self, now: i64) -> bool {
+        self.flagged_stale || self.captured_at.is_some_and(|t| now - t >= USAGE_STALE_MS)
+    }
 }
 
 impl UsageProvider {
@@ -1341,22 +1396,39 @@ pub fn usage_providers(view: &Value, show_codex: bool) -> Vec<UsageProvider> {
         if !include {
             continue;
         }
-        let Some(windows) = view.get(key).and_then(|a| a.get("windows")).and_then(Value::as_array) else { continue };
+        let Some(agent) = view.get(key) else { continue };
+        let Some(windows) = agent.get("windows").and_then(Value::as_array) else { continue };
         let ws: Vec<UsageWindow> = windows
             .iter()
             .filter_map(|w| {
                 let used = w.get("used")?.as_f64()?;
                 let wk = w.get("key")?.as_str()?;
-                let label = match wk {
-                    "fiveHour" => "5h",
-                    "sevenDay" => "7d",
-                    other => other,
+                // the window's real length ("5h", "7d", "30d"); the slot's name only when the view says none
+                let label = match (w.get("label").and_then(Value::as_str).filter(|l| !l.is_empty()), wk) {
+                    (Some(l), _) => l,
+                    (None, "fiveHour") => "5h",
+                    (None, "sevenDay") => "7d",
+                    (None, other) => other,
                 };
-                Some(UsageWindow { id: format!("{}-{}", key, label), label: label.to_string(), used, resets_at: w.get("resetsAt").and_then(Value::as_i64) })
+                // a window that has reset since the reading starts again from nothing
+                let expired = w.get("expired").and_then(Value::as_bool).unwrap_or(false);
+                Some(UsageWindow {
+                    id: format!("{}-{}", key, label),
+                    label: label.to_string(),
+                    used: if expired { 0.0 } else { used },
+                    resets_at: if expired { None } else { w.get("resetsAt").and_then(Value::as_i64) },
+                })
             })
             .collect();
         if !ws.is_empty() {
-            out.push(UsageProvider { id: key.to_string(), title: title.to_string(), windows: ws });
+            out.push(UsageProvider {
+                id: key.to_string(),
+                title: title.to_string(),
+                windows: ws,
+                captured_at: agent.get("capturedAt").and_then(Value::as_i64),
+                flagged_stale: agent.get("stale").and_then(Value::as_bool).unwrap_or(false) || agent.get("cached").and_then(Value::as_bool).unwrap_or(false),
+                ago: agent.get("ago").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_string),
+            });
         }
     }
     out
@@ -1412,9 +1484,26 @@ pub fn usage_json(providers: &[UsageProvider], now: i64) -> Value {
                 "remaining": w.resets_at.and_then(|t| remaining_duration(t, now)),
             })).collect::<Vec<_>>(),
             "peak": p.peak_window().map(|w| w.id.clone()),
+            "capturedAt": p.captured_at, "stale": p.is_stale(now),
+            // how long ago the reading was taken, said only when it is not fresh
+            "ago": if p.is_stale(now) { p.ago.clone().or_else(|| p.captured_at.map(|t| format!("{} ago", duration_text((now - t).max(0))))) } else { None },
         })
     };
     json!({ "left": left.iter().map(one).collect::<Vec<_>>(), "right": right.iter().map(one).collect::<Vec<_>>() })
+}
+
+/// "40s", "12m", "3h", "2d": how long ago, for the usage chips.
+fn duration_text(ms: i64) -> String {
+    let s = ms / 1000;
+    if s < 60 {
+        format!("{}s", s)
+    } else if s < 3_600 {
+        format!("{}m", s / 60)
+    } else if s < 86_400 {
+        format!("{}h", s / 3_600)
+    } else {
+        format!("{}d", s / 86_400)
+    }
 }
 
 // ───────────────────────────────────────────────────────────────── rows for the page
@@ -1503,6 +1592,11 @@ pub fn row_json(s: &IslandSession, now: i64, app: &Appearance, actionable: bool,
         },
         _ => Value::Null,
     };
+    // the row the page draws: Open Island's preview anatomy: "workspace (branch) · what it does", "You: ...", agent chip, terminal chip, age
+    let project = {
+        let w = s.workspace();
+        if trimmed(&w).is_empty() { tool.display_name().to_string() } else { w }
+    };
     json!({
         "id": s.id, "agent": s.agent, "tool": tool.display_name(), "badge": tool.badge_title(), "color": tool.brand_color(),
         "phase": s.phase.as_str(), "failed": s.failed, "presence": presence.as_str(), "stale": is_stale, "tint": status_tint(s, presence),
@@ -1510,7 +1604,8 @@ pub fn row_json(s: &IslandSession, now: i64, app: &Appearance, actionable: bool,
         "expandedPromptLine": s.latest_prompt_text().map(|p| format!("You: {}", p)),
         "activityLine": s.activity_line_text(now), "tone": s.activity_tone().as_str(),
         "expandedActivityLine": if s.phase == Phase::Completed { Some(non_empty(&s.last_assistant_message).map(str::to_string).unwrap_or_else(|| if s.terminal_app.is_some() { "Ready".into() } else { "Completed".into() })) } else { None },
-        "age": s.age_badge(now), "terminal": s.terminal_badge(), "remote": s.remote,
+        "age": s.age_label(now, presence == Presence::Inactive), "ageTitle": s.age_title(now), "terminal": s.terminal_badge(), "remote": s.remote,
+        "statusText": s.row_status_text(now, can_reply, presence == Presence::Inactive),
         "showsDetail": default_detail, "actionable": actionable, "status": s.status_label(),
         "since": s.started_at, "durMs": s.last_task_ms, "tool_now": s.display_current_tool_name(),
         "subagentsTitle": s.subagent_label(),
@@ -1520,8 +1615,44 @@ pub fn row_json(s: &IslandSession, now: i64, app: &Appearance, actionable: bool,
         "tasks": s.tasks.iter().map(|t| json!({ "title": t.title, "status": t.status.as_str() })).collect::<Vec<_>>(),
         "taskCounts": [done, prog, pend],
         "detail": detail, "canReply": can_reply, "recipient": tool.reply_recipient(), "identity": s.card_identity(),
-        "mode": s.permission_mode, "branch": s.worktree_branch(), "project": s.workspace(),
+        "mode": s.permission_mode, "branch": s.worktree_branch(), "project": project, "suffix": Value::Null,
     })
+}
+
+/// `suffix` of every listed row whose chips (agent, terminal) and title (workspace, branch) are the same as another listed row's: two
+/// terminals of one agent in one project. The suffix is what tells them apart, a short piece of the session id (a session found by
+/// its process: the process id). Keyed by session id; a row that is not alike another has none.
+pub fn row_suffixes(sessions: &[IslandSession], listed: &[usize]) -> HashMap<String, String> {
+    let key = |s: &IslandSession| {
+        let terminal = s.terminal_app.as_deref().map(|t| trimmed(t).to_lowercase()).unwrap_or_default();
+        (s.workspace().to_lowercase(), s.worktree_branch().unwrap_or_default().to_lowercase(), s.agent.clone(), terminal)
+    };
+    let mut seen: HashMap<(String, String, String, String), Vec<&str>> = HashMap::new();
+    for &i in listed {
+        seen.entry(key(&sessions[i])).or_default().push(&sessions[i].id);
+    }
+    let mut out = HashMap::new();
+    for ids in seen.values().filter(|ids| ids.len() > 1) {
+        for id in ids {
+            out.insert((*id).to_string(), short_session_id(id));
+        }
+    }
+    out
+}
+
+/// A few characters of a session id that tell two sessions apart: "found-omp-15120" (found by its process) is the process id, a UUID is
+/// its first four characters, any other id its last five.
+pub fn short_session_id(id: &str) -> String {
+    if let Some(pid) = id.strip_prefix("found-").and_then(|r| r.rsplit('-').next()).filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+        return pid.to_string();
+    }
+    let uuid_like = id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let clean: Vec<char> = id.chars().filter(|c| c.is_alphanumeric()).collect();
+    if uuid_like {
+        clean.iter().take(4).collect()
+    } else {
+        clean[clean.len().saturating_sub(5)..].iter().collect()
+    }
 }
 
 #[cfg(test)]
@@ -1677,7 +1808,7 @@ mod tests {
     #[test]
     fn the_age_badge_counts_minutes_hours_and_days() {
         let at = |s: i64| session("a", Phase::Completed, s).age_badge(T0);
-        assert_eq!((at(5).as_str(), at(60).as_str(), at(59 * 60).as_str(), at(3_600).as_str(), at(2 * 86_400).as_str()), ("<1m", "1m", "59m", "1h", "2d"));
+        assert_eq!((at(5).as_str(), at(60).as_str(), at(59 * 60).as_str(), at(3_600).as_str(), at(2 * 86_400).as_str()), ("now", "1m", "59m", "1h", "2d"));
     }
 
     #[test]
@@ -2046,7 +2177,7 @@ mod tests {
 
     #[test]
     fn usage_chips_split_around_the_notch() {
-        let mk = |n: usize| (0..n).map(|i| UsageProvider { id: format!("p{}", i), title: format!("P{}", i), windows: vec![] }).collect::<Vec<_>>();
+        let mk = |n: usize| (0..n).map(|i| UsageProvider { id: format!("p{}", i), title: format!("P{}", i), windows: vec![], captured_at: None, flagged_stale: false, ago: None }).collect::<Vec<_>>();
         let sizes = |n: usize| {
             let (l, r) = split_providers(&mk(n));
             (l.len(), r.len())
@@ -2067,6 +2198,76 @@ mod tests {
         assert_eq!(j["left"][0]["windows"][0]["color"], "green");
         assert_eq!(j["right"][0]["id"], "codex");
         assert_eq!(j["left"][0]["windows"][1]["remaining"], "3d");
+    }
+
+    #[test]
+    fn a_usage_reading_that_is_old_or_cached_says_how_old_it_is() {
+        let view = json!({
+            "claude": { "capturedAt": T0 - 20 * 60_000, "windows": [ { "key": "fiveHour", "used": 3.0, "resetsAt": null } ] },
+            "codex": { "capturedAt": T0 - 5_000, "cached": true, "windows": [ { "key": "sevenDay", "used": 77.0, "resetsAt": null } ] }
+        });
+        let j = usage_json(&usage_providers(&view, true), T0);
+        assert_eq!((j["left"][0]["stale"].as_bool(), j["left"][0]["ago"].as_str()), (Some(true), Some("20m ago")));
+        assert_eq!((j["right"][0]["stale"].as_bool(), j["right"][0]["ago"].as_str()), (Some(true), Some("5s ago")), "a cached reading is stale however new");
+        let fresh = json!({ "claude": { "capturedAt": T0 - 3_000, "windows": [ { "key": "fiveHour", "used": 3.0, "resetsAt": null } ] } });
+        let j = usage_json(&usage_providers(&fresh, true), T0);
+        assert_eq!((j["left"][0]["stale"].as_bool(), j["left"][0]["ago"].is_null()), (Some(false), true));
+    }
+
+    #[test]
+    fn a_usage_window_says_its_real_length_and_a_reset_one_starts_again() {
+        let view = json!({ "codex": { "ago": "2 h ago", "stale": true, "windows": [
+            { "key": "sevenDay", "label": "30d", "used": 77.0, "resetsAt": T0 + 86_400_000, "expired": false },
+            { "key": "fiveHour", "label": "5h", "used": 90.0, "resetsAt": T0 - 1, "expired": true } ] } });
+        let p = usage_providers(&view, true);
+        assert_eq!((p[0].windows[0].label.as_str(), p[0].windows[0].rounded()), ("30d", 77));
+        assert_eq!((p[0].windows[1].rounded(), p[0].windows[1].resets_at), (0, None));
+        let j = usage_json(&p, T0);
+        assert_eq!((j["left"][0]["ago"].as_str(), j["left"][0]["windows"][1]["remaining"].is_null()), (Some("2 h ago"), true));
+    }
+
+    // ── the rows
+
+    #[test]
+    fn what_a_row_says_follows_the_phase() {
+        let permission = Some(PermissionCard { tool_name: Some("Bash".into()), ..Default::default() });
+        let at = |s: &IslandSession, reply: bool, inactive: bool| s.row_status_text(T0, reply, inactive);
+        assert_eq!(at(&IslandSession { permission, ..live("a", Phase::WaitingForApproval, 0) }, false, false), "Approve Bash");
+        assert_eq!(at(&live("a", Phase::WaitingForApproval, 0), false, false), "Approval needed");
+        assert_eq!(at(&live("a", Phase::WaitingForAnswer, 0), false, false), "Waiting for answer");
+        assert_eq!(at(&IslandSession { current_tool: Some("Edit".into()), command_preview: Some("a.rs".into()), ..live("a", Phase::Running, 0) }, false, false), "Edit a.rs");
+        assert_eq!(at(&live("a", Phase::Completed, 10), true, false), "Reply available");
+        assert_eq!(at(&live("a", Phase::Completed, 10), false, false), "Completed");
+        assert_eq!(at(&live("a", Phase::Completed, 9_000), true, true), "Completed earlier");
+        assert_eq!(at(&IslandSession { failed: true, ..live("a", Phase::Completed, 10) }, true, false), "Failed");
+    }
+
+    #[test]
+    fn the_age_slot_says_now_minutes_or_idle() {
+        let fresh = live("a", Phase::Running, 10);
+        assert_eq!((fresh.age_label(T0, false).as_str(), live("a", Phase::Running, 180).age_label(T0, false).as_str()), ("now", "3m"));
+        assert_eq!(live("a", Phase::Completed, 3_000).age_label(T0, true), "idle");
+        assert_eq!(live("a", Phase::Running, 3_000).age_label(T0, true), "50m", "only a finished session goes idle");
+    }
+
+    #[test]
+    fn two_sessions_that_look_alike_get_a_suffix_and_the_others_do_not() {
+        let mk = |id: &str, agent: &str, terminal: &str| IslandSession { id: id.into(), agent: agent.into(), workspace_name: Some("repo".into()), terminal_app: Some(terminal.into()), ..live(id, Phase::Running, 0) };
+        let list = vec![mk("found-omp-15120", "omp", "Windows Terminal"), mk("found-omp-26032", "omp", "Windows Terminal"), mk("c1", "claude-code", "Windows Terminal"), mk("o2", "omp", "Cursor")];
+        let s = row_suffixes(&list, &[0, 1, 2, 3]);
+        assert_eq!((s.get("found-omp-15120").map(String::as_str), s.get("found-omp-26032").map(String::as_str)), (Some("15120"), Some("26032")));
+        assert_eq!(s.len(), 2, "another agent or another terminal is told apart by its chips");
+        assert_eq!(short_session_id("3f2a9c1e-0b7d-4e55-9a0c-1d2e3f405162"), "3f2a");
+        assert_eq!(short_session_id("omp-term-1"), "term1");
+    }
+
+    #[test]
+    fn rows_with_equal_priority_keep_one_order_whatever_the_input_order() {
+        let a = IslandSession { title: "Codex \u{b7} same".into(), ..live("b-session", Phase::Running, 0) };
+        let b = IslandSession { title: "Codex \u{b7} same".into(), ..live("a-session", Phase::Running, 0) };
+        let ids = |l: &[IslandSession]| session_buckets(l, T0, None).0.iter().map(|&i| l[i].id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&[a.clone(), b.clone()]), ["a-session", "b-session"]);
+        assert_eq!(ids(&[b, a]), ["a-session", "b-session"]);
     }
 
     // ── rows for the page

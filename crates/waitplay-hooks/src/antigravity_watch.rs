@@ -37,6 +37,7 @@ const STEP_ERROR: i64 = 17;
 const STEP_RESULT: i64 = 101;
 const STEP_TOOL: i64 = 132;
 const DONE: i64 = 3;
+const ASKING: i64 = 9;
 
 /// One row of `steps`.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +103,42 @@ pub fn tool_of(raw: &[u8]) -> Option<String> {
     ok.then(|| name.clone())
 }
 
+/// The tool calls a model reply asks for (`call_<digits>` ids in its payload). A reply with none is the final answer; a reply with
+/// some is followed by tool steps, however long Antigravity waits for the user to allow them.
+pub fn call_ids(raw: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(raw);
+    let mut out: Vec<String> = Vec::new();
+    let mut rest: &str = &text;
+    while let Some(at) = rest.find("call_") {
+        let tail = &rest[at..];
+        let end = tail["call_".len()..].find(|c: char| !c.is_ascii_digit()).map_or(tail.len(), |n| n + "call_".len());
+        if end > "call_".len() {
+            let id = tail[..end].to_string();
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        rest = &tail[end.max(1)..];
+    }
+    out
+}
+
+/// What a tool step is about to run, for the permission prompt: the command line, else the file, else the tool's name.
+pub fn action_of(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    for key in ["\"CommandLine\":\"", "\"Path\":\"", "\"AbsolutePath\":\"", "\"TargetFile\":\""] {
+        if let Some(at) = text.find(key) {
+            let tail = &text[at + key.len()..];
+            let end = tail.find(|c: char| c == '"' || c.is_control()).unwrap_or(tail.len());
+            let v: String = tail[..end].replace("\\\\", "\\").chars().take(120).collect();
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    tool_of(raw).unwrap_or_else(|| "a tool".into())
+}
+
 /// The workspace folder a conversation belongs to (`file:///c%3A/Users/me/app` -> `c:/Users/me/app`).
 pub fn workspace_of(meta: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(meta);
@@ -135,16 +172,23 @@ pub struct State {
     reply_at: Option<i64>,
     last_change: i64,
     has_popped: bool,
+    /// The newest step is waiting for the user (Antigravity's permission prompt, step status 9): the turn is not over and not running.
+    waiting: bool,
+    /// The workspace folder of the conversation: every event carries it, so the session always says which IDE window it belongs to.
+    workspace: Option<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { working: false, conversation: String::new(), seen: -1, reply_at: None, last_change: 0, has_popped: false }
+        State { working: false, conversation: String::new(), seen: -1, reply_at: None, last_change: 0, has_popped: false, waiting: false, workspace: None }
     }
 }
 
 impl State {
-    fn send(&self, env: &mut dyn Env, event: &str, extra: serde_json::Map<String, Value>) {
+    fn send(&self, env: &mut dyn Env, event: &str, mut extra: serde_json::Map<String, Value>) {
+        if let Some(w) = self.workspace.as_deref() {
+            extra.entry("cwd").or_insert_with(|| Value::String(w.to_string()));
+        }
         env.post(event, Some(Value::String(MODEL.into())), Some(extra));
     }
 
@@ -166,6 +210,8 @@ impl State {
         self.reply_at = None;
         self.working = false;
         self.has_popped = false;
+        self.waiting = false;
+        self.workspace = None;
     }
 
     pub fn conversation(&self) -> &str {
@@ -180,6 +226,9 @@ impl State {
     pub fn on_steps(&mut self, steps: &[Step], workspace: Option<&str>, env: &mut dyn Env) {
         let now = env.now_ms();
         let after = self.seen;
+        if let Some(w) = workspace {
+            self.workspace = Some(w.to_string());
+        }
         for s in steps.iter().filter(|s| s.idx > after) {
             self.seen = s.idx;
             self.last_change = now;
@@ -214,8 +263,11 @@ impl State {
                         self.send(env, "task_running", obj(vec![("model", Value::String(MODEL.into()))]));
                         self.pop(env);
                     }
-                    if s.status == DONE {
+                    // a reply that asks for tool calls is not the answer: the tools come next (after the user allows them, if Antigravity asks)
+                    if s.status == DONE && call_ids(&s.raw).is_empty() {
                         self.reply_at = Some(now);
+                    } else {
+                        self.reply_at = None;
                     }
                 }
                 STEP_ERROR => {
@@ -233,16 +285,30 @@ impl State {
         }
     }
 
-    /// The newest step changed its status (a tool call finished) without a new step.
-    pub fn on_last_status(&mut self, last: &Step, now: i64) {
+    /// The newest step changed its status (a tool call finished) without a new step. Status 9 on the newest step is Antigravity
+    /// asking the user (read off a real permission prompt: the step sits at 9 until the user answers): the turn waits for them,
+    /// and goes on (or ends) from the next step.
+    pub fn on_last_status(&mut self, last: &Step, env: &mut dyn Env) {
+        let now = env.now_ms();
         if last.idx == self.seen && last.status != DONE {
             self.last_change = now;
             self.reply_at = None;
         }
+        let asking = self.working && last.idx == self.seen && last.status == ASKING;
+        if asking && !self.waiting {
+            self.waiting = true;
+            let prompt = format!("Antigravity needs your permission: {}", action_of(&last.raw));
+            self.send(env, "waiting_for_input", obj(vec![("prompt", Value::String(prompt)), ("model", Value::String(MODEL.into()))]));
+        } else if !asking && self.waiting {
+            self.waiting = false;
+            if self.working {
+                self.send(env, "task_running", obj(vec![("model", Value::String(MODEL.into()))]));
+            }
+        }
     }
 
     pub fn deadline(&self) -> Option<i64> {
-        if !self.working {
+        if !self.working || self.waiting {
             return None;
         }
         Some(match self.reply_at {
@@ -364,8 +430,8 @@ impl Watcher for AntigravityWatcher {
             self.state.on_steps(&steps, self.workspace.as_deref(), env);
         }
         if let Some((idx, status)) = last_step(&c) {
-            let now = env.now_ms();
-            self.state.on_last_status(&Step { idx, kind: 0, status, raw: Vec::new() }, now);
+            let raw = if status == ASKING { read_steps(&c, idx - 1).and_then(|v| v.into_iter().next()).map(|s| s.raw).unwrap_or_default() } else { Vec::new() };
+            self.state.on_last_status(&Step { idx, kind: 0, status, raw }, env);
         }
     }
 
@@ -464,8 +530,57 @@ mod tests {
         // the tool is still running: nothing ends the turn until the silence limit
         assert_eq!(s.deadline(), Some(env.now + SILENCE_MS));
         env.advance(10 * 60_000);
-        s.on_last_status(&tool(2, 9), env.now);
+        s.on_last_status(&tool(2, 2), &mut env);
         assert_eq!(s.deadline(), Some(env.now + SILENCE_MS));
+    }
+
+    fn reply_with_calls(idx: i64) -> Step {
+        step(idx, STEP_REPLY, DONE, b"\n\x15call_4339077285389099576\x12\x0brun_command\x1a{\"CommandLine\":\"node scripts/e2e-smoke.mjs\"}")
+    }
+
+    #[test]
+    fn a_reply_that_asks_for_tools_is_not_the_end_even_while_the_user_has_not_allowed_them() {
+        let mut env = MockEnv::new();
+        let mut s = State::default();
+        s.follow("c1", -1);
+        s.on_steps(&[user(0), reply_with_calls(1)], None, &mut env);
+        assert_eq!(s.deadline(), Some(env.now + SILENCE_MS));
+        env.advance(SETTLE_MS * 3);
+        s.fire(&mut env);
+        assert!(s.working);
+        assert!(!env.events().contains(&"task_completed"));
+        // the final answer has no calls and does end it
+        s.on_steps(&[step(2, STEP_REPLY, DONE, b"All done, here is the summary")], None, &mut env);
+        assert_eq!(s.deadline(), Some(env.now + SETTLE_MS));
+    }
+
+    #[test]
+    fn a_step_waiting_for_the_user_reports_the_permission_and_resumes_when_answered() {
+        let mut env = MockEnv::new();
+        let mut s = State::default();
+        s.follow("c1", -1);
+        let ask = step(2, STEP_TOOL, ASKING, b"\n\x15call_1\x12\x0brun_command\x1a{\"CommandLine\":\"node scripts/e2e-smoke.mjs\",\"x\":1}");
+        s.on_steps(&[user(0), reply_with_calls(1), ask.clone()], None, &mut env);
+        s.on_last_status(&ask, &mut env);
+        assert_eq!(env.events().last(), Some(&"waiting_for_input"));
+        assert_eq!(env.data(env.events().len() - 1)["prompt"], "Antigravity needs your permission: node scripts/e2e-smoke.mjs");
+        // it stays waiting for as long as the user takes: no completion, no repeat
+        env.advance(10 * 60_000);
+        s.fire(&mut env);
+        s.on_last_status(&ask, &mut env);
+        assert!(s.working && s.deadline().is_none());
+        assert_eq!(env.events().iter().filter(|e| **e == "waiting_for_input").count(), 1);
+        // the user answers: the tool runs
+        s.on_last_status(&Step { status: 3, ..ask }, &mut env);
+        assert_eq!(env.events().last(), Some(&"task_running"));
+        assert!(s.deadline().is_some());
+    }
+
+    #[test]
+    fn call_ids_and_the_action_are_read_from_a_payload() {
+        assert_eq!(call_ids(b"x call_12 y call_12 z call_345\x00 call_ call_a"), ["call_12", "call_345"]);
+        assert_eq!(action_of(b"{\"CommandLine\":\"pnpm dev\",\"IsDaemon\":true}"), "pnpm dev");
+        assert_eq!(action_of(b"call_9\x12\x0aedit_file\x1a{\"Path\":\"c:\\\\app\\\\a.ts\"}"), "c:\\app\\a.ts");
     }
 
     #[test]

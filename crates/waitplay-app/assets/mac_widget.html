@@ -176,20 +176,54 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #sess{display:flex;flex-direction:column;max-height:var(--ml,300px);overflow-y:auto;scrollbar-width:thin}
 #sess>.shead.sec:first-child{border-top:0}
 #lfoot{height:var(--lf,10px);border-top:1px solid rgba(255,255,255,.055)}
-/* Open Island's rows: full-width scan rows, a hairline between them, the state marker in a 20 pt column (`--di`: where the detail lines start) */
-.srow{--tc:#4a4a4f;--di:30px;position:relative;padding:11px var(--side,16px);cursor:pointer;border-top:1px solid rgba(255,255,255,.045);transition:background .18s}
+/* Open Island's preview rows (Settings > Personalization): a state marker in a 20 pt column, "workspace (branch) · what it does" over
+   "You: ...", the agent's chip, the terminal's chip, the age and a round chevron; the body of an open row is a shade lighter.
+   `--dl` is where the body's text starts (under the title when there is a marker column, at the side otherwise). */
+.srow{--tc:#4a4a4f;--dl:calc(var(--side,16px) + 30px);position:relative;border-top:1px solid rgba(255,255,255,.045)}
 .srow:first-child,.shead.sec+.srow{border-top:0}
-.srow:hover{background:rgba(255,255,255,.04)}
 .srow[data-tint=running]{--tc:#2fd28b} .srow[data-tint=approval],.srow[data-tint=question]{--tc:#ffb02e} .srow[data-tint=completed]{--tc:#8dffb8} .srow[data-failed="1"]{--tc:#ff6159}
-.srow[data-ind=tint]{--di:0px;background:color-mix(in srgb,var(--tc) 11%,transparent)} .srow[data-ind=tint]:hover{background:color-mix(in srgb,var(--tc) 18%,transparent)}
+.srow[data-tint=inactive]{opacity:.74}
+.srow[data-ind=bar],.srow[data-ind=tint]{--dl:max(28px,var(--side,16px))}
+.srow[data-ind=tint] .r1{background:color-mix(in srgb,var(--tc) 5%,transparent)} .srow[data-ind=tint][data-tint=inactive] .r1{background:color-mix(in srgb,var(--tc) 1.5%,transparent)}
 .srow[data-ind=tint] .sd,.srow[data-ind=bar] .sd{display:none}
-.srow[data-ind=bar]{--di:0px;padding-left:max(28px,var(--side,16px))}
-.srow[data-ind=bar]::before{content:"";position:absolute;left:14px;top:9px;bottom:9px;width:3px;border-radius:999px;background:var(--tc)}
-.srow[data-stale="1"] .sn,.srow[data-tint=inactive] .sn{color:var(--fg2)}
-.ptitle{display:flex;align-items:center;gap:8px;font-size:12.5px;margin:2px 0 6px} .ptitle .pd{width:8px;height:8px;border-radius:50%;background:#ffb02e;flex:none}
+.srow[data-ind=bar] .r1{padding-left:max(28px,var(--side,16px))}
+.srow[data-ind=bar]::before{content:"";position:absolute;left:14px;top:8px;height:calc(100% - 16px);max-height:34px;width:3px;border-radius:999px;background:var(--tc)}
+.r1{display:flex;align-items:center;gap:10px;padding:11px var(--side,16px);min-width:0;cursor:pointer;transition:background .18s}
+.r1:hover{background:rgba(255,255,255,.035)}
+.srow[data-ind=tint] .r1:hover{background:color-mix(in srgb,var(--tc) 9%,transparent)}
+.sd{width:20px;height:20px;flex:none;display:flex;align-items:center;justify-content:center;position:relative}
+.sd::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--tc,#4a4a4f);box-shadow:0 0 5px color-mix(in srgb,var(--tc,#4a4a4f) 44%,transparent)}
+.srow[data-tint=inactive] .sd::before{box-shadow:none}
+.srow[data-ind=animatedDot][data-phase=running] .sd::before{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.srow[data-ind=glyph] .sd{color:var(--tc);font-size:10px;font-weight:700;line-height:12px}
+.srow[data-ind=glyph] .sd::before{display:none}
+.tx{flex:1;min-width:0}
+.rt{font-size:13px;font-weight:500;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.7)}
+.rt b{font-weight:600;color:rgba(255,255,255,.92)} .rt u{text-decoration:none;color:rgba(255,255,255,.55)} .rt s{text-decoration:none;color:rgba(255,255,255,.22)}
+.rt em{font:500 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-style:normal;color:rgba(255,255,255,.42)}
+.srow[data-ind=tint]:not([data-tint=inactive]) .rt b{color:var(--tc)} .srow[data-tint=inactive] .rt b{color:rgba(255,255,255,.72)}
+.rp{margin-top:3px;font-size:11.5px;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.52)}
+.side{display:flex;align-items:center;gap:6px;flex:none}
+.cg{font:600 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:4px 8px;border-radius:999px;white-space:nowrap;color:var(--ac,#888);background:color-mix(in srgb,var(--ac,#888) 13%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ac,#888) 35%,transparent)}
+.ct{font:500 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:4px 8px;border-radius:999px;white-space:nowrap;color:rgba(255,255,255,.7);background:rgba(255,255,255,.06);max-width:118px;overflow:hidden;text-overflow:ellipsis}
+.cage{font:500 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-width:30px;text-align:right;white-space:nowrap;color:rgba(255,255,255,.45)}
+.srow[data-tint=inactive] .cage{color:rgba(255,255,255,.32)}
+.rchev{all:unset;box-sizing:border-box;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.045);color:rgba(255,255,255,.68);cursor:pointer;transition:background .2s}
+.rchev:hover{background:rgba(255,255,255,.12)} .srow[data-tint=inactive] .rchev{background:rgba(255,255,255,.02);color:rgba(255,255,255,.42)}
+.rchev svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dt{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:0 var(--side,16px) 12px var(--dl);background:rgba(255,255,255,.015)}
+.dh{display:flex;align-items:center;gap:10px;align-self:stretch;min-height:22px;min-width:0} .dh>.d1,.dh>.d2{min-width:0;flex:0 1 auto} .dh .jump{margin-left:auto;flex:none}
+.d1{font-size:12.5px;font-weight:600;color:rgba(255,255,255,.84)} .d1.bad{color:#ff8a84}
+.d2{font:600 11.5px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(255,255,255,.78);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tmr{margin-left:8px;font:500 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;color:rgba(255,255,255,.45)}
+.dmsg{font-size:12px;line-height:16px;color:rgba(255,255,255,.7);max-height:48px;overflow:hidden;word-break:break-word}
+.dt .rl{padding:0;white-space:normal} .dt .rl.wr{max-height:32px;overflow:hidden}
+.dt .cmd{margin:0;max-width:100%;font-weight:600;color:rgba(255,255,255,.78);background:rgba(255,255,255,.045);border-radius:7px;padding:6px 10px}
+.dt .pbtns{align-self:stretch;margin:2px 0 0} .dt .rin{align-self:stretch;margin:0}
+.dt .sub2{padding:0;align-self:stretch} .dt .pb{height:26px;font-size:11.5px;border-radius:13px}
 .more{margin-left:auto;font-size:11px;color:var(--fg2)} .more:empty{display:none}
 .cmd{display:block;font:11.5px/15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(255,255,255,.07);border-radius:8px;padding:6px 8px;max-height:60px;overflow:hidden;word-break:break-all;color:var(--fg);margin:2px 0} .cmd:empty{display:none}
-.srow .cmd{margin:3px 0 0 var(--di,30px)}
 .pbtns{display:flex;gap:6px;margin:8px 0 4px}
 .pb{all:unset;box-sizing:border-box;flex:1;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer;transition:background .15s,transform .1s}
 .pb:hover{background:var(--chip-hover)} .pb:active{transform:scale(.97)}
@@ -207,42 +241,34 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rin-t{all:unset;box-sizing:border-box;flex:1;min-width:0;height:28px;padding:0 12px;border-radius:14px;font-size:12px;color:var(--fg);background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);user-select:text;-webkit-user-select:text}
 .rin-t:focus{box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)} .rin-t::placeholder{color:var(--fg2)} .rin.bad .rin-t::placeholder{color:#ff8a84}
 .rin .pb{flex:none;height:28px;padding:0 14px}
-.jump{all:unset;display:none;box-sizing:border-box;margin:4px 0 2px var(--di,30px);padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer}
-.jump:hover{background:var(--chip-hover)} .srow.sel .jump{display:inline-block}
-.srow .l1{display:flex;align-items:center;gap:10px;min-height:20px}
-.srow .rin{margin-left:var(--di,30px)}
-.sd{width:8px;height:8px;margin:0 6px;border-radius:50%;flex:none;background:var(--tc,#4a4a4f)}
-.srow[data-ind=animatedDot][data-tint=running] .sd{animation:pulse 1.4s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-.srow[data-ind=glyph] .sd{width:12px;height:12px;margin:0 4px;border-radius:0;background:none;color:var(--tc);font-size:10px;font-weight:700;line-height:12px;text-align:center}
-.sn{font-size:13.2px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
-.bdg{flex:none;font:600 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:14px;padding:1px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--bc,#888) 50%,transparent);background:color-mix(in srgb,var(--bc,#888) 12%,transparent);color:var(--bc,var(--fg2));max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .bdg.t{color:var(--fg2);border-color:transparent;background:var(--chip)}
-.ss{font-size:11.5px;color:var(--fg2);white-space:nowrap}
-.srow[data-failed="1"] .ss{color:#ff8a84}
-.st{font:500 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;min-width:30px;text-align:right}
-.rl{font-size:11.2px;line-height:15px;color:var(--fg2);padding:1px 0 0 var(--di,30px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jump{all:unset;display:inline-block;box-sizing:border-box;padding:4px 10px;border-radius:12px;font-size:11.5px;font-weight:600;background:var(--chip);color:var(--fg);cursor:pointer}
+.jump:hover{background:var(--chip-hover)}
+.rl{font-size:11.2px;line-height:15px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rl.tone-attention{color:#ffb02e} .rl.tone-live{color:rgba(235,235,245,.8)}
-.sub2{padding:3px 0 0 var(--di,30px);font-size:11px;color:var(--fg2)} .sub2 b{font-weight:600;color:var(--fg)} .sub2 .ti{display:flex;gap:6px;min-width:0} .sub2 .ti span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub2{font-size:11px;color:var(--fg2)} .sub2 b{font-weight:600;color:var(--fg)} .sub2 .ti{display:flex;gap:6px;min-width:0} .sub2 .ti span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sub2 .tk{flex:none;min-width:10px;text-align:center} .tk.completed,.tk.done{color:#2fd28b} .tk.in_progress{color:#ffb02e} .ti .dn{text-decoration:line-through;opacity:.7}
 .snone{font-size:12px;color:var(--fg2);padding:4px 8px}
 /* the card of the session that needs the user: a request, a question or a finished task */
 #card{--di:0px;margin:8px var(--side,16px);padding-bottom:8px;border-bottom:1px solid var(--line)} #card[hidden]{display:none}
-#card[data-kind=completion] .pd{background:#8dffb8} #card[data-failed="1"] .pd{background:#ff6159}
+.srow.chead{border:0;padding:0;opacity:1} .srow.chead .r1{padding:0 0 8px;cursor:default;min-height:0} .srow.chead .r1:hover{background:none}
 .qi{margin:6px 0 2px} .qh{font-size:10.5px;font-weight:600;letter-spacing:.02em;color:var(--fg2);text-transform:uppercase}
 .qq{font-size:12.5px;font-weight:600;margin:1px 0 2px;user-select:text;-webkit-user-select:text}
 .cmsg{font-size:12px;line-height:16px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;background:rgba(255,255,255,.06);border-radius:8px;padding:6px 8px;margin:4px 0;user-select:text;-webkit-user-select:text;scrollbar-width:thin}
 .cmeta{display:flex;justify-content:space-between;margin-top:2px}
 /* the usage chips, and what the closed island shows in its right slot */
-#usage{display:flex;flex-wrap:wrap;gap:6px;margin:8px var(--side,16px) 6px} #usage[hidden]{display:none}
-.uchip{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;background:var(--chip);border-radius:9px;padding:2px 8px;color:var(--fg2)}
+#usage{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin:6px var(--side,16px) 0} #usage[hidden]{display:none}
+.uchip{display:inline-flex;align-items:center;gap:6px;font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--chip);border-radius:999px;padding:4px 8px;color:var(--fg2);white-space:nowrap;flex:none}
+.uchip.stale{opacity:.72} .uchip .ago{font-weight:500;color:rgba(235,235,245,.42)}
 .uw i{font-style:normal;font-weight:500;color:var(--fg2)} .uw.green{color:#2fd28b} .uw.orange{color:#ffb02e} .uw.red{color:#ff6159}
+#ovw .uslot{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+#ovw.tiny .ttl2,#ovw.tiny .uchip .ago{display:none}
 .nright{display:none;align-items:center;flex:none} .nright.on{display:inline-flex} .nright .cnt{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .ag{display:flex;flex-direction:column;align-items:center} .agr{display:flex}
 .ag i{display:block;background:var(--ac,#888)} .ag i.s-idle{opacity:.35} .ag i.s-waiting{box-shadow:0 0 0 1px #ffb02e} .ag i.ov{background:#888;opacity:.5}
 /* the fill of the island: Settings > Widget > Island > Background */
 #shell[data-bg=black]{--bg:#000}
-#ctl{display:flex;gap:6px;margin:6px var(--side,16px) 4px}
 .cbtn{all:unset;box-sizing:border-box;flex:1;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--chip);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);font-size:12px;font-weight:600;color:var(--fg2);cursor:pointer;transition:background .2s,color .2s,transform .2s var(--spring)}
+.cbtn.sm{flex:none;height:26px;padding:0 12px;font-size:11.5px}
 .cbtn:hover{background:var(--chip-hover);color:#fff} .cbtn:active{transform:scale(.97)}
 .cbtn[hidden]{display:none}
 .cbtn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
@@ -264,7 +290,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sep{height:1px;background:var(--line);margin:2px 0 0}
 .row2k{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
 .k{font-size:12px;color:var(--fg2)} .v{font-size:12.5px;font-weight:600;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#foot{display:flex;align-items:center;justify-content:space-between;margin:10px var(--side,16px) 0}
+#foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px var(--side,16px) 0}
 .sw{all:unset;box-sizing:border-box;width:38px;height:22px;border-radius:11px;background:#2a2a2e;position:relative;cursor:pointer;transition:background .25s}
 .sw::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .3s var(--spring)}
 .sw[aria-checked=true]{background:var(--accent)} .sw[aria-checked=true]::after{transform:translateX(16px)}
@@ -318,10 +344,9 @@ body.demo #wrap{margin:0 auto}
         <div class="shead" id="ovw"></div>
         <div id="sess" role="list"></div>
         <div id="lfoot"></div>
-        <div id="ctl"><button class="cbtn" id="cOpen" type="button"></button><button class="cbtn" id="cMute" type="button"></button></div>
         <div id="foot">
           <span class="row2k" style="gap:10px"><span class="k">Automation</span><button class="sw" id="sw" type="button" role="switch" aria-checked="true" aria-label="Automation"></button></span>
-          <button class="link" id="settings" type="button">Settings…</button>
+          <button class="cbtn sm" id="cOpen" type="button"></button>
         </div>
       </div>
     </div>
@@ -343,7 +368,7 @@ body.demo #wrap{margin:0 auto}
   };
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   let S = {}, expanded = false, lastLabel = null, lastSize = '', shrinkTimer = 0, tickTimer = 0, dwellTimer = 0, sweepTimer = 0, phaseTimer = 0, relayTimer = 0, entering = false;
-  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, selId = '', replyDraft = {}, cmdSeq = null;
+  let prevActive = false, startUntil = 0, doneUntil = 0, lastAgent = '', pointerIn = false, toastId = 0, replyDraft = {}, cmdSeq = null;
   let dragging = false, downAt = null, dragAt = 0;
   const PAD_X = 24, PAD_B = 26, TOAST_H = 46;
   const toastOn = () => !!S.toast;
@@ -617,20 +642,25 @@ body.demo #wrap{margin:0 auto}
   function renderIsland(){
     const i = I(), card = !!i.cardRow;
     shell.dataset.bg = i.background || 'graphite';
-    renderUsage(i.usage);
+    renderUsage(i.usage, !card && (i.rows || []).length > 0);
     renderCard(i);
     renderList(i, card);
     paintClosed(i.closed);
   }
-  function renderUsage(u){
-    const box = $('usage'), chips = u ? (u.left || []).concat(u.right || []) : [], k = JSON.stringify(chips);
-    if (box.dataset.k === k) return;
-    box.dataset.k = k; box.textContent = ''; box.hidden = !chips.length;
-    chips.forEach(p => {
-      const c = el('span', 'uchip'); c.title = p.title; c.append(el('b', '', p.short));
+  /* the usage chips: in the list's header strip, or (a card in front, no strip) in a slim row of their own */
+  function usageChips(u){
+    return (u ? (u.left || []).concat(u.right || []) : []).map(p => {
+      const c = el('span', 'uchip' + (p.stale ? ' stale' : '')); c.title = p.title + (p.ago ? ' \u00b7 reading from ' + p.ago : ''); c.append(el('b', '', p.short));
       p.windows.forEach(w => { const s = el('span', 'uw ' + w.color); s.append(el('i', '', w.label + ' '), document.createTextNode(w.pct + '%')); if (w.remaining) s.title = 'Resets in ' + w.remaining; c.append(s); });
-      box.append(c);
+      if (p.ago) c.append(el('span', 'ago', p.ago));
+      return c;
     });
+  }
+  function renderUsage(u, inStrip){
+    const box = $('usage'), k = inStrip ? '' : JSON.stringify(u);
+    if (box.dataset.k === k) return;
+    const chips = inStrip ? [] : usageChips(u);
+    box.dataset.k = k; box.textContent = ''; box.hidden = !chips.length; box.append(...chips);
   }
   /* the closed island's right slot: how many sessions, or one tile per agent */
   function paintClosed(c){
@@ -665,17 +695,24 @@ body.demo #wrap{margin:0 auto}
       s.append(el('span', 'full', o.count + ' ' + names[0]), el('span', 'cmp', names[1] ? o.count + ' ' + names[1] : String(o.count)));
       head.append(s);
     });
+    // Open Island puts the usage in the list's header strip, at its right end
+    const chips = usageChips(i.usage);
+    if (chips.length){ const slot = el('span', 'uslot'); slot.append(...chips); head.append(slot); }
   }
-  /* the full labels drop to the short ones (`ViewThatFits`) when the header is too narrow for them */
+  /* the full labels drop to the short ones (`ViewThatFits`) when the header is too narrow for them, then the title goes too */
   function fitHead(){
-    const head = $('ovw');
-    head.classList.remove('tight');
-    if (head.scrollWidth > head.clientWidth + 1) head.classList.add('tight');
+    const head = $('ovw'), over = () => head.scrollWidth > head.clientWidth + 1;
+    head.classList.remove('tight', 'tiny');
+    if (over()) head.classList.add('tight');
+    if (over()) head.classList.add('tiny');
   }
   function renderList(i, hide){
     const rows = {}; (i.rows || []).forEach(r => { rows[r.id] = r; });
     const has = (i.rows || []).length > 0, box = $('sess');
     renderHead(i);
+    // a session that newly needs the user is opened for them: the user's own choice of open rows starts again
+    const need = (i.rows || []).filter(r => r.phase === 'approval' || r.phase === 'question').map(r => r.id).sort().join(',');
+    if (need !== needKey){ needKey = need; openRows = null; }
     // nothing listed, or a card in front: no heading and no list at all, the panel is just the card and the controls
     $('ovw').style.display = box.style.display = $('lfoot').style.display = has && !hide ? '' : 'none';
     keepFocus(() => {
@@ -693,28 +730,77 @@ body.demo #wrap{margin:0 auto}
       });
     });
   }
-  function buildRow(r, i){
-    const sel = r.id === selId, row = el('div', 'srow' + (sel ? ' sel' : ''));
-    row.dataset.id = r.id; row.dataset.tint = r.tint; row.dataset.phase = r.phase; row.dataset.ind = i.indicator || 'animatedDot'; row.dataset.stale = r.stale ? '1' : ''; row.dataset.failed = r.failed ? '1' : '';
-    row.setAttribute('role', 'listitem');
-    const l1 = el('div', 'l1'), d = el('span', 'sd', row.dataset.ind === 'glyph' ? (TINT_GLYPH[r.tint] || '') : null), n = el('span', 'sn', r.headline);
-    n.setAttribute('translate', 'no');
-    const bd = el('span', 'bdg', r.badge); bd.style.setProperty('--bc', r.color); bd.setAttribute('translate', 'no');
-    l1.append(d, n, bd);
-    if (r.terminal){ const t = el('span', 'bdg t', r.terminal); t.setAttribute('translate', 'no'); l1.append(t); }
-    if (r.remote) l1.append(el('span', 'bdg t', 'remote'));
-    if (r.mode && r.mode !== 'default') l1.append(el('span', 'bdg t', r.mode));
-    const t = el('span', 'st');
-    if (r.phase === 'running' && r.since){ t.dataset.since = String(r.since); t.textContent = fmt(Date.now() - r.since); }
-    else { t.textContent = r.age; if (r.durMs) t.title = 'Took ' + fmt(r.durMs); }
-    if (r.failed) l1.append(el('span', 'ss', 'Error'));
-    l1.append(t);
-    row.append(l1);
-    const pl = r.promptLine || (sel ? r.expandedPromptLine : null), al = r.activityLine || (sel ? r.expandedActivityLine : null);
-    if (pl) row.append(el('div', 'rl', pl));
-    if (al) row.append(el('div', 'rl tone-' + r.tone, al));
+
+  /* A row is Open Island's preview row: a state marker, "workspace (branch) · what it does" over "You: ...", then the agent's chip, the
+     terminal's chip, the age and a round chevron that opens the row's body. The body is what the session needs: the command a tool
+     wants to run (Allow / Deny here), the question, what it does now, the reply box. Clicking the title jumps to the session. */
+  let openRows = null, needKey = '';   // `openRows`: null while the user has not chosen, then the ids of the rows they left open
+  const CHEV = { right: '<svg viewBox="0 0 12 12"><path d="M4.5 3 7.5 6 4.5 9"/></svg>', down: '<svg viewBox="0 0 12 12"><path d="M3 4.5 6 7.5 9 4.5"/></svg>' };
+  const isOpen = r => openRows ? openRows.has(r.id) : !!r.showsDetail;
+  /* one open at a time: opening a row closes the others; closing one closes only it */
+  function toggleRow(r){
+    if (isOpen(r)){ openRows = new Set((openRows ? Array.from(openRows) : (I().rows || []).filter(x => x.showsDetail).map(x => x.id)).filter(id => id !== r.id)); }
+    else openRows = new Set([r.id]);
+    renderIsland(); requestAnimationFrame(layout);
+  }
+  /* the line of a session: marker, title, prompt, chips, age (`o.chev`: the chevron button, `o.prompt`: the second line) */
+  function rowHead(r, o){
+    const head = el('div', 'r1'), proj = r.project || r.headline, st = r.statusText || r.status;
+    head.append(el('span', 'sd', o.glyph ? (TINT_GLYPH[r.tint] || '') : null));
+    const tx = el('div', 'tx'), t = el('div', 'rt'), b = el('b', '', proj);
+    b.setAttribute('translate', 'no'); t.append(b);
+    if (r.branch){ const u = el('u', '', ' (' + r.branch + ')'); u.setAttribute('translate', 'no'); t.append(u); }
+    if (r.suffix){ const e = el('em', '', ' #' + r.suffix); e.title = 'Session ' + r.id; e.setAttribute('translate', 'no'); t.append(e); }
+    t.append(el('s', '', ' \u00b7 '), document.createTextNode(st));
+    t.title = proj + (r.branch ? ' (' + r.branch + ')' : '') + (r.suffix ? ' #' + r.suffix : '') + ' \u00b7 ' + st;
+    tx.append(t);
+    if (o.prompt){ const p = el('div', 'rp', o.prompt); p.title = o.prompt; tx.append(p); }
+    head.append(tx);
+    const side = el('div', 'side'), ag = el('span', 'cg', r.badge);
+    ag.style.setProperty('--ac', r.color); ag.setAttribute('translate', 'no'); side.append(ag);
+    if (r.terminal){ const c = el('span', 'ct', r.terminal); c.title = 'Running in ' + r.terminal; c.setAttribute('translate', 'no'); side.append(c); }
+    if (r.remote) side.append(el('span', 'ct', 'remote'));
+    const age = el('span', 'cage', r.age); if (r.ageTitle) age.title = r.ageTitle;
+    side.append(age);
+    if (o.chev) side.append(o.chev);
+    head.append(side);
+    return head;
+  }
+  const cmdBox = text => { const c = el('code', 'cmd', text); c.setAttribute('translate', 'no'); return c; };
+  function buildDetail(r, i){
+    const d = el('div', 'dt'), dh = el('div', 'dh'), det = r.detail || {};
+    d.append(dh);
+    if (r.phase === 'approval'){
+      dh.append(el('div', 'd1', det.plan ? 'Plan ready for review' : 'Tool permission requested'));
+      if (det.preview) d.append(cmdBox(det.preview));
+      if (det.path) d.append(el('div', 'rl', det.path));
+      if (det.id){
+        const decide = action => () => send({t:'approval', id:det.id, action}), more = (det.suggestions || []).length || det.stoppable;
+        const bs = el('div', 'pbtns');
+        bs.append(btn('pb allow', det.primary, decide('allow')), btn('pb deny', det.secondary, decide('deny')), btn('pb ask', 'Ask in terminal', decide('ask')));
+        d.append(bs);
+        if (more) d.append(btn('jump', 'More options\u2026', () => send({t:'openCard', id:r.id})));
+      }
+    } else if (r.phase === 'question'){
+      dh.append(el('div', 'd1', 'Pick or type an answer'));
+      const it = (det.items || [])[0], q = (it && it.question) || det.title;
+      if (q) d.append(el('div', 'rl wr', q));
+      if (det.id) d.append(btn('jump', 'Answer\u2026', () => send({t:'openCard', id:r.id})));
+    } else if (r.phase === 'running'){
+      const pill = det.kind === 'running' && /^\$ /.test(det.text || ''), head = el('div', pill ? 'd1' : 'd2');
+      head.append(document.createTextNode(pill ? 'Running ' + (r.tool_now || 'command') : (r.activityLine || r.statusText || 'Working')));
+      if (r.since){ const tm = el('span', 'tmr'); tm.dataset.since = String(r.since); tm.textContent = fmt(Date.now() - r.since); head.append(tm); }
+      dh.append(head);
+      if (pill) d.append(cmdBox(det.text));
+    } else {
+      if (r.failed) dh.append(el('div', 'd1 bad', 'The task ended with an error'));
+      else if (r.canReply && !r.stale && r.tint !== 'inactive') dh.append(el('div', 'd1', 'Reply available'));
+      const msg = r.expandedActivityLine;
+      if (msg && msg !== 'Ready' && msg !== 'Completed') d.append(el('div', 'dmsg', msg));
+      if (r.expandedPromptLine && !r.promptLine) d.append(el('div', 'rl', r.expandedPromptLine));
+      if (r.durMs) d.append(el('div', 'rl', 'Took ' + fmt(r.durMs)));
+    }
     if (r.showsDetail){
-      if (r.detail && r.detail.kind === 'running') row.append(el('code', 'cmd', r.detail.text));
       if (r.subagents.length){
         const b = el('div', 'sub2'); b.append(el('b', '', r.subagentsTitle));
         r.subagents.forEach(a => {
@@ -723,22 +809,32 @@ body.demo #wrap{margin:0 auto}
           if (!a.done && a.startedAt){ const w = el('span', 'tk', fmt(Date.now() - a.startedAt)); w.dataset.since = String(a.startedAt); x.append(w); }
           b.append(x);
         });
-        row.append(b);
+        d.append(b);
       }
       if (r.tasks.length){
         const b = el('div', 'sub2'); b.append(el('b', '', 'Tasks ' + r.taskCounts[0] + '/' + r.tasks.length));
         r.tasks.forEach(k => { const x = el('div', 'ti'); x.append(el('span', 'tk ' + k.status, k.status === 'completed' ? '\u2713' : k.status === 'in_progress' ? '\u25CF' : '\u25CB'), el('span', k.status === 'completed' ? 'dn' : null, k.title)); b.append(x); });
-        row.append(b);
+        d.append(b);
       }
     }
-    row.append(btn('jump', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
-    if (r.canReply) row.append(replyBox(r.id, r.tool));
-    // a session that waits for an answer opens its card; any other row shows its details and the jump button
-    row.addEventListener('click', e => {
-      e.stopPropagation();
-      if ((r.phase === 'approval' || r.phase === 'question') && r.detail && r.detail.id){ send({t:'openCard', id:r.id}); return; }
-      selId = selId === r.id ? '' : r.id; renderIsland(); requestAnimationFrame(layout);
-    });
+    if (r.mode && r.mode !== 'default') d.append(el('div', 'rl', 'Mode: ' + r.mode));
+    if (r.canReply) d.append(replyBox(r.id, r.tool));
+    dh.append(btn('jump', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
+    return d;
+  }
+  function buildRow(r, i){
+    const open = isOpen(r), row = el('div', 'srow' + (open ? ' open' : ''));
+    row.dataset.id = r.id; row.dataset.tint = r.tint; row.dataset.phase = r.phase; row.dataset.ind = i.indicator || 'animatedDot'; row.dataset.stale = r.stale ? '1' : ''; row.dataset.failed = r.failed ? '1' : '';
+    row.setAttribute('role', 'listitem');
+    const chev = el('button', 'rchev'); chev.type = 'button'; chev.innerHTML = open ? CHEV.down : CHEV.right;
+    chev.setAttribute('aria-label', open ? 'Collapse' : 'Expand'); chev.setAttribute('aria-expanded', open ? 'true' : 'false');
+    chev.addEventListener('click', e => { e.stopPropagation(); toggleRow(r); });
+    const head = rowHead(r, { chev, prompt: r.promptLine, glyph: row.dataset.ind === 'glyph' }), jump = () => send({t:'focusSession', id:r.id});
+    head.setAttribute('role', 'button'); head.tabIndex = 0; head.setAttribute('aria-label', 'Jump to ' + (r.project || r.headline) + (r.suffix ? ' #' + r.suffix : ''));
+    head.addEventListener('click', e => { e.stopPropagation(); jump(); });
+    head.addEventListener('keydown', e => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); jump(); } });
+    row.append(head);
+    if (open) row.append(buildDetail(r, i));
     return row;
   }
   /* the card of one session: an agent asks permission (Allow / Deny / Ask in terminal, the agent's own "always allow" proposals), asks a
@@ -760,10 +856,10 @@ body.demo #wrap{margin:0 auto}
     box.textContent = '';
     const d = r.detail || {}, kind = d.kind || 'none';
     box.dataset.kind = kind; box.dataset.failed = r.failed ? '1' : '';
-    const head = el('div', 'ptitle'), who = el('b', '', r.headline); who.setAttribute('translate', 'no');
-    head.append(el('span', 'pd'), who, el('span', 'more', r.age));
+    const head = el('div', 'srow chead');
+    head.dataset.tint = r.tint; head.dataset.ind = 'animatedDot'; head.dataset.failed = r.failed ? '1' : '';
+    head.append(rowHead(r, { prompt: r.promptLine }));
     box.append(head);
-    if (r.promptLine) box.append(el('div', 'rl', r.promptLine));
     if (kind === 'approval'){
       box.append(el('div', 'qq', r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
       if (d.preview) box.append(el('code', 'cmd', d.preview));
@@ -817,14 +913,13 @@ body.demo #wrap{margin:0 auto}
     box.append(meta);
   }
   function renderControls(){
-    const ent = S.ent || {};
     const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span></span>';
     o.lastChild.textContent = S.entOpen ? 'Hide' : 'Open ' + (S.platformLabel || ''); o.dataset.a = S.entOpen ? 'hideEntertainment' : 'openEntertainment';
     o.setAttribute('aria-label', S.entOpen ? 'Hide the entertainment window' : 'Open entertainment');
-    const m = $('cMute'); m.innerHTML = (S.muted ? ICON.unmute : ICON.mute) + '<span></span>'; m.lastChild.textContent = S.muted ? 'Unmute' : 'Mute';
-    m.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); m.setAttribute('aria-label', S.muted ? 'Unmute sounds' : 'Mute sounds');
-    const hm = $('hMute'); hm.innerHTML = S.muted ? ICON.unmute : ICON.mute;
-    hm.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); hm.setAttribute('aria-label', S.muted ? 'Unmute sounds' : 'Mute sounds');
+    ['hMute','phMute'].forEach(id => {
+      const hm = $(id); hm.innerHTML = S.muted ? ICON.unmute : ICON.mute;
+      hm.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); hm.setAttribute('aria-label', S.muted ? 'Unmute sounds' : 'Mute sounds'); hm.title = S.muted ? 'Unmute sounds' : 'Mute sounds';
+    });
   }
   function paintToast(){
     const id = S.toast ? S.toast.id : 0;
@@ -841,12 +936,13 @@ body.demo #wrap{margin:0 auto}
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && expanded) setExpanded(false); });
   $('sw').addEventListener('click', e => { e.stopPropagation(); send({t:'toggle'}); });
   $('cOpen').addEventListener('click', e => { e.stopPropagation(); send({t: e.currentTarget.dataset.a || 'openEntertainment'}); });
-  $('cMute').addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); });
-  $('hMute').addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); });
+  /* the pill has no ear: its header carries its own copy of the two round buttons (sound, settings) */
+  const pbtns = $('hbtns').cloneNode(true); pbtns.id = 'phbtns'; pbtns.querySelectorAll('[id]').forEach(b => { b.id = 'p' + b.id; });
+  $('bar').insertBefore(pbtns, $('pchev'));
+  ['hMute','phMute'].forEach(id => $(id).addEventListener('click', e => { e.stopPropagation(); send({t:'toggleMute'}); }));
   $('toast').addEventListener('click', () => setExpanded(true, 'click'));
   $('tClose').addEventListener('click', e => { e.stopPropagation(); send({t:'dismissToast'}); });
-  $('settings').addEventListener('click', e => { e.stopPropagation(); send({t:'openSettings'}); });
-  $('hGear').addEventListener('click', e => { e.stopPropagation(); send({t:'openSettings'}); });
+  ['hGear','phGear'].forEach(id => $(id).addEventListener('click', e => { e.stopPropagation(); send({t:'openSettings'}); }));
   document.addEventListener('contextmenu', e => { e.preventDefault(); send({t:'menu'}); });
   /* hover in/out: one code path for the DOM events and for the native pointer feed (macOS delivers the mouse position from Rust,
      because the non-focusable widget window does not always get pointer events from WebKit). Both are idempotent. */
@@ -917,7 +1013,9 @@ body.demo #wrap{margin:0 auto}
   if (!window.ipc){
     document.body.classList.add('demo'); $('menubarsim').style.display = 'block';
     const plats = [{key:'instagram',label:'Instagram',on:true},{key:'x',label:'X',on:true},{key:'youtube',label:'YouTube',on:true}];
-    const row = (id, tool, phase, o) => Object.assign({id, tool, badge:tool.toLowerCase().split(' ')[0], color:'#d97757', phase, failed:false, presence:phase === 'running' ? 'running' : 'active', stale:false, tint:phase === 'completed' ? 'completed' : phase, headline:tool, promptLine:null, expandedPromptLine:null, activityLine:null, expandedActivityLine:null, tone:phase === 'running' ? 'live' : phase === 'completed' ? 'idle' : 'attention', age:'<1m', terminal:null, remote:false, showsDetail:true, actionable:false, status:phase === 'running' ? 'Live' : phase === 'completed' ? 'Idle' : phase === 'approval' ? 'Approval' : 'Question', since:null, durMs:null, subagentsTitle:null, subagents:[], tasks:[], taskCounts:[0,0,0], detail:null, canReply:false, identity:id, mode:null}, o || {});
+    const row = (id, tool, phase, o) => Object.assign({id, tool, badge:tool.toLowerCase().split(' ')[0], color:'#d97757', phase, failed:false, presence:phase === 'running' ? 'running' : 'active', stale:false, tint:phase === 'completed' ? 'completed' : phase, headline:tool, project:(o && o.headline) || tool, branch:null, suffix:null, statusText:phase === 'running' ? 'Running' : phase === 'completed' ? 'Completed' : phase === 'approval' ? 'Approval needed' : 'Waiting for answer', promptLine:null, expandedPromptLine:null, activityLine:null, expandedActivityLine:null, tone:phase === 'running' ? 'live' : phase === 'completed' ? 'idle' : 'attention', age:'now', ageTitle:'', terminal:null, remote:false, showsDetail:true, actionable:false, status:phase === 'running' ? 'Live' : phase === 'completed' ? 'Idle' : phase === 'approval' ? 'Approval' : 'Question', since:null, durMs:null, tool_now:null, subagentsTitle:null, subagents:[], tasks:[], taskCounts:[0,0,0], detail:null, canReply:false, identity:id, mode:null}, o || {});
+    /* the usage chips as the app sends them (island_model::usage_json) */
+    const demoUsage = stale => ({left:[{id:'claude', title:'Claude', short:'Cl', stale, ago:stale ? '20m ago' : null, windows:[{id:'claude-5h', label:'5h', pct:3, color:'green', remaining:'2h 5m'}, {id:'claude-7d', label:'7d', pct:50, color:'green', remaining:'3d'}]}], right:[{id:'codex', title:'Codex', short:'Cx', stale:false, ago:null, windows:[{id:'codex-7d', label:'7d', pct:77, color:'orange', remaining:'4d'}]}]});
     const isl = (rows, extra) => Object.assign({open:false, reason:null, cmd:{seq:0, c:null}, card:null, cardRow:null, form:null, block:false, hoverOpen:true, indicator:'animatedDot', background:'graphite', rows, sections:[{id:'all', title:'island.section.sessions', ids:rows.map(r => r.id)}], overview:rows.length ? [{id:'total', count:rows.length}].concat([['waiting', r => r.phase === 'approval' || r.phase === 'question'], ['running', r => r.phase === 'running'], ['done', r => r.phase === 'completed']].map(([id, f]) => ({id, count:rows.filter(f).length})).filter(o => o.count)) : [], total:rows.length, closed:{mode:'idle', label:null, right:null}, usage:null}, extra || {});
     const base = {status:'idle', label:'Idle', detail:'Waiting for an agent', agent:'', sessions:0, platform:'instagram', platformLabel:'Instagram', platforms:plats, ent:{state:'waiting',text:'Waiting for an agent',hint:''}, entOpen:false, muted:false, mascot:{on:true,intensity:'subtle',idle:true,pointer:true,reduce:false}, island:isl([]), enabled:true, compact:false, showStatus:true};
     const ago = s => Date.now() - s * 1000;
@@ -929,6 +1027,20 @@ body.demo #wrap{margin:0 auto}
       waiting: {status:'working', label:'Cursor needs you', detail:'Cursor · Instagram', agent:'Cursor', terminal:'Cursor', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('b','Cursor','approval',{headline:'api', activityLine:'rm -rf build', terminal:'Cursor'})])},
       approval: {status:'working', label:'Claude Code needs you', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('a','Claude Code','approval',{headline:'app'})], {cardRow:row('a','Claude Code','approval',{headline:'app', promptLine:'You: clean the build', detail:{kind:'approval', id:'p1', preview:'$ rm -rf build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow Bash for this session'], plan:false, stoppable:true, label:'Bash'}, identity:'a|approval|p1'}), card:'a'})},
       error: {status:'error', label:'Needs attention', detail:'Local bridge is not running'},
+      /* Open Island's own five example sessions (Settings > Personalization): waiting for approval, a question, running, a reply, idle */
+      jpeg: {status:'working', label:'Codex needs you', detail:'Codex', agent:'Codex', terminal:'Ghostty', sessions:5, statusText:'Needs you', since:ago(40), ent:{state:'hidden',text:'Entertainment hidden',hint:''}, island:isl([
+        row('r1','Codex','approval',{badge:'codex', color:'#4aa3df', project:'open-island', branch:'v8-design', statusText:'Approve Bash', promptLine:'You: implement the plan', terminal:'Ghostty', age:'now', detail:{kind:'approval', id:'p1', preview:'$ npm run build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:[], plan:false, stoppable:false, label:'Bash'}}),
+        row('r2','Claude Code','question',{badge:'claude', color:'#d97742', project:'open-island', branch:'main', statusText:'Waiting for answer', promptLine:'You: choose notification copy', terminal:'Ghostty', age:'1m', detail:{kind:'question', id:'q1', title:'Which notification copy?', items:[{question:'Which notification copy?', header:'Copy', multi:false, options:[{label:'Short'},{label:'Friendly'}]}]}}),
+        row('r3','Cursor','running',{badge:'cursor', color:'#7a5cff', project:'website', branch:'main', statusText:'Editing session list preview', promptLine:'You: tighten the settings UI', activityLine:'Editing session list preview', terminal:'Cursor', age:'2m', since:ago(134), detail:{kind:'running', text:'Editing session list preview'}}),
+        row('r4','Gemini','completed',{badge:'gemini', color:'#42e86b', project:'docs', branch:'main', statusText:'Reply available', promptLine:'You: summarize the design bundle', expandedActivityLine:'Ready', terminal:'WezTerm', age:'5m', canReply:true, tint:'completed'}),
+        row('r5','Codex','completed',{badge:'codex', color:'#4aa3df', project:'open-island', branch:null, statusText:'Completed earlier', expandedPromptLine:'You: wrap up the release notes', expandedActivityLine:'Ready', terminal:'Ghostty', age:'idle', tint:'inactive', stale:true, presence:'inactive', showsDetail:false})
+      ], {overview:[{id:'total',count:5},{id:'waiting',count:2},{id:'running',count:1},{id:'done',count:1},{id:'idle',count:1}], usage:demoUsage(false)})},
+      /* two tabs of one terminal in one project: the same chips, told apart by the suffix; the third row is a stale usage reading */
+      twins: {status:'working', label:'2 agents working', detail:'Oh My Pi', agent:'Oh My Pi', terminal:'Windows Terminal', sessions:3, statusText:'Working', since:ago(300), ent:{state:'hidden',text:'Entertainment hidden',hint:''}, island:isl([
+        row('found-omp-15120','Oh My Pi','running',{badge:'omp', color:'#ff7ab8', project:'waitplay', branch:'main', suffix:'15120', statusText:'Edit island_model.rs', promptLine:'You: restyle the session list', activityLine:'Edit island_model.rs', terminal:'Windows Terminal', age:'now', since:ago(300), detail:{kind:'running', text:'Edit island_model.rs'}}),
+        row('found-omp-26032','Oh My Pi','running',{badge:'omp', color:'#ff7ab8', project:'waitplay', branch:'main', suffix:'26032', statusText:'Bash cargo test', promptLine:'You: run the tests', activityLine:'Bash cargo test', terminal:'Windows Terminal', age:'now', since:ago(95), detail:{kind:'running', text:'$ cargo test'}, tool_now:'Bash'}),
+        row('c1','Claude Code','completed',{badge:'claude', color:'#d97742', project:'waitplay', branch:'main', statusText:'Completed', promptLine:'You: fix the notch', expandedActivityLine:'Fixed.', terminal:'Windows Terminal', age:'3m', tint:'completed'})
+      ], {usage:demoUsage(true)})},
       paused: {status:'paused', label:'Paused', detail:'Automation is off', enabled:false}
     };
     /* demo only: the numbers island_geometry.rs sends for a MacBook with a 185 x 32 notch (`notch`), a display without one (`topBar`) and a
@@ -969,6 +1081,7 @@ body.demo #wrap{margin:0 auto}
     if (q.get('label')) cur.island = Object.assign({}, cur.island, {closed: Object.assign({}, cur.island.closed, {label: q.get('label')})});
     if (q.get('ind')) cur.island = Object.assign({}, cur.island, {indicator: q.get('ind')});
     if (q.get('group')) { const ids = cur.island.rows.map(r => r.id); cur.island = Object.assign({}, cur.island, {sections: [{id: 'state-a', title: 'Needs approval', ids: ids.slice(0, 1)}, {id: 'state-b', title: 'In progress', ids: ids.slice(1)}]}); }
+    if (q.get('usage')) cur.island = Object.assign({}, cur.island, {usage: demoUsage(q.get('usage') === 'stale')});
     if (q.get('dark')) document.body.classList.add('dark');
     go(cur);
     if (q.get('open')) setExpanded(true);

@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 pub use waitplay_core::term_env::TermEnv;
 use waitplay_core::term_env::clean;
 
+/// Which window and tab of the Windows terminals and IDEs a session belongs to (pure decisions; the Windows half is `platform/win_session.rs`).
+#[path = "win_tabs.rs"]
+pub mod win_tabs;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Mac,

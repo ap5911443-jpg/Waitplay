@@ -207,6 +207,10 @@ export default function (pi: PiEmitter) {
       data: {
         ...data,
         terminal: termLabel,
+        // which process and Windows Terminal tab this is, so "Jump to this session" selects the right one
+        pid: process.pid,
+        cwd: process.cwd(),
+        ...(process.env.WT_SESSION ? { termEnv: { wtSession: process.env.WT_SESSION } } : {}),
       },
     });
 
