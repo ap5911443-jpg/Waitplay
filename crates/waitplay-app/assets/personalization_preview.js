@@ -15,7 +15,7 @@ const PersonalizationPreview = (function () {
 
   /* what Open Island's `IslandAppearancePreferences` start as in Vibe Play (island_prefs.rs `Appearance::default`); a page test keeps
      this line equal to the Rust defaults, so "Restore defaults" cannot drift from them */
-  const APPEARANCE_DEFAULTS = {"rightSlot":"none","centerLabel":"off","usageDisplay":"compact","stateIndicator":"animatedDot","sessionGroup":"none","sessionSort":"attention","completedStaleThreshold":"fiveMinutes","background":"graphite","activityIdle":"none","activityRunning":"none","activityWaiting":"none","glow":"subtle","openAnimation":"spring","animationSpeed":100,"dotPulse":true,"rowShimmer":false,"needsGlow":false,"completionFlash":false,"rowStagger":false,"tickNumbers":false};
+  const APPEARANCE_DEFAULTS = {"rightSlot":"none","centerLabel":"off","usageDisplay":"compact","stateIndicator":"animatedDot","sessionGroup":"none","sessionSort":"attention","completedStaleThreshold":"fiveMinutes","background":"graphite","activityIdle":"none","activityRunning":"none","activityWaiting":"none","glow":"subtle","openAnimation":"spring","cardTransition":"blur","animationSpeed":100,"dotPulse":true,"rowShimmer":false,"needsGlow":false,"completionFlash":false,"rowStagger":false,"tickNumbers":false};
 
   const MAC = /Macintosh|Mac OS X/.test(navigator.userAgent);
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "Cascadia Mono", monospace';
@@ -185,6 +185,14 @@ const PersonalizationPreview = (function () {
 @keyframes pp-oa{0%{transform:scale(.42,.3);animation-timing-function:var(--oc,ease)}30%{transform:scale(1);animation-timing-function:step-end}60%{transform:scale(1);animation-timing-function:var(--oc,ease)}90%,100%{transform:scale(.42,.3)}}
 .pp-oa.fade i{animation-name:pp-of} @keyframes pp-of{0%,100%{opacity:0;transform:none}15%,70%{opacity:1;transform:none}}
 .pp-oa.instant i{animation-name:pp-oi} @keyframes pp-oi{0%,49.9%{transform:scale(.42,.3)}50%,100%{transform:scale(1)}}
+/* a card taking the place of the list (and back): the same two layers as the island's own transition (the ct-* rules of mac_widget.html) */
+.pp-ct{position:relative;display:block;width:96px;height:44px;overflow:hidden}
+.pp-ct i{position:absolute;left:12px;right:12px;top:6px;bottom:6px;border-radius:7px;animation:2.4s infinite ease-in-out}
+.pp-ct i.a{background:rgba(244,242,234,.82);animation-name:pp-ca} .pp-ct i.b{background:rgba(255,176,46,.88);animation-name:pp-cb}
+.pp-ct.blur{--bl:5px;--ta:scale(1.05);--tb:scale(.95)} .pp-ct.slide{--ta:translateX(-28px);--tb:translateX(28px)} .pp-ct.none i{animation-timing-function:step-end}
+@keyframes pp-ca{0%,38%{opacity:1;filter:none;transform:none}50%,100%{opacity:0;filter:blur(var(--bl,0px));transform:var(--ta,none)}}
+@keyframes pp-cb{0%,38%{opacity:0;filter:blur(var(--bl,0px));transform:var(--tb,none)}50%,88%{opacity:1;filter:none;transform:none}100%{opacity:0;filter:blur(var(--bl,0px));transform:var(--tb,none)}}
+.fx-still .pp-ct i{animation:none} .fx-still .pp-ct i.b{display:none}
 .pp-mini{position:relative;display:flex;align-items:center;gap:8px;width:104px;height:28px;padding:0 10px;border-radius:8px;background:rgba(255,255,255,.05);overflow:hidden}
 .pp-md{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dc,#2fd28b);box-shadow:0 0 5px color-mix(in srgb,var(--dc,#2fd28b) 50%,transparent)}
 .pp-mini.pulse .pp-md{animation:pp-pulse 1.4s ease-in-out infinite}
@@ -528,6 +536,7 @@ html.fx-still .pp-ico *,html.fx-still .pp-ms *{animation:none!important}
     activityRunning: Object.fromEntries([...IslandFx.KINDS, "none"].map(k => [k, () => actIcon(k, "running")])),
     activityWaiting: Object.fromEntries([...IslandFx.KINDS, "none"].map(k => [k, () => actIcon(k, "waiting")])),
     openAnimation: Object.fromEntries(["spring", "smooth", "bouncy", "fade", "instant"].map(k => [k, () => openIcon(k)])),
+    cardTransition: Object.fromEntries(["blur", "slide", "fade", "none"].map(k => [k, () => { const box = el("span", "pp-ct " + k); box.append(el("i", "a"), el("i", "b")); return box; }])),
     glow: {
       off: () => glowIcon("off"),
       subtle: () => glowIcon("subtle"),

@@ -1035,8 +1035,9 @@ function panePersonalization() {
       ppChoice("03 \u00b7 Waiting graphic", "While an agent needs you.", "activityWaiting", ACT_OPTS, { cls: "pp-sw" }),
       ppChoice("04 \u00b7 Open and close", "How the island grows into its list and folds back.", "openAnimation", [["spring", "Spring"], ["smooth", "Smooth"], ["bouncy", "Bouncy"], ["fade", "Fade"], ["instant", "Instant"]]),
       ppSpeed(),
-      ppChoice("05 \u00b7 Glow", "The light the island casts around itself while an agent works or waits.", "glow", [["off", "Off"], ["subtle", "Subtle"], ["vivid", "Vivid"]]),
-      ppSwitches("06 \u00b7 Row effects", "What the rows of the session list do.")),
+      ppChoice("05 \u00b7 Card transition", "How the island's content gives way to a request's card and back: the old content blurs out and the new one blurs in, or it slides, fades or just changes.", "cardTransition", [["blur", "Blur"], ["slide", "Slide"], ["fade", "Fade"], ["none", "None"]]),
+      ppChoice("06 \u00b7 Glow", "The light the island casts around itself while an agent works or waits.", "glow", [["off", "Off"], ["subtle", "Subtle"], ["vivid", "Vivid"]]),
+      ppSwitches("07 \u00b7 Row effects", "What the rows of the session list do.")),
     h("div", { class: "pp-box" }, h("div", { class: "pp-part" }, "Session list"),
       ppSessionPreview(),
       ppChoice("02 \u00b7 Usage", "Controls whether the opened island shows compact agent usage.", "usageDisplay", [["hidden", "Hidden"], ["compact", "Compact"]]),
@@ -1138,7 +1139,7 @@ function paneSounds() {
     banners(),
     section("Notifications", group(
       switchRow("Show notifications", "Short messages under the island when agents start, finish or fail.", "notifications"),
-      switchRow("Approve from the island", "When Claude Code asks permission, answer Allow or Deny in the island; when it asks a question or wants a plan approved, pick the answer there. Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
+      switchRow("Approve from the island", "When Claude Code asks permission, the island shows what it wants to run or change (the command or the diff) and lets you answer Allow, Always allow, Bypass or Deny without leaving your work. Questions and plans are answered there too, and so are Antigravity's prompts (Windows). Choose Ask in terminal to use its own prompt. Reconnect Claude Code in AI Agents once to turn this on.", "approveFromNotch"),
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Stay on screen for"), secs.el))),
     section("Island cards", group(
       islandSwitch("Open by itself", "A permission request, a question or a finished task opens the island with its card.", "autoExpand", true),

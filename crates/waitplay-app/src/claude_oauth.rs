@@ -6,8 +6,9 @@
 //! What is read: the access token, its expiry and the plan name from `<claude dir>/.credentials.json` (on macOS first from the Keychain
 //! item `Claude Code-credentials`). What is sent: that token to the one URL above, nowhere else. What is kept: the two percentages, their
 //! reset times and the plan name, in memory and (with the other usage numbers) in `usage-cache.json`; never the token. The token is
-//! never refreshed here (rotating Claude Code's refresh token could sign the user out of Claude Code): when it has expired the call is
-//! skipped and the status line's numbers are used until Claude Code writes a new one.
+//! never refreshed here (rotating Claude Code's refresh token could sign the user out of Claude Code). When it has expired, Claude Code is
+//! asked to renew it itself by running `claude -p "/usage"` (a local command that makes no model request and renews the sign-in as a side
+//! effect), at most once per half hour; until the file has a new token the status line's numbers are used.
 //!
 //! The endpoint rate-limits hard, so there is one request at a time on one background thread, at most one a minute while the notch is on
 //! screen or a session runs (one per 5 minutes otherwise), `Retry-After` is honoured and 429/5xx/network errors back off exponentially.
@@ -40,6 +41,9 @@ const REJECTED_MIN_MS: i64 = 5 * 60_000;
 const RECHECK_MS: i64 = 30_000;
 /// A token that expires within this is treated as expired.
 const EXPIRY_MARGIN_MS: i64 = 30_000;
+/// Claude Code is asked to renew an expired token at most this often.
+const RENEW_RETRY_MS: i64 = 30 * 60_000;
+const RENEW_TIMEOUT: Duration = Duration::from_secs(90);
 
 // ── credentials ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -158,6 +162,8 @@ pub trait Io {
     fn credentials(&self, claude_dir: &Path) -> Option<Credentials>;
     fn claude_version(&self) -> String;
     fn fetch(&self, token: &str, version: &str) -> Result<String, FetchError>;
+    /// Lets Claude Code renew its own expired sign-in.
+    fn renew(&self);
 }
 
 pub struct SystemIo;
@@ -176,6 +182,13 @@ impl Io for SystemIo {
     fn claude_version(&self) -> String {
         let program = if cfg!(windows) { "claude.cmd" } else { "claude" };
         waitplay_core::subprocess::output(program, &["--version"], Duration::from_secs(8)).and_then(|o| parse_version(&o)).unwrap_or_else(|| FALLBACK_VERSION.to_string())
+    }
+
+    fn renew(&self) {
+        let program = if cfg!(windows) { "claude.cmd" } else { "claude" };
+        if waitplay_core::subprocess::output(program, &["-p", "/usage"], RENEW_TIMEOUT).is_none() {
+            crate::wp_warn!("usage: asking Claude Code to renew its sign-in failed");
+        }
     }
 
     fn fetch(&self, token: &str, version: &str) -> Result<String, FetchError> {
@@ -250,6 +263,7 @@ pub struct Poller {
     last_attempt: Option<i64>,
     backoff_until: i64,
     recheck_at: i64,
+    renew_at: i64,
     failures: u32,
     version: Option<String>,
     pub reading: Option<Reading>,
@@ -280,10 +294,20 @@ impl Poller {
                 return self.state != before;
             }
         };
+        let mut creds = creds;
         if creds.expired(now) {
             self.recheck_at = now + RECHECK_MS;
-            self.state = State::Expired;
-            return self.state != before;
+            if now >= self.renew_at {
+                self.renew_at = now + RENEW_RETRY_MS;
+                io.renew();
+                if let Some(c) = io.credentials(&cfg.claude_dir) {
+                    creds = c;
+                }
+            }
+            if creds.expired(now) {
+                self.state = State::Expired;
+                return self.state != before;
+            }
         }
         let version = self.version.get_or_insert_with(|| io.claude_version()).clone();
         self.last_attempt = Some(now);
@@ -460,11 +484,14 @@ mod tests {
         fetches: Cell<u32>,
         tokens: RefCell<Vec<String>>,
         versions: Cell<u32>,
+        renews: Cell<u32>,
+        /// What the sign-in becomes when Claude Code is asked to renew it.
+        after_renew: RefCell<Option<Credentials>>,
     }
 
     impl Fake {
         fn new(expires_at: Option<i64>, answers: Vec<Result<String, FetchError>>) -> Fake {
-            Fake { creds: RefCell::new(Some(Credentials::new("tok", expires_at, Some("max")))), answers: RefCell::new(answers), reads: Cell::new(0), fetches: Cell::new(0), tokens: RefCell::new(vec![]), versions: Cell::new(0) }
+            Fake { creds: RefCell::new(Some(Credentials::new("tok", expires_at, Some("max")))), answers: RefCell::new(answers), reads: Cell::new(0), fetches: Cell::new(0), tokens: RefCell::new(vec![]), versions: Cell::new(0), renews: Cell::new(0), after_renew: RefCell::new(None) }
         }
     }
 
@@ -476,6 +503,12 @@ mod tests {
         fn claude_version(&self) -> String {
             self.versions.set(self.versions.get() + 1);
             "9.9.9".into()
+        }
+        fn renew(&self) {
+            self.renews.set(self.renews.get() + 1);
+            if let Some(c) = self.after_renew.borrow_mut().take() {
+                *self.creds.borrow_mut() = Some(c);
+            }
         }
         fn fetch(&self, token: &str, _: &str) -> Result<String, FetchError> {
             self.fetches.set(self.fetches.get() + 1);
@@ -511,17 +544,35 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_token_is_renewed_by_claude_code_and_used_at_once() {
+        let io = Fake::new(Some(NOW - 1), vec![]);
+        *io.after_renew.borrow_mut() = Some(Credentials::new("renewed", Some(NOW + 3_600_000), Some("pro")));
+        let mut p = Poller::default();
+        assert!(p.step(NOW, &cfg(true, true), &io));
+        assert_eq!((p.state, io.renews.get(), io.tokens.borrow().clone()), (State::Ok, 1, vec!["renewed".to_string()]));
+        // a renewal that changes nothing is not repeated for half an hour
+        let stuck = Fake::new(Some(NOW - 1), vec![]);
+        let mut q = Poller::default();
+        for i in 0..4 {
+            q.step(NOW + i * RECHECK_MS, &cfg(true, true), &stuck);
+        }
+        assert_eq!((q.state, stuck.renews.get()), (State::Expired, 1));
+        q.step(NOW + RENEW_RETRY_MS, &cfg(true, true), &stuck);
+        assert_eq!(stuck.renews.get(), 2);
+    }
+
+    #[test]
     fn an_expired_token_skips_the_request_and_is_looked_at_again_later() {
         let io = Fake::new(Some(NOW - 1), vec![]);
         let mut p = Poller::default();
         assert!(p.step(NOW, &cfg(true, true), &io));
-        assert_eq!((p.state, io.fetches.get(), io.reads.get()), (State::Expired, 0, 1));
+        assert_eq!((p.state, io.fetches.get(), io.reads.get(), io.renews.get()), (State::Expired, 0, 2, 1));
         assert!(!p.step(NOW + 10_000, &cfg(true, true), &io), "not read again at once");
-        assert_eq!(io.reads.get(), 1);
+        assert_eq!(io.reads.get(), 2);
         // Claude Code renewed the file
         *io.creds.borrow_mut() = Some(Credentials::new("fresh", Some(NOW + 3_600_000), None));
         assert!(p.step(NOW + RECHECK_MS, &cfg(true, true), &io));
-        assert_eq!((p.state, io.fetches.get(), io.tokens.borrow().clone()), (State::Ok, 1, vec!["fresh".to_string()]));
+        assert_eq!((p.state, io.fetches.get(), io.tokens.borrow().clone(), io.renews.get()), (State::Ok, 1, vec!["fresh".to_string()], 1));
         // no sign-in at all
         let none = Fake::new(None, vec![]);
         *none.creds.borrow_mut() = None;

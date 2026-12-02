@@ -289,6 +289,54 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .qq{font-size:12.5px;font-weight:600;margin:1px 0 2px;user-select:text;-webkit-user-select:text}
 .cmsg{font-size:12px;line-height:16px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;background:rgba(255,255,255,.06);border-radius:8px;padding:6px 8px;margin:4px 0;user-select:text;-webkit-user-select:text;scrollbar-width:thin}
 .cmeta{display:flex;justify-content:space-between;margin-top:2px}
+/* what a request shows of the tool call (`detail.view`, drawn from the hook's picture of it): the diff of an edit with its line numbers, the command, the plan, the arguments */
+.pv{align-self:stretch;min-width:0;border-radius:10px;background:rgba(0,0,0,.3);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);overflow:hidden;font:11.5px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(255,255,255,.82)}
+#card>.pv{margin:2px 0 4px}
+.pvf+.pvf{border-top:1px solid rgba(255,255,255,.08)}
+.pvh{display:flex;align-items:center;gap:8px;padding:6px 10px;min-width:0}
+.pvh b{flex:1 1 auto;min-width:0;font-weight:600;color:rgba(255,255,255,.92);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pvh .pva{color:#2fd28b;font-weight:600} .pvh .pvd{color:#ff6b63;font-weight:600}
+.pvh .pvn,.pvh .pvt{font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:3px 6px;border-radius:999px;background:rgba(255,255,255,.1);color:rgba(255,255,255,.7);white-space:nowrap}
+.pvl{max-height:132px;overflow:auto;scrollbar-width:thin;padding-bottom:2px}
+.dl{display:flex;min-width:100%;width:max-content;padding-right:10px}
+.dl .n{flex:none;width:34px;padding-right:8px;text-align:right;color:rgba(255,255,255,.32);user-select:none}
+.dl .g{flex:none;width:14px;text-align:center;color:rgba(255,255,255,.5)}
+.dl .s{flex:1 0 auto;white-space:pre}
+.dl.add{background:rgba(47,210,139,.17)} .dl.add .g{color:#3fe29b} .dl.add .s{color:#d7ffe9}
+.dl.del{background:rgba(255,97,89,.19)} .dl.del .g{color:#ff7a73} .dl.del .s{color:#ffdcda}
+.dl.gap{color:rgba(255,255,255,.34);font-style:italic}
+.pvx{padding:4px 10px;color:rgba(255,255,255,.45);font-size:10.5px}
+.pvc{display:block;margin:0;padding:8px 10px;max-height:84px;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;word-break:break-all;color:rgba(255,255,255,.92);font:inherit} .pvc i{font-style:normal;color:#2fd28b}
+.pvm{padding:0 10px 8px;color:rgba(255,255,255,.5);font:500 11.5px/15px "Figtree",-apple-system,"Segoe UI",system-ui,sans-serif}
+.pvp{padding:8px 10px;max-height:120px;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;word-break:break-word;font:500 12px/16px "Figtree",-apple-system,"Segoe UI",system-ui,sans-serif}
+.pvk{display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;padding:8px 10px;max-height:120px;overflow:auto;scrollbar-width:thin} .pvk .k{color:rgba(255,255,255,.48)} .pvk .v{min-width:0;word-break:break-all;color:rgba(255,255,255,.9)}
+/* the answer to a request: Deny, Allow once, what the agent can grant besides (always, bypass); the strip under it holds the quiet ways out */
+.apvh{display:flex;align-items:center;gap:7px;color:#ffb02e;font-weight:700} .apvh svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.pbtns.apb{flex-wrap:wrap}
+.apb .pb{flex:1 1 84px;min-width:0;padding:0 10px;white-space:nowrap;overflow:hidden}
+.apb .pb.opt{height:auto;min-height:30px;padding:5px 10px;white-space:normal;line-height:15px}
+.apb .pb.deny{background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);color:rgba(255,255,255,.92)} .apb .pb.deny:hover{background:rgba(255,255,255,.18)}
+.apb .pb.allow{flex-grow:1.4;background:#f2f2f7;color:#141416;box-shadow:none} .apb .pb.allow:hover{background:#fff}
+.apb .pb.alw{background:rgba(47,210,139,.2);box-shadow:inset 0 0 0 1px rgba(47,210,139,.5);color:#fff} .apb .pb.alw:hover{background:rgba(47,210,139,.32)}
+.apb .pb.byp{background:#e23b4e;color:#fff;box-shadow:none} .apb .pb.byp:hover{background:#f04a5d}
+.apb.busy .pb{opacity:.45;pointer-events:none}
+.alt{display:flex;align-items:center;justify-content:space-between;gap:6px;align-self:stretch;margin-top:-2px} #card .alt{margin-top:0}
+/* the card comes in with its picture and its buttons one after the other (nothing moves with reduce motion) */
+@keyframes apv-pop{from{opacity:0;transform:translateY(8px) scale(.94)}}
+@keyframes apv-line{from{opacity:0;transform:translateX(-10px)}}
+#shell:not(.fx-still) #card[data-kind=approval] .apb .pb{animation:apv-pop calc(.38s / var(--spd,1)) cubic-bezier(.34,1.56,.64,1) backwards;animation-delay:calc((.12s + var(--k,0) * .05s) / var(--spd,1))}
+.apb .pb:nth-child(2){--k:1} .apb .pb:nth-child(3){--k:2} .apb .pb:nth-child(4){--k:3} .apb .pb:nth-child(5){--k:4}
+#shell:not(.fx-still) #card[data-kind=approval] .dl{animation:apv-line calc(.3s / var(--spd,1)) ease-out backwards;animation-delay:calc(var(--j,0) * .03s / var(--spd,1))}
+/* Settings > Personalization > Card transition: what was on the island leaves (a ghost of it) while the next thing comes in */
+.ct-ghost{position:absolute;z-index:2;overflow:hidden;pointer-events:none;margin:0;animation-duration:calc(.22s / var(--spd,1));animation-timing-function:cubic-bezier(.4,0,1,1);animation-fill-mode:both}
+.ct-ghost[data-ct=blur]{animation-name:ct-out-blur} .ct-ghost[data-ct=slide]{animation-name:ct-out-slide} .ct-ghost[data-ct=fade]{animation-name:ct-out-fade}
+.ct-in[data-ct=blur]{animation:ct-in-blur calc(.34s / var(--spd,1)) cubic-bezier(.22,1,.36,1) calc(.06s / var(--spd,1)) backwards}
+.ct-in[data-ct=slide]{animation:ct-in-slide calc(.34s / var(--spd,1)) cubic-bezier(.22,1,.36,1) calc(.06s / var(--spd,1)) backwards}
+.ct-in[data-ct=fade]{animation:ct-in-fade calc(.28s / var(--spd,1)) ease-out calc(.06s / var(--spd,1)) backwards}
+@keyframes ct-out-blur{to{opacity:0;filter:blur(10px);transform:scale(1.035)}} @keyframes ct-in-blur{from{opacity:0;filter:blur(12px);transform:scale(.965) translateY(-6px)}}
+@keyframes ct-out-slide{to{opacity:0;transform:translateX(-36px)}} @keyframes ct-in-slide{from{opacity:0;transform:translateX(36px)}}
+@keyframes ct-out-fade{to{opacity:0}} @keyframes ct-in-fade{from{opacity:0}}
+#shell.fx-still .ct-ghost{display:none}
 /* the usage chips, and what the closed island shows in its right slot */
 .uchip{display:inline-flex;align-items:center;gap:6px;font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--chip);border-radius:999px;padding:4px 8px;color:var(--fg2);white-space:nowrap;flex:none}
 .uchip.stale{opacity:.72} .uchip .ago{font-weight:500;color:rgba(235,235,245,.42)}
@@ -577,7 +625,7 @@ body.demo #wrap{margin:0 auto}
     /* Settings > General "Keep the island open until I decide": a session that needs an answer cannot be collapsed away */
     if (!on && !fromApp && I().block) return;
     if (on && S.haptic) send({t:'haptic'}); /* macOS only: a light trackpad tap when the island opens */
-    expanded = on;
+    expanded = on; if (on) openedAt = performance.now();
     if (!on) setMenu(false, true);
     ['nchev','pchev'].forEach(id => $(id).setAttribute('aria-expanded', on ? 'true' : 'false'));
     $('nr2').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play'); $('bar').setAttribute('aria-label', on ? 'Collapse Vibe Play' : 'Expand Vibe Play');
@@ -726,11 +774,35 @@ body.demo #wrap{margin:0 auto}
     rin.append(inp, btn('pb', 'Send', submit));
     return rin;
   }
+  /* Settings > Personalization > Card transition: when the card in front changes (a request comes, is answered, another follows) the old
+     content leaves as a ghost of itself while the new one comes in; not while the island is still opening (that is its own animation), and
+     not with reduce motion */
+  let lastView = '', openedAt = 0;
+  function ghostOf(node, mode){
+    const r = node.getBoundingClientRect(), b = body.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const g = node.cloneNode(true);
+    g.removeAttribute('id'); g.removeAttribute('hidden'); g.querySelectorAll('[id]').forEach(e => e.removeAttribute('id'));
+    g.className = 'ct-ghost'; g.dataset.ct = mode; g.setAttribute('aria-hidden', 'true'); g.inert = true;
+    g.style.cssText = 'left:' + (r.left - b.left) + 'px;top:' + (r.top - b.top) + 'px;width:' + r.width + 'px;height:' + r.height + 'px';
+    return g;
+  }
+  function cardIn(node, mode, speed){
+    node.dataset.ct = mode; node.classList.remove('ct-in'); void node.offsetWidth; node.classList.add('ct-in');
+    setTimeout(() => node.classList.remove('ct-in'), 1000 / Math.max(.5, speed || 1));
+  }
   function renderIsland(){
-    const i = I(), card = !!i.cardRow;
+    const i = I(), card = !!i.cardRow, view = card ? 'c|' + i.cardRow.identity : 'l', f = fx(), mode = still() ? 'none' : (f.card || 'blur');
+    const swap = expanded && performance.now() - openedAt > 450 && lastView && view !== lastView && mode !== 'none';
+    const ghost = swap ? ghostOf($(lastView === 'l' ? 'sess' : 'card'), mode) : null;
     shell.dataset.bg = i.background || 'graphite'; shell.dataset.card = card ? '1' : '';
     renderCard(i);
     renderList(i, card);
+    if (swap){
+      if (ghost){ body.append(ghost); setTimeout(() => ghost.remove(), 900 / Math.max(.5, f.speed || 1)); }
+      cardIn($(card ? 'card' : 'sess'), mode, f.speed);
+    }
+    lastView = view;
     paintClosed(i.closed); paintAct(i.closed && i.closed.act);
   }
   function usageChips(u){
@@ -892,23 +964,100 @@ body.demo #wrap{margin:0 auto}
     return head;
   }
   const cmdBox = text => { const c = el('code', 'cmd', text); c.setAttribute('translate', 'no'); return c; };
+  /* ---- what a request shows of the tool call, and what it can be answered with ---- */
+  const WARN = '<svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.4v3.4M8 11.9v.1"/></svg>';
+  const noTr = e => { e.setAttribute('translate', 'no'); return e; };
+  function diffFile(f){
+    const box = el('div', 'pvf'), head = el('div', 'pvh'), name = noTr(el('b', '', f.name || f.path || ''));
+    name.title = f.path || '';
+    head.append(name);
+    if (f.isNew) head.append(el('span', 'pvn', 'new file'));
+    if (f.note) head.append(el('span', 'pvt', f.note));
+    if (f.adds) head.append(el('span', 'pva', '+' + f.adds));
+    if (f.dels) head.append(el('span', 'pvd', '\u2212' + f.dels));
+    box.append(head);
+    const lines = el('div', 'pvl');
+    (f.lines || []).forEach((l, n) => {
+      const row = el('div', 'dl ' + (l.t === '+' ? 'add' : l.t === '-' ? 'del' : l.t === '@' ? 'gap' : 'ctx'));
+      row.style.setProperty('--j', String(Math.min(n, 10)));
+      if (l.t === '@') row.append(el('span', 'n', '\u22ef'), el('span', 'g'), el('span', 's', l.k + ' unchanged lines'));
+      else row.append(el('span', 'n', l.n != null ? String(l.n) : ''), el('span', 'g', l.t === '+' ? '+' : l.t === '-' ? '\u2212' : ''), noTr(el('span', 's', l.s || '')));
+      lines.append(row);
+    });
+    if (f.more) lines.append(el('div', 'dl gap', '+' + f.more + ' more lines'));
+    box.append(lines);
+    return box;
+  }
+  /* the picture of a call as the hook built it (`island_model/preview.rs`): `diff`, `command`, `plan` or `fields`; null when there is nothing to draw */
+  function drawView(v){
+    if (!v || typeof v.kind !== 'string') return null;
+    const box = el('div', 'pv pv-' + v.kind);
+    if (v.kind === 'diff'){
+      if (!(v.files || []).length) return null;
+      v.files.forEach(f => box.append(diffFile(f)));
+      if (v.moreFiles) box.append(el('div', 'pvx', '+' + v.moreFiles + ' more files'));
+    } else if (v.kind === 'command'){
+      const c = noTr(el('code', 'pvc')); c.append(el('i', '', '$ '), document.createTextNode(v.command || ''));
+      box.append(c);
+      if (v.description) box.append(el('div', 'pvm', v.description));
+    } else if (v.kind === 'plan') box.append(el('div', 'pvp', v.text || ''));
+    else if (v.kind === 'fields'){
+      const g = el('div', 'pvk');
+      (v.items || []).forEach(it => g.append(el('span', 'k', it.k), noTr(el('span', 'v', it.v))));
+      box.append(g);
+    } else return null;
+    return box;
+  }
+  /* a request of the agent: the picture of the call, then Deny / Allow once / the grants it offers (always, bypass); the agent's own proposals
+     stand in for the grants of an agent that offers none. `card`: the card of the island (every way out), else a row's body. */
+  function approvalNodes(r, d, card){
+    if (r.external && !d.id) return [];   // the prompt of the other app is drawn by externalNodes
+    const out = [], view = drawView(d.view);
+    if (view) out.push(view); else if (d.preview) out.push(cmdBox(d.preview));
+    if (d.path && !(d.view && d.view.kind === 'diff')) out.push(el('div', 'rl', d.path));
+    if (!d.id) return out;
+    const decide = (action, extra) => () => send(Object.assign({t:'approval', id:d.id, action}, extra));
+    const grants = d.grants || [], sugg = d.suggestions || [], always = 'Always allow' + (d.label ? ' ' + d.label : '');
+    const row = el('div', 'pbtns apb');
+    row.append(btn('pb deny', d.secondary, decide('deny')), btn('pb allow', grants.length && !d.plan ? 'Allow once' : d.primary, decide('allow')));
+    grants.forEach(g => {
+      const b = g.id === 'bypass' ? btn('pb byp', 'Bypass', decide('grant', {grant:'bypass'})) : btn('pb alw', always, decide('grant', {grant:'always'}));
+      b.title = g.label || ''; row.append(b);
+    });
+    if (!grants.length) sugg.slice(0, card ? sugg.length : 1).forEach((s, n) => {
+      const b = btn('pb opt alw', card ? s : always, decide('always', {index:n})); b.title = s; b.setAttribute('translate', 'no'); row.append(b);
+    });
+    const alt = el('div', 'alt');
+    alt.append(btn('link', 'Ask in terminal', decide('ask')));
+    if (card && d.stoppable){ const b = btn('link', 'Deny and stop Claude', decide('stop')); b.title = 'Deny this and interrupt the turn'; alt.append(b); }
+    if (!card && ((!grants.length && sugg.length > 1) || d.stoppable)) alt.append(btn('link', 'More options\u2026', () => send({t:'openCard', id:r.id})));
+    out.push(row, alt);
+    return out;
+  }
+  /* an approval that happens inside another app (Antigravity's prompt, answered through UI Automation by the app): what it asks, and one
+     button per answer its prompt offers; the app presses the prompt's own control and says how it went (`externalError`) */
+  const EXT_RANK = { deny: 0, allow: 1, always: 2, other: 3 };
+  function externalNodes(r){
+    const x = r.external, out = [];
+    if (!x) return out;
+    if (x.prompt) out.push(cmdBox(x.prompt));
+    const row = el('div', 'pbtns apb' + (x.busy ? ' busy' : ''));
+    (x.choices || []).slice().sort((a, b) => (EXT_RANK[a.kind] ?? 3) - (EXT_RANK[b.kind] ?? 3)).forEach(c => {
+      const b = btn(c.kind === 'allow' ? 'pb allow' : c.kind === 'deny' ? 'pb deny' : c.kind === 'always' ? 'pb opt alw' : 'pb ask', c.label, () => send({t:'externalApprove', id:r.id, choice:c.id}));
+      if (x.busy) b.disabled = true;
+      row.append(b);
+    });
+    out.push(row);
+    if (x.busy) out.push(el('div', 'rl', 'Answering in ' + x.app + '\u2026'));
+    if (r.externalError) out.push(el('div', 'rl tone-attention', r.externalError));
+    return out;
+  }
   function buildDetail(r, i){
     const d = el('div', 'dt'), dh = el('div', 'dh'), det = r.detail || {};
     d.append(dh);
     if (r.phase === 'approval'){
-      dh.append(el('div', 'd1', det.plan ? 'Plan ready for review' : 'Tool permission requested'));
-      if (det.preview) d.append(cmdBox(det.preview));
-      if (det.path) d.append(el('div', 'rl', det.path));
-      if (det.id){
-        const decide = (action, extra) => () => send(Object.assign({t:'approval', id:det.id, action}, extra)), sugg = det.suggestions || [], more = sugg.length > 1 || det.stoppable;
-        const bs = el('div', 'pbtns');
-        bs.append(btn('pb allow', det.primary, decide('allow')), btn('pb deny', det.secondary, decide('deny')));
-        // Open Island's third button: always allow this tool (the agent's first proposal)
-        if (sugg.length){ const b = btn('pb opt always', 'Always allow' + (det.label ? ' ' + det.label : ''), decide('always', {index:0})); b.title = sugg[0]; b.setAttribute('translate', 'no'); bs.append(b); }
-        bs.append(btn('pb ask', 'Ask in terminal', decide('ask')));
-        d.append(bs);
-        if (more) d.append(btn('jump', 'More options\u2026', () => send({t:'openCard', id:r.id})));
-      }
+      dh.append(el('div', 'd1', r.external && !det.id ? 'Approve in ' + r.external.app : det.plan ? 'Plan ready for review' : 'Tool permission requested'));
+      approvalNodes(r, det, false).forEach(n => d.append(n));
     } else if (r.phase === 'question'){
       dh.append(el('div', 'd1', 'Pick or type an answer'));
       if (det.id && (det.items || []).length) questionBlock(d, det, r.form);
@@ -931,6 +1080,7 @@ body.demo #wrap{margin:0 auto}
       if (r.expandedPromptLine && !r.promptLine) d.append(el('div', 'rl', r.expandedPromptLine));
       if (r.durMs) d.append(el('div', 'rl', 'Took ' + fmt(r.durMs)));
     }
+    externalNodes(r).forEach(n => d.append(n));
     if (r.showsDetail){
       if (r.subagents.length){
         const b = el('div', 'sub2'); b.append(el('b', '', r.subagentsTitle));
@@ -1008,7 +1158,7 @@ body.demo #wrap{margin:0 auto}
     box.hidden = !r;
     if (!r){ cardKey = ''; return; }
     const form = i.form && i.form.id ? i.form : null;
-    const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total]);
+    const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total, r.external, r.externalError]);
     if (key !== cardKey){ cardKey = key; keepFocus(() => buildCard(box, r, i, form)); }
     const sub = box.querySelector('.qsub');
     if (sub && form){ sub.disabled = !form.canSubmit; sub.textContent = form.submitTitle; }
@@ -1022,17 +1172,11 @@ body.demo #wrap{margin:0 auto}
     head.append(rowHead(r, { prompt: r.promptLine }));
     box.append(head);
     if (kind === 'approval'){
-      box.append(el('div', 'qq', r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
-      if (d.preview) box.append(el('code', 'cmd', d.preview));
-      if (d.path) box.append(el('div', 'rl', d.path));
-      const decide = (action, extra) => () => send(Object.assign({t:'approval', id:d.id, action}, extra));
-      const more = el('div', 'pbtns wrap');
-      (d.suggestions || []).forEach((s, n) => { const b = btn('pb opt', s, decide('always', {index:n})); b.title = s; b.setAttribute('translate', 'no'); more.append(b); });
-      if (d.stoppable){ const b = btn('pb opt deny', 'Deny and stop Claude', decide('stop')); b.title = 'Deny this and interrupt the turn'; more.append(b); }
-      if (more.childNodes.length) box.append(more);
-      const row = el('div', 'pbtns');
-      row.append(btn('pb allow', d.primary, decide('allow')), btn('pb deny', d.secondary, decide('deny')), btn('pb ask', 'Ask in terminal', decide('ask')));
-      box.append(row);
+      const ah = el('div', 'qq apvh'); ah.innerHTML = WARN;
+      ah.append(document.createTextNode(r.external && !d.id ? 'Approve in ' + r.external.app : r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
+      box.append(ah);
+      approvalNodes(r, d, true).forEach(n => box.append(n));
+      externalNodes(r).forEach(n => box.append(n));
       if (r.canReply) box.append(replyBox(r.id, r.tool));
     } else if (kind === 'question'){
       if (d.showsTitle) box.append(el('div', 'qq', d.title));
@@ -1042,6 +1186,7 @@ body.demo #wrap{margin:0 auto}
       if (d.message) box.append(el('div', 'cmsg', d.message));
       if (d.canReply) box.append(replyBox(r.id, d.recipient || r.tool));
     }
+    if (kind !== 'approval') externalNodes(r).forEach(n => box.append(n));
     const meta = el('div', 'cmeta');
     meta.append(btn('link', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
     if ((i.total || 0) > 1) meta.append(btn('link', 'Show all ' + i.total, () => send({t:'showAll'})));
@@ -1158,13 +1303,19 @@ body.demo #wrap{margin:0 auto}
     const isl = (rows, extra) => Object.assign({open:false, reason:null, cmd:{seq:0, c:null}, card:null, cardRow:null, form:null, block:false, hoverOpen:true, indicator:'animatedDot', background:'graphite', rows, sections:[{id:'all', title:'island.section.sessions', ids:rows.map(r => r.id)}], overview:rows.length ? [{id:'total', count:rows.length}].concat([['waiting', r => r.phase === 'approval' || r.phase === 'question'], ['running', r => r.phase === 'running'], ['done', r => r.phase === 'completed']].map(([id, f]) => ({id, count:rows.filter(f).length})).filter(o => o.count)) : [], total:rows.length, closed:{mode:'idle', label:null, right:null}, usage:null}, extra || {});
     const base = {status:'idle', label:'Idle', detail:'Waiting for an agent', agent:'', sessions:0, platform:'instagram', platformLabel:'Instagram', platforms:plats, ent:{state:'waiting',text:'Waiting for an agent',hint:''}, entOpen:false, muted:false, mascot:{on:true,intensity:'subtle',idle:true,pointer:true,reduce:false}, island:isl([]), enabled:true, compact:false, showStatus:true};
     const ago = s => Date.now() - s * 1000;
+    /* a request as the Claude Code hook sends it: the picture of the call and what it can be allowed with */
+    const demoDiff = {kind:'diff', moreFiles:0, files:[{path:'src/components/App.tsx', name:'src/components/App.tsx', adds:2, dels:2, isNew:false, more:0, lines:[{t:'-', n:1, s:"const theme = 'light'"}, {t:'-', n:2, s:'const fontSize = 14'}, {t:'+', n:1, s:"const theme = isDark ? 'dark' : 'light'"}, {t:'+', n:2, s:'const fontSize = settings.fontSize ?? 14'}]}]};
+    const askCard = (req, tool, view) => row('a', 'Claude Code', 'approval', {headline:'desktop-app', promptLine:'You: Polish the multi-agent session panel for release', detail:{kind:'approval', id:req, preview:'', path:'', tool, primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow ' + tool + ' for this session'], plan:false, stoppable:true, label:tool, view, grants:[{id:'always', label:'Yes, always allow ' + tool + ' for this session', suggestion:0}, {id:'bypass', label:'Allow, and stop asking for the rest of this session'}]}, identity:'a|approval|' + req});
+    const needs = (cardRow, agent) => ({status:'working', label:agent + ' needs you', detail:agent + ' · Instagram', agent, terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([cardRow], {cardRow, card:cardRow.id})});
     const presets = {
       idle: {},
       working: {status:'working', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Working', since:ago(134), ent:{state:'hidden',text:'Entertainment hidden',hint:'Open it from here any time.'}, island:isl([row('a','Claude Code','running',{headline:'app (main) · build the payment page', promptLine:'You: add tests', activityLine:'Bash npm test', since:ago(134), terminal:'Terminal', detail:{kind:'running', text:'$ npm test'}, status:'Live · Bash'})])},
       entertainment: {status:'entertainment', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Entertainment open', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Closes when the session finishes.'}, island:isl([row('a','Claude Code','running',{headline:'app', since:ago(272), terminal:'Terminal'})])},
       multi: {status:'entertainment', label:'3 agents working', detail:'Claude Code, Cursor, Codex', agent:'Claude Code', terminal:'Terminal', sessions:3, statusText:'Working', since:ago(272), entOpen:true, ent:{state:'active',text:'Instagram active',hint:'Stays open until every session finishes.'}, island:isl([row('b','Cursor','approval',{headline:'api', activityLine:'rm -rf build', terminal:'Cursor', detail:{kind:'approval', id:'x'}}), row('a','Claude Code','running',{headline:'app', since:ago(272), terminal:'Terminal', subagentsTitle:'Subagents (1)', subagents:[{id:'s',name:'Explore',desc:'look around',done:false,startedAt:ago(40)}], tasks:[{title:'model',status:'completed'},{title:'ui',status:'in_progress'}], taskCounts:[1,1,0]}), row('c','Codex','running',{headline:'web', since:ago(106), terminal:'iTerm2'}), row('d','OpenCode','completed',{headline:'docs', activityLine:'Done.', durMs:95000, age:'3m', tint:'completed'})], {overview:[{id:'total',count:4},{id:'waiting',count:1},{id:'running',count:2},{id:'done',count:1}], closed:{mode:'waiting', label:null, right:{kind:'count', n:4, width:14.4}}})},
       waiting: {status:'working', label:'Cursor needs you', detail:'Cursor · Instagram', agent:'Cursor', terminal:'Cursor', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('b','Cursor','approval',{headline:'api', activityLine:'rm -rf build', terminal:'Cursor'})])},
-      approval: {status:'working', label:'Claude Code needs you', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([row('a','Claude Code','approval',{headline:'app'})], {cardRow:row('a','Claude Code','approval',{headline:'app', promptLine:'You: clean the build', detail:{kind:'approval', id:'p1', preview:'$ rm -rf build', path:'', tool:'Bash', primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow Bash for this session'], plan:false, stoppable:true, label:'Bash'}, identity:'a|approval|p1'}), card:'a'})},
+      approval: needs(askCard('p1', 'Bash', {kind:'command', command:'rm -rf build', description:'Remove the build folder'}), 'Claude Code'),
+      edit: needs(askCard('p2', 'Edit', demoDiff), 'Claude Code'),
+      antigravity: needs(row('g', 'Antigravity', 'approval', {badge:'antigravity', color:'#4285f4', headline:'api', promptLine:'You: restart the dev server', terminal:'Antigravity', detail:{kind:'approval', id:'', preview:'Get-Process python', path:'', tool:null, primary:'Allow once', secondary:'Deny', suggestions:[], plan:false, stoppable:false, label:'Run command', grants:[], view:null}, identity:'g|approval|', external:{app:'Antigravity', prompt:'Allow run Get-Process python?', busy:false, choices:[{id:'allow', label:'Allow once', kind:'allow'}, {id:'always-conversation', label:'Always (this conversation)', kind:'always'}, {id:'always', label:'Always allow', kind:'always'}, {id:'deny', label:'Deny', kind:'deny'}]}}), 'Antigravity'),
       error: {status:'error', label:'Needs attention', detail:'Local bridge is not running'},
       /* Open Island's own five example sessions (Settings > Personalization): waiting for approval, a question, running, a reply, idle */
       jpeg: {status:'working', label:'Codex needs you', detail:'Codex', agent:'Codex', terminal:'Ghostty', sessions:5, statusText:'Needs you', since:ago(40), ent:{state:'hidden',text:'Entertainment hidden',hint:''}, island:isl([
@@ -1186,7 +1337,7 @@ body.demo #wrap{margin:0 auto}
        corner of the screen (`pill`); the app always sends the real ones in `S.geo` */
     let prof = 'notch';
     /* the animation choices of the demo (what Settings > Personalization > Animations & graphics sets in the app) */
-    const demoFx = {open:'spring', speed:1, glow:'subtle', dotPulse:true, shimmer:false, needsGlow:false, flash:false, stagger:false, tick:false};
+    const demoFx = {open:'spring', card:'blur', speed:1, glow:'subtle', dotPulse:true, shimmer:false, needsGlow:false, flash:false, stagger:false, tick:false};
     const demoAct = {idle:'none', running:'none', waiting:'none'};
     /* what island_adapter.rs says about the closed island: its state, and the graphic chosen for that state (with the room it takes) */
     const closedFor = s => {
@@ -1228,6 +1379,7 @@ body.demo #wrap{margin:0 auto}
     const cycle = (name, list, get, set) => { const b = document.createElement('button'); b.type = 'button'; const paint = () => { b.textContent = name + ': ' + get(); }; paint(); b.addEventListener('click', () => { set(list[(list.indexOf(get()) + 1) % list.length]); paint(); go(cur); }); bar.appendChild(b); };
     cycle('graphic', ['none'].concat(IslandFx.KINDS), () => demoAct.running, v => { demoAct.idle = demoAct.running = demoAct.waiting = v; });
     cycle('open', ['spring', 'smooth', 'bouncy', 'fade', 'instant'], () => demoFx.open, v => { demoFx.open = v; });
+    cycle('card', ['blur', 'slide', 'fade', 'none'], () => demoFx.card, v => { demoFx.card = v; });
     cycle('glow', ['subtle', 'vivid', 'off'], () => demoFx.glow, v => { demoFx.glow = v; });
     cycle('speed', [0.5, 1, 1.5, 2], () => demoFx.speed, v => { demoFx.speed = v; });
     cycle('row effects', ['default', 'all'], () => (demoFx.shimmer ? 'all' : 'default'), v => { const on = v === 'all'; Object.assign(demoFx, {shimmer:on, needsGlow:on, flash:on, stagger:on, tick:on}); });
