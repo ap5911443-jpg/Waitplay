@@ -1,4 +1,4 @@
-import { FAQItem } from "../types";
+import type { FAQItem } from "../types";
 
 export const FAQS: FAQItem[] = [
   {
@@ -17,7 +17,7 @@ export const FAQS: FAQItem[] = [
     id: "supported-agents",
     question: "Which coding agents, IDEs, and environments are supported?",
     answer:
-      "Vibe Play includes native watchers and hooks for 8 major agent environments: Claude Code, Cursor, OpenAI Codex, Oh-My-Pi (OMP), OpenCode, Cline, Windsurf, and Google Antigravity. It also includes an official Model Context Protocol (MCP) server integration so any MCP-compliant agent can trigger Vibe Play automatically.",
+      "Vibe Play includes native watchers and hooks for these agent environments: Claude Code, Cursor, OpenAI Codex, Oh-My-Pi (OMP), OpenCode, Cline, Gemini CLI, Qwen Code, Kimi, Grok Build, Hermes, Factory Droid, CodeBuddy, Pi and Google Antigravity. It also includes an official Model Context Protocol (MCP) server integration so any MCP-compliant agent can trigger Vibe Play automatically.",
   },
   {
     id: "interruption",
@@ -47,6 +47,6 @@ export const FAQS: FAQItem[] = [
     id: "pricing-license",
     question: "Is Vibe Play free and open source?",
     answer:
-      "Yes. Vibe Play is 100% free and open source under the permissive MIT license. You can clone the repository, audit every line of code, run the app entirely on your own machine, and build custom plugins for your team without any subscription or account required.",
+      "Yes. Vibe Play is free and open source under the GNU General Public License v3 (see LICENSE and NOTICE.md in the repository). You can read every line of code and run the app entirely on your own machine, with no subscription and no account required.",
   },
 ];

@@ -19,7 +19,7 @@ export const WisprFloatingPillWidget: React.FC<WisprFloatingPillWidgetProps> = (
       className={`inline-flex items-center gap-2 p-1.5 sm:p-2 rounded-full bg-[#1A1A1A] text-[#FFFFEB] shadow-[0_8px_30px_rgba(0,0,0,0.25)] border border-[rgba(255,255,255,0.15)] transition-all duration-300 select-none ${className}`}
     >
       {/* Drag handle / grip */}
-      <div className="pl-1.5 pr-0.5 text-[#888888] cursor-grab active:cursor-grabbing hover:text-[#FFFFEB] transition-colors">
+      <div className="pl-1.5 pr-0.5 text-[#A8A8A8] cursor-grab active:cursor-grabbing hover:text-[#FFFFEB] transition-colors">
         <Move className="w-3.5 h-3.5" />
       </div>
 
@@ -45,7 +45,7 @@ export const WisprFloatingPillWidget: React.FC<WisprFloatingPillWidgetProps> = (
         className={`px-3 py-1 rounded-full text-[12px] font-semibold transition-all duration-200 flex items-center gap-1 cursor-pointer ${
           enabled
             ? "bg-[#034F46] text-[#FFFFEB] hover:bg-[#023932]"
-            : "bg-[#333333] text-[#888888] hover:bg-[#444444]"
+            : "bg-[#333333] text-[#A8A8A8] hover:bg-[#444444]"
         }`}
         title="Toggle Vibe Play (Alt+W)"
       >

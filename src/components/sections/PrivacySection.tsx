@@ -28,7 +28,7 @@ export const PrivacySection: React.FC = () => {
       icon: <FileCode2 className="w-5 h-5 text-[#FFA946]" />,
       title: "100% Auditable Open Source",
       description:
-        "Under the permissive MIT license, every line of bridge and native companion code is open for your team's security audit on GitHub.",
+        "Released under the GNU GPL v3: every line of the bridge, the hooks and the native companion is open for you to audit on GitHub.",
     },
   ];
 
@@ -81,7 +81,7 @@ export const PrivacySection: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5">
             <a
-              href="https://github.com/ap5911443-jpg/waitplay-website/blob/main/docs/PRIVACY.md"
+              href="/privacy"
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold bg-[#FFFFEB] text-[#034F46] hover:bg-[#F0D7FF] transition-colors cursor-pointer"

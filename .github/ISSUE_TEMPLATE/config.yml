@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/ap5911443-jpg/waitplay-website/security/advisories/new
+    about: Report it privately. Please do not open a public issue for a vulnerability.
+  - name: Help with installing or using Vibe Play
+    url: https://github.com/ap5911443-jpg/waitplay-website/blob/main/docs/GETTING_STARTED.md
+    about: Install and troubleshooting notes.

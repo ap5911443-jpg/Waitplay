@@ -22,3 +22,13 @@ enable_signup = true
 double_confirm_changes = true
 enable_confirmations = true
 otp_length = 6
+
+# Branded emails (codes, no marketing). Local stack reads these; for the hosted project run `supabase config push` or paste them in Authentication, Email Templates.
+[auth.email.template.confirmation]
+subject = "Your Vibe Play confirmation code"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.recovery]
+subject = "Reset your Vibe Play password"
+content_path = "./supabase/templates/recovery.html"
+

@@ -5,7 +5,7 @@ export const LogoCloud: React.FC = () => {
   return (
     <section className="w-full py-12 sm:py-16 bg-[#E4E4D0]/50 border-y border-[rgba(26,26,26,0.08)] select-none">
       <div className="max-w-[1240px] mx-auto px-5 sm:px-8 text-center">
-        <p className="font-sans text-[12px] sm:text-[13px] font-semibold uppercase tracking-widest text-[#888888] mb-8">
+        <p className="font-sans text-[12px] sm:text-[13px] font-semibold uppercase tracking-widest text-[#5F5F5F] mb-8">
           Seamlessly hooks into the world's leading coding agents & IDEs
         </p>
 
@@ -22,7 +22,7 @@ export const LogoCloud: React.FC = () => {
               <span className="font-sans font-semibold text-[13px] text-[#1A1A1A] tracking-tight">
                 {agent.name}
               </span>
-              <span className="font-mono text-[10px] text-[#888888] mt-0.5">
+              <span className="font-mono text-[10px] text-[#5F5F5F] mt-0.5">
                 {agent.hookType.split(" ")[0]}
               </span>
             </div>

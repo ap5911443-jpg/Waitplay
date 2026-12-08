@@ -30,13 +30,6 @@ export const INTEGRATIONS: IntegrationAgent[] = [
     iconName: "Zap",
   },
   {
-    name: "Windsurf",
-    description: "Cascade agent event pipeline",
-    status: "verified",
-    hookType: "LSP Event Stream",
-    iconName: "Layers",
-  },
-  {
     name: "Cline",
     description: "Real-time task state and bash watcher",
     status: "verified",

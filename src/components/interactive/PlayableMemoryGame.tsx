@@ -142,6 +142,7 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
             <button
               key={card.id}
               onClick={() => handleCardClick(card.id)}
+              aria-label={isRevealed ? `Card ${card.id + 1}, revealed` : `Card ${card.id + 1}, face down`}
               disabled={isRevealed || flippedIds.length === 2}
               className={`aspect-square rounded-[14px] flex flex-col items-center justify-center p-2 transition-all duration-300 cursor-pointer border ${
                 card.isMatched

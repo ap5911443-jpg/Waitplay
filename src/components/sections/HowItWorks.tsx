@@ -51,7 +51,7 @@ export const HowItWorks: React.FC = () => {
 
           <div className="lg:col-span-7 order-1 lg:order-2">
             <div className="bg-[#1A1A1A] rounded-[24px] p-5 sm:p-7 border border-[rgba(255,255,255,0.1)] shadow-card text-[#FFFFEB]">
-              <div className="flex items-center justify-between pb-3 mb-4 border-b border-[rgba(255,255,255,0.1)] font-mono text-[12px] text-[#888888]">
+              <div className="flex items-center justify-between pb-3 mb-4 border-b border-[rgba(255,255,255,0.1)] font-mono text-[12px] text-[#5F5F5F]">
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#034F46]" />
                   <span>integrations/claude-code/waitplay-hook.cjs</span>
@@ -92,28 +92,28 @@ module.exports = async function onAgentEvent(event) {
               <div className="grid grid-cols-2 gap-4">
                 <div className="p-4 rounded-[16px] bg-[#FFFFEB] border border-[rgba(26,26,26,0.08)]">
                   <div className="text-2xl mb-1">🧠</div>
-                  <h4 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Memory Match</h4>
+                  <h3 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Memory Match</h3>
                   <p className="font-sans text-[12.5px] text-[#666666] mt-1">
                     Match developer symbols & logic pairs to sharpen working memory.
                   </p>
                 </div>
                 <div className="p-4 rounded-[16px] bg-[#FFFFEB] border border-[rgba(26,26,26,0.08)]">
                   <div className="text-2xl mb-1">⚡</div>
-                  <h4 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Reaction Sprint</h4>
+                  <h3 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Reaction Sprint</h3>
                   <p className="font-sans text-[12.5px] text-[#666666] mt-1">
                     Click millisecond targets to keep visual and cognitive reflexes primed.
                   </p>
                 </div>
                 <div className="p-4 rounded-[16px] bg-[#FFFFEB] border border-[rgba(26,26,26,0.08)]">
                   <div className="text-2xl mb-1">🔢</div>
-                  <h4 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Math Blitz</h4>
+                  <h3 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Math Blitz</h3>
                   <p className="font-sans text-[12.5px] text-[#666666] mt-1">
                     Quick binary & arithmetic mental math puzzles.
                   </p>
                 </div>
                 <div className="p-4 rounded-[16px] bg-[#FFFFEB] border border-[rgba(26,26,26,0.08)]">
                   <div className="text-2xl mb-1">🧩</div>
-                  <h4 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Riddle Challenge</h4>
+                  <h3 className="font-sans font-semibold text-[15px] text-[#1A1A1A]">Riddle Challenge</h3>
                   <p className="font-sans text-[12.5px] text-[#666666] mt-1">
                     Snappy 1-line algorithmic riddles to solve before tests pass.
                   </p>
@@ -157,11 +157,11 @@ module.exports = async function onAgentEvent(event) {
             </p>
             <div className="grid grid-cols-2 gap-3">
               <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.1)] shadow-subtle">
-                <div className="text-[11px] font-mono text-[#888888] uppercase">Agent Execution</div>
+                <div className="text-[11px] font-mono text-[#5F5F5F] uppercase">Agent Execution</div>
                 <div className="text-[20px] font-serif font-bold text-[#034F46]">34s avg</div>
               </div>
               <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.1)] shadow-subtle">
-                <div className="text-[11px] font-mono text-[#888888] uppercase">Code Diff Return</div>
+                <div className="text-[11px] font-mono text-[#5F5F5F] uppercase">Code Diff Return</div>
                 <div className="text-[20px] font-serif font-bold text-[#1A1A1A]">1 click</div>
               </div>
             </div>

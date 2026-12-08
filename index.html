@@ -2,23 +2,73 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    
-    <!-- Primary SEO -->
-    <title>Vibe Play — Zero-Interruption Gaming Companion for AI Coding Agents</title>
-    <meta name="description" content="Play micro-games while your AI coding agent thinks, reasons, and executes tools. Instant return to terminal when done. Zero context loss." />
+
+    <!-- `__SITE_URL__` (and the per-page title, description and path) are filled in by scripts/postbuild.mjs -->
+    <title>Vibe Play — A companion for AI coding agents</title>
+    <meta name="description" content="Approve your coding agent's permission requests from the notch, see every session at a glance, and enjoy the wait. Free for Windows and macOS. Works with Claude Code, Cursor, Codex, OMP and more." />
     <meta name="theme-color" content="#FFFFEB" />
-    
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="__SITE_URL__/" />
+
+    <!-- Icons -->
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32x32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/favicon-16x16.png" type="image/png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/site.webmanifest" />
+
     <!-- Open Graph -->
-    <meta property="og:title" content="Vibe Play — When your agent thinks, you play." />
-    <meta property="og:description" content="The zero-interruption companion that turns AI agent waiting downtime into micro-flow. Works with Cursor, Claude Code, OMP, Codex, and Cline." />
+    <meta property="og:site_name" content="Vibe Play" />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/WaitPlay_30s_Storyboard_Sheet.png" />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta property="og:title" content="Vibe Play — When your agent thinks, you play." />
+    <meta property="og:description" content="Approve permissions from your notch, see every coding-agent session at a glance, and enjoy the wait. Free for Windows and macOS." />
+    <meta property="og:image" content="__SITE_URL__/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Vibe Play: when your agent thinks, you play." />
+
+    <!-- Twitter / X card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Vibe Play — When your agent thinks, you play." />
+    <meta name="twitter:description" content="Approve permissions from your notch, see every coding-agent session at a glance, and enjoy the wait. Free for Windows and macOS." />
+    <meta name="twitter:image" content="__SITE_URL__/og-image.png" />
+    <meta name="twitter:image:alt" content="Vibe Play: when your agent thinks, you play." />
+
+    <!-- Structured data: the app. The FAQ block is added to the home page by the build, from src/data/faqs.ts. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "__SITE_URL__/#org",
+            "name": "Vibe Play",
+            "url": "__SITE_URL__/",
+            "logo": "__SITE_URL__/icon-512.png"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "__SITE_URL__/#app",
+            "name": "Vibe Play",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Windows, macOS",
+            "description": "A desktop companion for AI coding agents: live session status, permission approval from the notch, and entertainment while the agent works.",
+            "url": "__SITE_URL__/",
+            "image": "__SITE_URL__/og-image.png",
+            "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+            "publisher": { "@id": "__SITE_URL__/#org" }
+          }
+        ]
+      }
+    </script>
 
     <!-- Fonts (EB Garamond, Figtree) are self-hosted: bundled from @fontsource in src/main.tsx, no request to Google -->
   </head>
   <body class="bg-[#FFFFEB] text-[#1A1A1A] font-sans antialiased selection:bg-[#F0D7FF] selection:text-[#1A1A1A] min-h-screen overflow-x-hidden">
+    <noscript>Vibe Play is a free companion app for AI coding agents on Windows and macOS. This site needs JavaScript to show its pages; the downloads are on the project's GitHub releases page.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

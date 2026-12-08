@@ -7,7 +7,6 @@ import { SpeedComparison } from "./components/sections/SpeedComparison";
 import { HowItWorks } from "./components/sections/HowItWorks";
 import { PersonalizationSection } from "./components/sections/PersonalizationSection";
 import { PrivacySection } from "./components/sections/PrivacySection";
-import { TestimonialsSection } from "./components/sections/TestimonialsSection";
 import { FAQSection } from "./components/sections/FAQSection";
 import { FinalCTA } from "./components/sections/FinalCTA";
 
@@ -36,9 +35,6 @@ export const App: React.FC = () => {
 
         {/* 6. Privacy & Zero-Telemetry Model in Deep Forest Green */}
         <PrivacySection />
-
-        {/* 7. Testimonials & Case Studies */}
-        <TestimonialsSection />
 
         {/* 8. Frequently Asked Questions Accordion */}
         <FAQSection />

@@ -101,6 +101,8 @@ export const HeroProductDemo: React.FC = () => {
           <div className="relative aspect-video w-full bg-[#000000] flex items-center justify-center">
             <video
               src="/launch-video.mp4"
+              poster="/launch-poster.webp"
+              preload="metadata"
               controls
               autoPlay
               loop
@@ -114,7 +116,7 @@ export const HeroProductDemo: React.FC = () => {
           <div className="p-5 sm:p-7 md:p-8 bg-[#FAFAF3] relative min-h-[440px] flex flex-col justify-between">
             {/* Terminal Background Snippet */}
             <div className="bg-[#1A1A1A] text-[#FFFFEB] rounded-[16px] p-4 sm:p-5 font-mono text-[12.5px] sm:text-[13.5px] leading-[1.6] shadow-sm mb-6 border border-[rgba(255,255,255,0.08)]">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-[rgba(255,255,255,0.1)] text-[11px] text-[#888888]">
+              <div className="flex items-center justify-between pb-2 mb-2 border-b border-[rgba(255,255,255,0.1)] text-[11px] text-[#A8A8A8]">
                 <span>AGENT STDIN/STDOUT</span>
                 <span>HOOK: claude-code-hook.cjs</span>
               </div>
@@ -127,7 +129,7 @@ export const HeroProductDemo: React.FC = () => {
               <div className="text-[#FFA946] mt-0.5">
                 ❯ Running bash: npm test -- --grep "StripeWebhook" (tool #3 of 4)
               </div>
-              <div className="mt-2 text-[#888888] flex items-center gap-2">
+              <div className="mt-2 text-[#A8A8A8] flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-[#00f3ff] animate-ping" />
                 <span>[Vibe Play Event Dispatcher]: State working, duration {seconds}s</span>
               </div>
@@ -142,7 +144,7 @@ export const HeroProductDemo: React.FC = () => {
                     <span className="text-[12px] font-sans font-semibold uppercase tracking-wider text-[#666666]">
                       Desktop Floating Pill
                     </span>
-                    <span className="text-[11px] text-[#888888] font-mono">Alt + W</span>
+                    <span className="text-[11px] text-[#5F5F5F] font-mono">Alt + W</span>
                   </div>
                   <div className="py-2 flex justify-center">
                     <WisprFloatingPillWidget
@@ -198,11 +200,11 @@ export const HeroProductDemo: React.FC = () => {
 
                       <div className="grid grid-cols-2 gap-3 mb-5 p-3 rounded-[12px] bg-[#FFFFEB] border border-[rgba(26,26,26,0.08)]">
                         <div>
-                          <div className="text-[11px] text-[#888888] uppercase">Agent Duration</div>
+                          <div className="text-[11px] text-[#5F5F5F] uppercase">Agent Duration</div>
                           <div className="text-[18px] font-serif font-bold text-[#034F46]">32.4s</div>
                         </div>
                         <div>
-                          <div className="text-[11px] text-[#888888] uppercase">Focus Saved</div>
+                          <div className="text-[11px] text-[#5F5F5F] uppercase">Focus Saved</div>
                           <div className="text-[18px] font-serif font-bold text-[#FFA946]">~15 mins</div>
                         </div>
                       </div>

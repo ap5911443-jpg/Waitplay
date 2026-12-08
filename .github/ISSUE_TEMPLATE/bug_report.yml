@@ -1,0 +1,27 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: { label: Vibe Play version, description: "Settings, About", placeholder: "0.2.0" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: System, options: [Windows 11, Windows 10, macOS (Apple Silicon), macOS (Intel), Other] }
+    validations: { required: true }
+  - type: input
+    id: agent
+    attributes: { label: Coding agent and its version, placeholder: "Claude Code 2.x, Cursor, Codex ..." }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: Steps to reproduce }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines (optional)
+      description: "Settings, About, Export diagnostics. Look the file over first: it can contain folder names."

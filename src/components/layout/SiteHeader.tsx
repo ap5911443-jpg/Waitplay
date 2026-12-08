@@ -15,12 +15,12 @@ export const SiteHeader: React.FC = () => {
   }, []);
 
   const navLinks = [
-    { label: "Overview", href: "#overview" },
-    { label: "Speed", href: "#speed" },
-    { label: "How It Works", href: "#how-it-works" },
-    { label: "Personalize", href: "#personalize" },
-    { label: "Security", href: "#security" },
-    { label: "FAQ", href: "#faq" },
+    { label: "Overview", href: "/#overview" },
+    { label: "Speed", href: "/#speed" },
+    { label: "How It Works", href: "/#how-it-works" },
+    { label: "Personalize", href: "/#personalize" },
+    { label: "Security", href: "/#security" },
+    { label: "FAQ", href: "/#faq" },
   ];
 
   return (
@@ -34,7 +34,7 @@ export const SiteHeader: React.FC = () => {
       >
         <div className="flex items-center justify-between">
           {/* Brand Logo & Wordmark */}
-          <a href="#" className="flex items-center gap-2.5 group">
+          <a href="/" className="flex items-center gap-2.5 group">
             <img src="/logo.png" alt="" width={32} height={32} className="w-8 h-8 transition-transform duration-200 group-hover:scale-105" />
             <div className="flex items-baseline gap-1">
               <span className="font-serif text-[21px] font-normal tracking-tight text-[#1A1A1A]">
@@ -66,15 +66,12 @@ export const SiteHeader: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium text-[#666666] hover:text-[#1A1A1A] hover:bg-[#E4E4D0]/50 transition-colors"
             >
               <Github className="w-4 h-4" />
-              <span>Star</span>
-              <span className="text-[11px] px-1.5 py-0.5 rounded bg-[#E4E4D0] font-semibold text-[#1A1A1A]">
-                1.4k
-              </span>
+              <span>GitHub</span>
             </a>
 
             <PrimaryButton
               size="sm"
-              href="#download"
+              href="/#download"
               icon={<Download className="w-3.5 h-3.5" />}
               className="text-[13.5px] py-2 px-4"
             >
@@ -108,7 +105,7 @@ export const SiteHeader: React.FC = () => {
             <div className="pt-2 border-t border-[rgba(26,26,26,0.08)] flex flex-col gap-2">
               <PrimaryButton
                 size="md"
-                href="#download"
+                href="/#download"
                 icon={<Download className="w-4 h-4" />}
                 onClick={() => setMobileMenuOpen(false)}
                 className="w-full"

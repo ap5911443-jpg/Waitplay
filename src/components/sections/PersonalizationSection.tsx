@@ -67,7 +67,7 @@ export const PersonalizationSection: React.FC = () => {
                         <div className="font-sans font-semibold text-[13.5px] leading-tight">
                           {g.name}
                         </div>
-                        <div className="text-[11px] text-[#888888]">{g.time}</div>
+                        <div className="text-[11px] text-[#5F5F5F]">{g.time}</div>
                       </div>
                     </div>
                     {selectedGame === g.id && (
@@ -139,11 +139,14 @@ export const PersonalizationSection: React.FC = () => {
             {/* Setting 4: Audio Haptics */}
             <div className="flex items-center justify-between pt-2">
               <span className="font-sans font-semibold text-[14.5px] text-[#1A1A1A] flex items-center gap-2">
-                {audioEnabled ? <Volume2 className="w-4 h-4 text-[#034F46]" /> : <VolumeX className="w-4 h-4 text-[#888888]" />}
+                {audioEnabled ? <Volume2 className="w-4 h-4 text-[#034F46]" /> : <VolumeX className="w-4 h-4 text-[#5F5F5F]" />}
                 Synthesized 8-Bit Audio Chimes
               </span>
               <button
                 onClick={() => setAudioEnabled(!audioEnabled)}
+                role="switch"
+                aria-checked={audioEnabled}
+                aria-label="Synthesized audio chimes"
                 className={`w-12 h-6.5 rounded-full p-1 transition-colors cursor-pointer flex items-center ${
                   audioEnabled ? "bg-[#034F46] justify-end" : "bg-[#CCCCCC] justify-start"
                 }`}
@@ -157,7 +160,7 @@ export const PersonalizationSection: React.FC = () => {
           <div className="lg:col-span-5 bg-[#FFFFEB] rounded-[24px] p-6 border border-[rgba(26,26,26,0.1)] flex flex-col justify-between h-full min-h-[380px]">
             <div>
               <div className="flex items-center justify-between pb-3 mb-4 border-b border-[rgba(26,26,26,0.1)]">
-                <span className="text-[12px] font-mono uppercase tracking-wider text-[#888888]">
+                <span className="text-[12px] font-mono uppercase tracking-wider text-[#5F5F5F]">
                   Live Configuration Preview
                 </span>
                 <span className="w-2 h-2 rounded-full bg-[#034F46]" />
@@ -165,7 +168,7 @@ export const PersonalizationSection: React.FC = () => {
 
               <div className="space-y-4">
                 <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#888888] uppercase">Active Game</div>
+                  <div className="text-[11px] text-[#5F5F5F] uppercase">Active Game</div>
                   <div className="text-[16px] font-semibold text-[#1A1A1A] flex items-center gap-2 mt-0.5">
                     <span>{games.find((g) => g.id === selectedGame)?.icon}</span>
                     <span>{games.find((g) => g.id === selectedGame)?.name}</span>
@@ -173,14 +176,14 @@ export const PersonalizationSection: React.FC = () => {
                 </div>
 
                 <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#888888] uppercase">Trigger Delay</div>
+                  <div className="text-[11px] text-[#5F5F5F] uppercase">Trigger Delay</div>
                   <div className="text-[16px] font-semibold text-[#034F46] mt-0.5">
                     {delayThreshold} seconds delay buffer
                   </div>
                 </div>
 
                 <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#888888] uppercase">Docking Orientation</div>
+                  <div className="text-[11px] text-[#5F5F5F] uppercase">Docking Orientation</div>
                   <div className="text-[16px] font-semibold text-[#1A1A1A] capitalize mt-0.5">
                     Screen {dockPosition} edge
                   </div>

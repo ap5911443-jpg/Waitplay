@@ -49,7 +49,7 @@ export const InteractiveSpeedSlider: React.FC = () => {
                 The Distraction Trap
               </span>
             </div>
-            <span className="text-[12px] font-mono text-[#FFFFEB]/60">Traditional Waiting</span>
+            <span className="text-[12px] font-mono text-[#FFFFEB]/80">Traditional Waiting</span>
           </div>
 
           <div className="mb-6">
