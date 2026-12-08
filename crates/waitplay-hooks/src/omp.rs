@@ -23,29 +23,10 @@ const DISCOVERY_MS: i64 = 1000;
 const SETTLE_MS: i64 = 1500; // stop and aborted: output has settled
 const RETRY_SETTLE_MS: i64 = 120_000; // error and length: OMP retries or compacts; gaps seen up to ~2 min
 const POP_DEBOUNCE_MS: i64 = 1500;
-const DEFAULT_MODEL: &str = "Gemini 3.8 Flash";
-
+/// The model as OMP reported it, without the provider prefix; empty while it has not said. Nothing is invented.
 pub fn format_model_name(raw: &str) -> String {
     if raw.is_empty() {
-        return DEFAULT_MODEL.to_string();
-    }
-    if raw.contains("gemini-3.8-flash") || raw.contains("gemini-3.8") {
-        return "Gemini 3.8 Flash".into();
-    }
-    if raw.contains("sonnet") {
-        return "Claude 3.7 Sonnet".into();
-    }
-    if raw.contains("opus") {
-        return "Claude 3 Opus".into();
-    }
-    if raw.contains("haiku") {
-        return "Claude 3.5 Haiku".into();
-    }
-    if raw.contains("gpt-4o") {
-        return "GPT-4o".into();
-    }
-    if raw.contains("o3") {
-        return "o3-mini".into();
+        return String::new();
     }
     crate::cline::last_segment(raw)
 }
@@ -92,6 +73,17 @@ pub struct OmpWatcher {
     last_output_at: i64,
     last_pop_time: i64,
     next_heartbeat: i64,
+    /// The folder that holds `.omp`; the watcher steps aside while Vibe Play's extension is in it (`None`: never, as in the tests).
+    home: Option<PathBuf>,
+    aside: bool,
+    aside_checked_at: i64,
+}
+
+/// Is an extension named `waitplay.ts` in OMP's `extensions` folder under `home`? Whoever wrote it (the app's installer, or a copy by
+/// hand), it reports this agent's sessions itself, with its terminal and process; the log watcher reporting the same conversation as
+/// `omp-session` would show it a second time.
+pub fn extension_present(home: &Path) -> bool {
+    waitplay_core::agent_install::extension_installed("omp", home) || home.join(".omp").join("agent").join("extensions").join("waitplay.ts").is_file()
 }
 
 impl OmpWatcher {
@@ -110,11 +102,30 @@ impl OmpWatcher {
             pending_tools: 0,
             finish_at: None,
             current_prompt_ts: 0,
-            current_model: DEFAULT_MODEL.into(),
+            current_model: String::new(),
             last_output_at: 0,
             last_pop_time: 0,
             next_heartbeat: now + HEARTBEAT_MS,
+            home: None,
+            aside: false,
+            aside_checked_at: 0,
         }
+    }
+
+    /// Steps aside while the extension of `home` is there (see [`extension_present`]).
+    pub fn stepping_aside_for(mut self, home: PathBuf) -> OmpWatcher {
+        self.home = Some(home);
+        self
+    }
+
+    /// True while the extension reports for this agent; looked at every few seconds, not on every poll.
+    fn steps_aside(&mut self, now: i64) -> bool {
+        let Some(home) = self.home.as_ref() else { return false };
+        if now - self.aside_checked_at >= 3000 {
+            self.aside_checked_at = now;
+            self.aside = extension_present(home);
+        }
+        self.aside
     }
 
     fn send(&self, env: &mut dyn Env, event: &str, data: serde_json::Map<String, Value>, quiet: bool) {
@@ -378,6 +389,10 @@ impl OmpWatcher {
 
 impl Watcher for OmpWatcher {
     fn poll(&mut self, env: &mut dyn Env) {
+        // the extension reports this agent with its terminal and process: the log would only list the same conversation again
+        if self.steps_aside(env.now_ms()) {
+            return;
+        }
         self.check_file_updates(env);
     }
 
@@ -416,7 +431,7 @@ pub fn max_silent_ms() -> i64 {
 
 pub fn run_watch() -> ! {
     let mut env = RealEnv::new("omp", SESSION);
-    let mut watcher = OmpWatcher::new(sessions_root(), max_silent_ms(), env.now_ms());
+    let mut watcher = OmpWatcher::new(sessions_root(), max_silent_ms(), env.now_ms()).stepping_aside_for(common::home_dir());
     println!("[OMP Watcher] Started! Monitoring OMP session activity...");
     run_loop(POLL_MS, &mut watcher, &mut env)
 }
@@ -471,10 +486,10 @@ mod tests {
 
     #[test]
     fn model_names() {
-        assert_eq!(format_model_name("google/gemini-3.8-flash"), "Gemini 3.8 Flash");
-        assert_eq!(format_model_name("claude-opus-4"), "Claude 3 Opus");
+        assert_eq!(format_model_name("google/gemini-3.8-flash"), "gemini-3.8-flash");
+        assert_eq!(format_model_name("claude-opus-4"), "claude-opus-4");
         assert_eq!(format_model_name("vendor/some-model"), "some-model");
-        assert_eq!(format_model_name(""), "Gemini 3.8 Flash");
+        assert_eq!(format_model_name(""), "");
     }
 
     #[test]
@@ -484,7 +499,7 @@ mod tests {
         feed(&mut w, &mut env, user("Refactor auth"));
         assert_eq!(env.events(), ["task_started"]);
         assert_eq!(env.data(0)["prompt"], "Refactor auth");
-        assert_eq!(env.data(0)["model"], "Gemini 3.8 Flash");
+        assert_eq!(env.data(0)["model"], "");
         assert_eq!(env.data(0)["promptTime"], env.now);
         assert!(env.posts[0].1.is_none(), "omp events carry the model in data only");
         assert_eq!(env.pops.len(), 1);
@@ -493,7 +508,7 @@ mod tests {
         feed(&mut w, &mut env, assistant("toolUse", json!([{"type": "toolCall", "name": "bash"}])));
         feed(&mut w, &mut env, tool_start("bash"));
         assert_eq!(w.pending_tools, 1);
-        assert_eq!(env.data(2), json!({"tool": "bash", "model": "Claude 3.7 Sonnet"}));
+        assert_eq!(env.data(2), json!({"tool": "bash", "model": "claude-sonnet-4"}));
         feed(&mut w, &mut env, tool_result());
         assert_eq!(w.pending_tools, 0);
         feed(&mut w, &mut env, assistant("stop", json!([{"type": "text", "text": "Done"}])));
@@ -614,6 +629,23 @@ mod tests {
         env.advance(5000); // 15 s since the last output, limit 10 s
         w.fire(&mut env);
         assert_eq!(env.events().iter().filter(|e| **e == "task_running").count(), 2);
+    }
+
+    #[test]
+    fn the_log_watcher_steps_aside_while_the_extension_reports_the_agent() {
+        let home = std::env::temp_dir().join(format!("waitplay-omp-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let ext = home.join(".omp").join("agent").join("extensions");
+        let mut w = OmpWatcher::new(home.join("sessions"), 600_000, 0).stepping_aside_for(home.clone());
+        assert!(!w.steps_aside(1_000), "no extension: the log is the only reporter");
+        fs::create_dir_all(&ext).unwrap();
+        fs::write(ext.join("waitplay.ts"), "import http from \"node:http\";\n").unwrap();
+        assert!(!w.steps_aside(2_000), "the folder is looked at every few seconds, not on every poll");
+        assert!(w.steps_aside(4_500), "a hand-copied extension reports the agent too");
+        fs::remove_file(ext.join("waitplay.ts")).unwrap();
+        assert!(!w.steps_aside(8_000), "the extension was removed: the log reports again");
+        assert!(!OmpWatcher::new(home.join("sessions"), 600_000, 0).steps_aside(10_000), "a watcher without a home never steps aside");
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

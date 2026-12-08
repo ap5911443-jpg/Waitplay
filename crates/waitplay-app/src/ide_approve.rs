@@ -302,8 +302,9 @@ fn title_parts(title: &str) -> Vec<String> {
         .collect()
 }
 
-/// The windows to look in for a session whose workspace is `cwd` (`wins` front to back): those whose title names the folder; with
-/// none of those, every window when the workspace is unknown or the title says nothing about it.
+/// The windows to look in for a session whose workspace is `cwd` (`wins` front to back): those whose title names the folder. When none
+/// does (or the workspace is unknown) the only window there is is still the one; with several, nothing says which one belongs to the
+/// session, and pressing a button in the wrong workspace is worse than offering none.
 pub fn windows_for(wins: &[Win], cwd: &str) -> Vec<isize> {
     let folder = folder_of(cwd);
     if !folder.is_empty() {
@@ -312,7 +313,10 @@ pub fn windows_for(wins: &[Win], cwd: &str) -> Vec<isize> {
             return hit;
         }
     }
-    wins.iter().map(|w| w.id).collect()
+    if wins.len() == 1 {
+        return vec![wins[0].id];
+    }
+    Vec::new()
 }
 
 // ------------------------------------------------------------------------------------------------------------------------ tracker
@@ -970,9 +974,9 @@ mod tests {
         assert_eq!(windows_for(&[win(7, "app (Workspace) - Antigravity")], "/home/me/app"), [7]);
         // two windows of one folder: both are looked in, front first
         assert_eq!(windows_for(&[win(5, "founderhub - Antigravity IDE"), win(4, "founderhub - Antigravity IDE")], "c:/x/founderhub"), [5, 4]);
-        // the folder is in no title (or unknown): every window is looked in, a prompt is only in the one that has it
-        assert_eq!(windows_for(&wins, "c:/Users/ASUS/other"), [1, 2, 3]);
-        assert_eq!(windows_for(&wins, ""), [1, 2, 3]);
+        // the folder is in no title (or unknown): with several windows nothing says which one is the session's, so none is pressed
+        assert!(windows_for(&wins, "c:/Users/ASUS/other").is_empty());
+        assert!(windows_for(&wins, "").is_empty());
         assert!(windows_for(&[], "c:/a").is_empty());
         assert_eq!(windows_for(&[win(9, "Welcome - Antigravity IDE")], "c:/a/b"), [9]);
     }

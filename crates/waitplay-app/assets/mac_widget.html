@@ -288,7 +288,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .qi{margin:6px 0 2px} .qh{font-size:10.5px;font-weight:600;letter-spacing:.02em;color:var(--fg2);text-transform:uppercase}
 .qq{font-size:12.5px;font-weight:600;margin:1px 0 2px;user-select:text;-webkit-user-select:text}
 .cmsg{font-size:12px;line-height:16px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;background:rgba(255,255,255,.06);border-radius:8px;padding:6px 8px;margin:4px 0;user-select:text;-webkit-user-select:text;scrollbar-width:thin}
-.cmeta{display:flex;justify-content:space-between;margin-top:2px}
+.cmeta{display:flex;justify-content:center;margin-top:2px} .cmeta .link{font-weight:500;color:var(--fg2)} .cmeta .link:hover{color:#fff}
 /* what a request shows of the tool call (`detail.view`, drawn from the hook's picture of it): the diff of an edit with its line numbers, the command, the plan, the arguments */
 .pv{align-self:stretch;min-width:0;border-radius:10px;background:rgba(0,0,0,.3);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);overflow:hidden;font:11.5px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(255,255,255,.82)}
 #card>.pv{margin:2px 0 4px}
@@ -320,6 +320,17 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .apb .pb.alw{background:rgba(47,210,139,.2);box-shadow:inset 0 0 0 1px rgba(47,210,139,.5);color:#fff} .apb .pb.alw:hover{background:rgba(47,210,139,.32)}
 .apb .pb.byp{background:#e23b4e;color:#fff;box-shadow:none} .apb .pb.byp:hover{background:#f04a5d}
 .apb.busy .pb{opacity:.45;pointer-events:none}
+/* Vibe Island's approval card: Deny, Allow once with its key, Bypass in one row; "Always allow" and the quiet ways out are links under it */
+#card .apb{flex-wrap:nowrap} #card .apb .pb{flex:1 1 0}
+#card .apb .pb.allow{flex:1.5 1 0;position:relative;justify-content:flex-start;padding:0 0 0 12px} #card .apb .pb.allow .lb{flex:1;text-align:center;padding-right:24px}
+#card .apb .pb.deny{background:#2c2c30;box-shadow:none;color:rgba(255,255,255,.88)} #card .apb .pb.deny:hover{background:#38383d}
+#card .alt .link{color:var(--fg2);font-weight:500;font-size:11.5px} #card .alt .link:hover{color:#fff}
+.kc{position:absolute;right:10px;top:50%;transform:translateY(-50%);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(20,20,22,.5);letter-spacing:.02em;pointer-events:none}
+.cjump{all:unset;box-sizing:border-box;width:24px;height:20px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;font-size:12px;line-height:1;color:#5ac8fa;background:rgba(90,200,250,.12);cursor:pointer;flex:none} .cjump:hover{background:rgba(90,200,250,.26)} .cjump:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+/* the header strip when usage is known (Vibe Island): the usage at the left, the sound button and the gear at the right, no title */
+#ovw.hasu .ttl2,#ovw.hasu #ovc{display:none} #ovw.hasu .uslot{order:-1;margin-left:0} #ovw.hasu .sbtn.mute{order:1;margin-left:auto} #ovw.hasu .sbtn.gear{order:2;margin-left:0}
+.uw .rem{margin-left:4px;font-weight:500;color:rgba(235,235,245,.38)}
+.cst{font:600 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tc,#888);white-space:nowrap}
 .alt{display:flex;align-items:center;justify-content:space-between;gap:6px;align-self:stretch;margin-top:-2px} #card .alt{margin-top:0}
 /* the card comes in with its picture and its buttons one after the other (nothing moves with reduce motion) */
 @keyframes apv-pop{from{opacity:0;transform:translateY(8px) scale(.94)}}
@@ -580,7 +591,7 @@ body.demo #wrap{margin:0 auto}
     shell.classList.toggle('nm', z.notchMode); shell.classList.toggle('pill', !z.notchMode);
     shell.classList.toggle('tb', z.notchMode && !g.hardware);
     shell.classList.toggle('live', isLive && !expanded && !calm); shell.classList.toggle('calm', calm);
-    $('nbrand').textContent = 'Vibe Play'; shell.classList.toggle('open', expanded);
+    $('nbrand').textContent = ({wait:'Needs you', error:'Error', done:'Done'})[p] || (p === 'start' || p === 'work' || p === 'ent' ? 'Working\u2026' : 'Vibe Play'); shell.classList.toggle('open', expanded);
     document.body.classList.toggle('mon', mascotOn());
     wrap.classList.toggle('pill', !z.notchMode);
     shell.dataset.phase = p;
@@ -668,10 +679,11 @@ body.demo #wrap{margin:0 auto}
     if (st === 'error' || st === 'paused') doneUntil = 0;
     prevActive = active;
     const p = phase();
-    const label = p === 'done' ? ((lastAgent || 'The agent') + ' finished! \u2728') : (S.label || '');
+    // the collapsed island says what the agent does in one word (Vibe Island's "Working…"); a request or an error keeps the app's own words
+    const label = p === 'done' ? ((lastAgent || 'The agent') + ' finished! \u2728') : (p === 'start' || p === 'work' || p === 'ent') ? 'Working\u2026' : (S.label || '');
     const ent = S.ent || {};
     const subLive = (st === 'working' || st === 'entertainment') && ent.text ? [ent.text, (S.sessions || 0) > 1 ? S.sessions + ' sessions' : ''].filter(Boolean).join(' \u00b7 ') : (S.detail || '');
-    const sub = p === 'done' ? 'You can get back to your code.' : (S.compact ? '' : subLive);
+    const sub = p === 'done' ? 'You can get back to your code.' : (p === 'start' || p === 'work' || p === 'ent') ? ((S.sessions || 0) > 1 ? S.sessions + ' sessions' : '') : (S.compact ? '' : subLive);
     ['ntitle','ptitle'].forEach(id => $(id).textContent = label); ['nsub','psub'].forEach(id => $(id).textContent = sub);
     // the closed top bar's centre label: the one the user chose, else Vibe Play's own status text while an agent works (the app measures the same text)
     const cl = (I().closed && I().closed.label) || (isActive() ? (S.label || '') : '');
@@ -808,7 +820,7 @@ body.demo #wrap{margin:0 auto}
   function usageChips(u){
     return (u ? (u.left || []).concat(u.right || []) : []).map(p => {
       const c = el('span', 'uchip' + (p.stale ? ' stale' : '')); c.title = p.title + (p.ago ? ' \u00b7 reading from ' + p.ago : ''); c.append(el('b', '', p.short));
-      p.windows.forEach(w => { const s = el('span', 'uw ' + w.color); s.append(el('i', '', w.label + ' '), document.createTextNode(w.pct + '%')); if (w.remaining) s.title = 'Resets in ' + w.remaining; c.append(s); });
+      p.windows.forEach(w => { const s = el('span', 'uw ' + w.color); s.append(el('i', '', w.label + ' '), document.createTextNode(w.pct + '%')); if (w.remaining){ s.title = 'Resets in ' + w.remaining; s.append(el('span', 'rem', w.remaining.replace(/ /g, ''))); } c.append(s); });
       if (p.ago) c.append(el('span', 'ago', p.ago));
       return c;
     });
@@ -861,7 +873,7 @@ body.demo #wrap{margin:0 auto}
     lastCounts = now;
     // Open Island puts the usage in the list's header strip, at its right end, before the gear
     const slot = $('uslot'), chips = usageChips(i.usage);
-    slot.textContent = ''; slot.append(...chips); slot.hidden = !chips.length;
+    slot.textContent = ''; slot.append(...chips); slot.hidden = !chips.length; $('ovw').classList.toggle('hasu', !!chips.length);
   }
   /* the strip is never too narrow for its title: the short labels come first, then the usage's age, the companion, the total and the
      usage's second windows (`ViewThatFits`) */
@@ -881,7 +893,7 @@ body.demo #wrap{margin:0 auto}
   const emptyNode = el('div', 'emp', 'No agent sessions yet');
   function rowEl(r, i, f, seen){
     const open = isOpen(r), flash = !!f.flash && (flashUntil[r.id] || 0) > Date.now();
-    const sig = JSON.stringify([r, open, i.indicator, !!f.shimmer, !!f.needsGlow, !!f.tick, flash, still()]);
+    const sig = JSON.stringify([r, open, i.indicator, !!f.shimmer, !!f.needsGlow, !!f.tick, flash, still(), !!replyErr[r.id]]);
     const ent = rowEls[r.id]; seen[r.id] = 1;
     if (ent && ent.sig === sig) return ent.el;
     const node = buildRow(r, i);
@@ -942,21 +954,25 @@ body.demo #wrap{margin:0 auto}
   }
   /* the line of a session: marker, title, prompt, chips, age (`o.chev`: the chevron button, `o.prompt`: the second line) */
   function rowHead(r, o){
-    const head = el('div', 'r1'), proj = r.project || r.headline, st = r.statusText || r.status;
+    const head = el('div', 'r1'), proj = r.project || r.headline, st = r.statusText || r.status, task = (r.promptLine || '').replace(/^You:\s*/, '').trim() || st;
     head.append(el('span', 'sd', o.glyph ? (TINT_GLYPH[r.tint] || '') : null));
     const tx = el('div', 'tx'), t = el('div', 'rt'), b = el('b', '', proj);
     b.setAttribute('translate', 'no'); t.append(b);
     if (r.branch){ const u = el('u', '', ' (' + r.branch + ')'); u.setAttribute('translate', 'no'); t.append(u); }
     if (r.suffix){ const e = el('em', '', ' #' + r.suffix); e.title = 'Session ' + r.id; e.setAttribute('translate', 'no'); t.append(e); }
-    t.append(el('s', '', ' \u00b7 '), document.createTextNode(st));
-    t.title = proj + (r.branch ? ' (' + r.branch + ')' : '') + (r.suffix ? ' #' + r.suffix : '') + ' \u00b7 ' + st;
+    const tk = el('span', '', task); if (task !== st) tk.setAttribute('translate', 'no');   // what the agent was asked is never translated
+    t.append(el('s', '', ' \u00b7 '), tk);
+    t.title = proj + (r.branch ? ' (' + r.branch + ')' : '') + (r.suffix ? ' #' + r.suffix : '') + ' \u00b7 ' + task + (task !== st ? ' \u00b7 ' + st : '');
     tx.append(t);
-    if (o.prompt){ const p = el('div', 'rp', o.prompt); p.title = o.prompt; tx.append(p); }
+    if (o.prompt){ const p = el('div', 'rp', o.prompt); p.title = o.prompt; p.setAttribute('translate', 'no'); tx.append(p); }
     head.append(tx);
     const side = el('div', 'side'), ag = el('span', 'cg', r.badge);
+    if (r.phase === 'completed') side.append(el('span', 'cst', st));
     ag.style.setProperty('--ac', r.color); ag.setAttribute('translate', 'no'); side.append(ag);
+    if (r.model){ const m = el('span', 'ct cm', r.model); m.title = 'Model: ' + r.model; m.setAttribute('translate', 'no'); side.append(m); }
     if (r.terminal){ const c = el('span', 'ct', r.terminal); c.title = 'Running in ' + r.terminal; c.setAttribute('translate', 'no'); side.append(c); }
     if (r.remote) side.append(el('span', 'ct', 'remote'));
+    if (o.jump){ const j = btn('cjump', '\u2197', () => send({t:'focusSession', id:r.id})); j.title = 'Jump to this session'; j.setAttribute('aria-label', 'Jump to this session'); side.append(j); }
     const age = el('span', 'cage', r.age); if (r.ageTitle) age.title = r.ageTitle;
     side.append(age);
     if (o.chev) side.append(o.chev);
@@ -964,6 +980,10 @@ body.demo #wrap{margin:0 auto}
     return head;
   }
   const cmdBox = text => { const c = el('code', 'cmd', text); c.setAttribute('translate', 'no'); return c; };
+  /* the shortcut the app holds for an answer while the card is up (`keys` of the island state): Alt+Y on Windows, Option+Y (⌥Y) on a Mac */
+  const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  const KEYCAP = { allow: 'Y', deny: 'N', always: 'A', bypass: 'B' };
+  const capOf = k => (IS_MAC ? '\u2325' : 'Alt+') + KEYCAP[k];
   /* ---- what a request shows of the tool call, and what it can be answered with ---- */
   const WARN = '<svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.4v3.4M8 11.9v.1"/></svg>';
   const noTr = e => { e.setAttribute('translate', 'no'); return e; };
@@ -1014,20 +1034,28 @@ body.demo #wrap{margin:0 auto}
     if (r.external) return [];   // the prompt of the other app is drawn by externalNodes
     const out = [], view = drawView(d.view);
     if (view) out.push(view); else if (d.preview) out.push(cmdBox(d.preview));
-    if (d.path && !(d.view && d.view.kind === 'diff')) out.push(el('div', 'rl', d.path));
+    if (d.path && !(d.view && d.view.kind === 'diff')) out.push(noTr(el('div', 'rl', d.path)));
     if (!d.id) return out;
     const decide = (action, extra) => () => send(Object.assign({t:'approval', id:d.id, action}, extra));
     const grants = d.grants || [], sugg = d.suggestions || [], always = 'Always allow' + (d.label ? ' ' + d.label : '');
-    const row = el('div', 'pbtns apb');
-    row.append(btn('pb deny', d.secondary, decide('deny')), btn('pb allow', grants.length && !d.plan ? 'Allow once' : d.primary, decide('allow')));
+    const keys = card ? (I().keys || []) : [];
+    /* a button answers with a key while the app holds it: the tooltip says which; `show` prints it on the button as well */
+    const keyed = (b, k, show) => {
+      if (keys.indexOf(k) < 0) return b;
+      b.title = (b.title ? b.title + ' \u00b7 ' : '') + capOf(k);
+      if (show){ const t = b.textContent; b.textContent = ''; b.append(el('span', 'lb', t), el('kbd', 'kc', capOf(k))); }
+      return b;
+    };
+    const row = el('div', 'pbtns apb'), alt = el('div', 'alt'), alwaysLabel = 'Always allow' + (d.label ? ' ' + d.label : '');
+    row.append(keyed(btn('pb deny', d.secondary, decide('deny')), 'deny', false), keyed(btn('pb allow', grants.length && !d.plan ? 'Allow once' : d.primary, decide('allow')), 'allow', true));
     grants.forEach(g => {
-      const b = g.id === 'bypass' ? btn('pb byp', 'Bypass', decide('grant', {grant:'bypass'})) : btn('pb alw', always, decide('grant', {grant:'always'}));
-      b.title = g.label || ''; row.append(b);
+      if (g.id === 'bypass'){ const b = btn('pb byp', 'Bypass', decide('grant', {grant:'bypass'})); b.title = g.label || ''; row.append(keyed(b, 'bypass', false)); }
+      else if (card){ const b = btn('link', alwaysLabel, decide('grant', {grant:'always'})); b.title = g.label || ''; alt.append(keyed(b, 'always', false)); }
+      else { const b = btn('pb alw', alwaysLabel, decide('grant', {grant:'always'})); b.title = g.label || ''; row.append(b); }
     });
     if (!grants.length) sugg.slice(0, card ? sugg.length : 1).forEach((s, n) => {
-      const b = btn('pb opt alw', card ? s : always, decide('always', {index:n})); b.title = s; b.setAttribute('translate', 'no'); row.append(b);
+      const b = btn('pb opt alw', card ? s : alwaysLabel, decide('always', {index:n})); b.title = s; b.setAttribute('translate', 'no'); row.append(n === 0 && card ? keyed(b, 'always', false) : b);
     });
-    const alt = el('div', 'alt');
     alt.append(btn('link', 'Ask in terminal', decide('ask')));
     if (card && d.stoppable){ const b = btn('link', 'Deny and stop Claude', decide('stop')); b.title = 'Deny this and interrupt the turn'; alt.append(b); }
     if (!card && ((!grants.length && sugg.length > 1) || d.stoppable)) alt.append(btn('link', 'More options\u2026', () => send({t:'openCard', id:r.id})));
@@ -1063,7 +1091,7 @@ body.demo #wrap{margin:0 auto}
       if (det.id && (det.items || []).length) questionBlock(d, det, r.form);
       else {
         const it = (det.items || [])[0], q = (it && it.question) || det.title;
-        if (q) d.append(el('div', 'rl wr', q));
+        if (q) d.append(noTr(el('div', 'rl wr', q)));
         if (det.id) d.append(btn('jump', 'Answer\u2026', () => send({t:'openCard', id:r.id})));
       }
     } else if (r.phase === 'running'){
@@ -1076,8 +1104,8 @@ body.demo #wrap{margin:0 auto}
       if (r.failed) dh.append(el('div', 'd1 bad', 'The task ended with an error'));
       else if (r.canReply && !r.stale && r.tint !== 'inactive') dh.append(el('div', 'd1', 'Reply available'));
       const msg = r.expandedActivityLine;
-      if (msg && msg !== 'Ready' && msg !== 'Completed') d.append(el('div', 'dmsg', msg));
-      if (r.expandedPromptLine && !r.promptLine) d.append(el('div', 'rl', r.expandedPromptLine));
+      if (msg && msg !== 'Ready' && msg !== 'Completed') d.append(noTr(el('div', 'dmsg', msg)));
+      if (r.expandedPromptLine && !r.promptLine) d.append(noTr(el('div', 'rl', r.expandedPromptLine)));
       if (r.durMs) d.append(el('div', 'rl', 'Took ' + fmt(r.durMs)));
     }
     externalNodes(r).forEach(n => d.append(n));
@@ -1085,7 +1113,7 @@ body.demo #wrap{margin:0 auto}
       if (r.subagents.length){
         const b = el('div', 'sub2'); b.append(el('b', '', r.subagentsTitle));
         r.subagents.forEach(a => {
-          const x = el('div', 'ti'), s = el('span', null, a.name + (a.desc ? ' \u2014 ' + a.desc : ''));
+          const x = el('div', 'ti'), s = noTr(el('span', null, a.name + (a.desc ? ' \u2014 ' + a.desc : '')));
           x.append(el('span', 'tk' + (a.done ? ' done' : ''), a.done ? '\u2713' : '\u25CF'), s);
           if (!a.done && a.startedAt){ const w = el('span', 'tk', fmt(Date.now() - a.startedAt)); w.dataset.since = String(a.startedAt); x.append(w); }
           b.append(x);
@@ -1094,7 +1122,7 @@ body.demo #wrap{margin:0 auto}
       }
       if (r.tasks.length){
         const b = el('div', 'sub2'); b.append(el('b', '', 'Tasks ' + r.taskCounts[0] + '/' + r.tasks.length));
-        r.tasks.forEach(k => { const x = el('div', 'ti'); x.append(el('span', 'tk ' + k.status, k.status === 'completed' ? '\u2713' : k.status === 'in_progress' ? '\u25CF' : '\u25CB'), el('span', k.status === 'completed' ? 'dn' : null, k.title)); b.append(x); });
+        r.tasks.forEach(k => { const x = el('div', 'ti'); x.append(el('span', 'tk ' + k.status, k.status === 'completed' ? '\u2713' : k.status === 'in_progress' ? '\u25CF' : '\u25CB'), noTr(el('span', k.status === 'completed' ? 'dn' : null, k.title))); b.append(x); });
         d.append(b);
       }
     }
@@ -1129,7 +1157,7 @@ body.demo #wrap{margin:0 auto}
     (d.items || []).forEach(item => {
       const q = el('div', 'qi'), row = el('div', 'pbtns wrap');
       if (item.header) q.append(el('div', 'qh', item.header));
-      q.append(el('div', 'qq', item.question));
+      q.append(noTr(el('div', 'qq', item.question)));
       item.options.forEach(o => {
         const b = btn('pb opt' + (picked(item.question, o.label) ? ' on' : ''), o.label, () => { draft.typed = ''; send({t:'qform', id:d.id, op:'toggle', q:item.question, label:o.label}); });
         b.title = o.description ? o.label + ' \u2014 ' + o.description : o.label; b.setAttribute('translate', 'no');
@@ -1158,7 +1186,7 @@ body.demo #wrap{margin:0 auto}
     box.hidden = !r;
     if (!r){ cardKey = ''; return; }
     const form = i.form && i.form.id ? i.form : null;
-    const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total, r.external, r.externalError]);
+    const key = JSON.stringify([r.identity, r.detail, r.canReply, r.activityLine, form && form.picked, !!replyErr[r.id], i.total, r.external, r.externalError, i.keys, r.age, r.promptLine, r.tint, r.model, r.terminal, r.branch, r.suffix, r.badge]);
     if (key !== cardKey){ cardKey = key; keepFocus(() => buildCard(box, r, i, form)); }
     const sub = box.querySelector('.qsub');
     if (sub && form){ sub.disabled = !form.canSubmit; sub.textContent = form.submitTitle; }
@@ -1169,31 +1197,32 @@ body.demo #wrap{margin:0 auto}
     box.dataset.kind = kind; box.dataset.failed = r.failed ? '1' : '';
     const head = el('div', 'srow chead');
     head.dataset.tint = r.tint; head.dataset.ind = 'animatedDot'; head.dataset.failed = r.failed ? '1' : '';
-    head.append(rowHead(r, { prompt: r.promptLine }));
+    head.append(rowHead(r, { prompt: r.promptLine, jump: true }));
     box.append(head);
     if (kind === 'approval'){
       const ah = el('div', 'qq apvh'); ah.innerHTML = WARN;
-      ah.append(document.createTextNode(r.external ? 'Approve in ' + r.external.app : r.tool + (d.plan ? ' proposes a plan' : ' asks to use ' + d.label)));
+      ah.append(document.createTextNode(r.external ? 'Approve in ' + r.external.app : d.plan ? r.tool + ' proposes a plan' : (d.label || r.tool)));
       box.append(ah);
       approvalNodes(r, d, true).forEach(n => box.append(n));
       externalNodes(r).forEach(n => box.append(n));
       if (r.canReply) box.append(replyBox(r.id, r.tool));
     } else if (kind === 'question'){
-      if (d.showsTitle) box.append(el('div', 'qq', d.title));
+      if (d.showsTitle) box.append(noTr(el('div', 'qq', d.title)));
       questionBlock(box, d, form);
     } else if (kind === 'completion'){
       if (d.failed) box.append(el('div', 'rl tone-attention', d.error ? 'Error: ' + d.error : 'The task ended with an error'));
-      if (d.message) box.append(el('div', 'cmsg', d.message));
+      if (d.message) box.append(noTr(el('div', 'cmsg', d.message)));
       if (d.canReply) box.append(replyBox(r.id, d.recipient || r.tool));
     }
     if (kind !== 'approval') externalNodes(r).forEach(n => box.append(n));
-    const meta = el('div', 'cmeta');
-    meta.append(btn('link', 'Jump to this session', () => send({t:'focusSession', id:r.id})));
-    if ((i.total || 0) > 1) meta.append(btn('link', 'Show all ' + i.total, () => send({t:'showAll'})));
-    box.append(meta);
+    if ((i.total || 0) > 1){
+      const meta = el('div', 'cmeta');
+      meta.append(btn('link', 'Show all ' + i.total + ' sessions', () => send({t:'showAll'})));
+      box.append(meta);
+    }
   }
-  /* the strip's sound button is Open Island's `||` glyph: struck through (and amber) while sounds are muted */
-  const PAUSE = '<svg viewBox="0 0 14 14"><path d="M4.6 2.8v8.4M9.4 2.8v8.4"/></svg>', PAUSE_OFF = '<svg viewBox="0 0 14 14"><path d="M4.6 2.8v8.4M9.4 2.8v8.4M1.8 12.2 12.2 1.8"/></svg>';
+  /* the strip's sound button is a speaker: struck through (and amber) while sounds are muted */
+  const PAUSE = '<svg viewBox="0 0 14 14"><path d="M2 5.2h2.4L7.6 2.6v8.8L4.4 8.8H2z"/><path d="M9.6 5a3 3 0 0 1 0 4M11.2 3.4a5.2 5.2 0 0 1 0 7.2"/></svg>', PAUSE_OFF = '<svg viewBox="0 0 14 14"><path d="M2 5.2h2.4L7.6 2.6v8.8L4.4 8.8H2z"/><path d="M9.6 5.4l3 3.2M12.6 5.4l-3 3.2"/></svg>';
   function renderControls(){
     const o = $('cOpen'); o.innerHTML = (S.entOpen ? ICON.hide : ICON.open) + '<span class="mt"></span>';
     o.lastChild.textContent = S.entOpen ? 'Hide' : 'Open ' + (S.platformLabel || ''); o.dataset.a = S.entOpen ? 'hideEntertainment' : 'openEntertainment';
@@ -1305,8 +1334,8 @@ body.demo #wrap{margin:0 auto}
     const ago = s => Date.now() - s * 1000;
     /* a request as the Claude Code hook sends it: the picture of the call and what it can be allowed with */
     const demoDiff = {kind:'diff', moreFiles:0, files:[{path:'src/components/App.tsx', name:'src/components/App.tsx', adds:2, dels:2, isNew:false, more:0, lines:[{t:'-', n:1, s:"const theme = 'light'"}, {t:'-', n:2, s:'const fontSize = 14'}, {t:'+', n:1, s:"const theme = isDark ? 'dark' : 'light'"}, {t:'+', n:2, s:'const fontSize = settings.fontSize ?? 14'}]}]};
-    const askCard = (req, tool, view) => row('a', 'Claude Code', 'approval', {headline:'desktop-app', promptLine:'You: Polish the multi-agent session panel for release', detail:{kind:'approval', id:req, preview:'', path:'', tool, primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow ' + tool + ' for this session'], plan:false, stoppable:true, label:tool, view, grants:[{id:'always', label:'Yes, always allow ' + tool + ' for this session', suggestion:0}, {id:'bypass', label:'Allow, and stop asking for the rest of this session'}]}, identity:'a|approval|' + req});
-    const needs = (cardRow, agent) => ({status:'working', label:agent + ' needs you', detail:agent + ' · Instagram', agent, terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([cardRow], {cardRow, card:cardRow.id})});
+    const askCard = (req, tool, view) => row('a', 'Claude Code', 'approval', {headline:'desktop-app', model:'Fable 5', terminal:'Cursor', promptLine:'You: Polish the multi-agent session panel for release', detail:{kind:'approval', id:req, preview:'', path:'', tool, primary:'Allow', secondary:'Deny', suggestions:['Yes, always allow ' + tool + ' for this session'], plan:false, stoppable:true, label:tool, view, grants:[{id:'always', label:'Yes, always allow ' + tool + ' for this session', suggestion:0}, {id:'bypass', label:'Allow, and stop asking for the rest of this session'}]}, identity:'a|approval|' + req});
+    const needs = (cardRow, agent) => ({status:'working', label:agent + ' needs you', detail:agent + ' · Instagram', agent, terminal:'Terminal', sessions:1, statusText:'Needs you', since:ago(40), island:isl([cardRow], {cardRow, card:cardRow.id, total:3, keys:['allow', 'deny', 'always', 'bypass']})});
     const presets = {
       idle: {},
       working: {status:'working', label:'Claude Code is working', detail:'Claude Code · Instagram', agent:'Claude Code', terminal:'Terminal', sessions:1, statusText:'Working', since:ago(134), ent:{state:'hidden',text:'Entertainment hidden',hint:'Open it from here any time.'}, island:isl([row('a','Claude Code','running',{headline:'app (main) · build the payment page', promptLine:'You: add tests', activityLine:'Bash npm test', since:ago(134), terminal:'Terminal', detail:{kind:'running', text:'$ npm test'}, status:'Live · Bash'})])},

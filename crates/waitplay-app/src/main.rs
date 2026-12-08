@@ -4,6 +4,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(any(target_os = "macos", windows))]
+mod approval_keys;
+#[cfg(any(target_os = "macos", windows))]
 mod admin;
 #[cfg(any(target_os = "macos", windows, test))]
 mod agent_hooks;

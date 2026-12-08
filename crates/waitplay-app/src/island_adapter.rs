@@ -313,6 +313,7 @@ fn session_from(s: &Value, pending: Option<&Pending>, answered: bool, now: i64, 
         can_reply,
         last_error: opt_text(s, "lastError", 300),
         permission_mode: c("permissionMode", 30),
+        model: opt_text(s, "model", 40),
     };
     let handle = Handle { agent, pid, cwd: text(s, "cwd", 400), tty, term_env, can_reply, jump_target };
     Some((session, handle, matches!(status.as_str(), "COMPLETED" | "FAILED")))
@@ -599,6 +600,8 @@ pub struct Host {
     snap: Snapshot,
     pending: Vec<Pending>,
     answered: HashMap<String, i64>,
+    /// The requests answered here, by request id: a `/permissions` answer fetched before the bridge heard of the decision must not bring the card back.
+    answered_requests: HashMap<String, i64>,
     prefs: IslandPrefs,
     keep_open: bool,
     /// The island sits at the top centre (the notch profile of the preferences), else it is the floating pill.
@@ -627,6 +630,7 @@ impl Host {
             snap: Snapshot::default(),
             pending: Vec::new(),
             answered: HashMap::new(),
+            answered_requests: HashMap::new(),
             prefs: IslandPrefs::default(),
             keep_open: false,
             notch: true,
@@ -713,6 +717,7 @@ impl Host {
 
     /// The prompts that Antigravity (or another IDE agent) shows in its own window, as `ide_approve` read them (session id -> text).
     /// True when the list changed.
+    #[cfg(any(windows, test))]
     pub fn set_external(&mut self, list: HashMap<String, String>, now: i64, quiet: Quiet) -> bool {
         if list == self.external {
             return false;
@@ -733,6 +738,8 @@ impl Host {
 
     /// A new `GET /permissions` list.
     pub fn set_pending(&mut self, list: Vec<Pending>, now: i64, quiet: Quiet) -> bool {
+        self.answered_requests.retain(|_, until| *until > now);
+        let list: Vec<Pending> = list.into_iter().filter(|p| !self.answered_requests.contains_key(&p.id)).collect();
         if list == self.pending {
             return false;
         }
@@ -955,6 +962,7 @@ impl Host {
         }
         self.pending.retain(|p| p.id != d.request);
         self.answered.insert(d.session.clone(), now + ANSWERED_MS);
+        self.answered_requests.insert(d.request.clone(), now + ANSWERED_MS);
         self.rebuild(now);
         let card = self.card_facts();
         self.coord.reconcile(now, card);
@@ -991,6 +999,44 @@ impl Host {
     /// A notification card is on the island (the page shows no toast under it).
     pub fn showing_card(&self) -> bool {
         self.coord.status == Status::Opened && self.coord.surface.is_notification_card()
+    }
+
+    /// The plain request whose card is on the island: the one the approval shortcuts answer. A question, a finished task and a prompt that
+    /// another app draws (`external`) have no such request.
+    fn card_pending(&self) -> Option<&Pending> {
+        if !self.showing_card() {
+            return None;
+        }
+        let session = self.coord.surface.session_id()?;
+        self.pending.iter().find(|p| p.session_id == session && p.question.is_none())
+    }
+
+    /// The answers the shortcuts give while that card is up (`allow`, `deny`, and `always` / `bypass` when the request offers them), in the
+    /// order of its buttons. The page prints the same list on the buttons (`keys` of the state), so a key is only shown while it works.
+    pub fn approval_keys(&self) -> Vec<&'static str> {
+        let Some(p) = self.card_pending() else { return Vec::new() };
+        let mut keys = vec!["allow", "deny"];
+        if p.grants.iter().any(|g| g.id == "always") || !p.suggestions.is_empty() {
+            keys.push("always");
+        }
+        if p.grants.iter().any(|g| g.id == "bypass") {
+            keys.push("bypass");
+        }
+        keys
+    }
+
+    /// The page message that answers the card's request with `key` (one of [`Host::approval_keys`]), as the card's own button sends it.
+    pub fn approval_ipc(&self, key: &str) -> Option<Value> {
+        let p = self.card_pending()?;
+        if !self.approval_keys().contains(&key) {
+            return None;
+        }
+        Some(match key {
+            "allow" | "deny" => json!({ "t": "approval", "id": p.id, "action": key }),
+            "always" if p.grants.iter().any(|g| g.id == "always") => json!({ "t": "approval", "id": p.id, "action": "grant", "grant": "always" }),
+            "always" => json!({ "t": "approval", "id": p.id, "action": "always", "index": 0 }),
+            _ => json!({ "t": "approval", "id": p.id, "action": "grant", "grant": key }),
+        })
     }
 
     // ── what the page draws
@@ -1074,6 +1120,7 @@ impl Host {
             "cardRow": card,
             "form": form,
             "block": block,
+            "keys": self.approval_keys(),
             "hoverOpen": self.prefs.hover_open,
             "indicator": serde_json::to_value(app.state_indicator).unwrap_or(Value::Null),
             "background": serde_json::to_value(app.background).unwrap_or(Value::Null),
@@ -1101,6 +1148,7 @@ fn activity_json(app: &Appearance, mode: &str) -> Value {
 
 /// Puts the approvals that happen inside another app (`ide_approve`) on the island state `isl` (`state_json`): the row of a session in
 /// `ext` (session id -> `external`, `externalError`) gets them, and so does the card that shows that row.
+#[cfg(any(windows, test))]
 pub fn apply_external(isl: &mut Value, ext: &HashMap<String, (Value, Option<String>)>) {
     if ext.is_empty() {
         return;
@@ -1358,8 +1406,8 @@ mod tests {
         h.set_pending(parse_pending(&perm_body("c1")), NOW, &quiet_none);
         let d = h.on_ipc(&json!({"t":"approval","id":"p-1","action":"stop"}), NOW).unwrap();
         assert_eq!((d.behavior, d.choice.interrupt), ("deny", true));
-        h.set_pending(parse_pending(&perm_body("c1")), NOW + 10, &quiet_none);
-        let d = h.on_ipc(&json!({"t":"approval","id":"p-1","action":"ask"}), NOW + 10).unwrap();
+        h.set_pending(parse_pending(&perm_body("c1")), NOW + 10_000, &quiet_none); // after the 4 s in which an answered request is not shown again
+        let d = h.on_ipc(&json!({"t":"approval","id":"p-1","action":"ask"}), NOW + 10_000).unwrap();
         assert_eq!(d.behavior, "ask");
     }
 
@@ -1409,6 +1457,27 @@ mod tests {
         assert_eq!((deny.behavior, deny.choice.grant, deny.choice.interrupt), ("deny", None, false));
         assert_eq!(ask("grant", json!({"grant": "root"})), None, "a grant the island does not know is not a decision");
         assert_eq!(ask("grant", json!({})), None);
+    }
+
+    #[test]
+    fn the_shortcuts_answer_only_the_request_on_the_card() {
+        let mut h = host();
+        assert!(h.approval_keys().is_empty(), "no card, no shortcuts");
+        h.set_sessions(Some(&sessions_body(&waiting("c1"))), NOW, &quiet_none);
+        h.set_pending(parse_pending(&rich_body("c1")), NOW, &quiet_none);
+        assert_eq!(h.approval_keys(), vec!["allow", "deny", "always", "bypass"]);
+        assert_eq!(h.approval_ipc("allow"), Some(json!({"t": "approval", "id": "p-1", "action": "allow"})));
+        assert_eq!(h.approval_ipc("bypass"), Some(json!({"t": "approval", "id": "p-1", "action": "grant", "grant": "bypass"})));
+        assert_eq!(h.approval_ipc("root"), None, "only a shown key answers");
+        // an agent that offers a proposal but no grants: Always uses its first proposal, and there is no Bypass
+        let plain = r#"{"permissions":[{"id":"p-2","sessionId":"c1","agent":"claude-code","tool":"Bash","summary":"ls","suggestions":["Yes, always allow Bash"]}]}"#;
+        h.set_pending(parse_pending(plain), NOW + 1, &quiet_none);
+        assert_eq!(h.approval_keys(), vec!["allow", "deny", "always"]);
+        assert_eq!(h.approval_ipc("always"), Some(json!({"t": "approval", "id": "p-2", "action": "always", "index": 0})));
+        assert_eq!(h.approval_ipc("bypass"), None);
+        let d = h.on_ipc(&h.approval_ipc("deny").unwrap(), NOW + 2).unwrap();
+        assert_eq!(d.behavior, "deny");
+        assert!(h.approval_keys().is_empty(), "answered: the shortcuts are released");
     }
 
     #[test]

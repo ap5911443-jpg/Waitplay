@@ -174,12 +174,15 @@ async fn handle(state: Arc<BridgeState>, remote: SocketAddr, mut req: Request<In
     }
 
     // 3. JSON body (32 KB ceiling; 64 KB for a permission request, which carries the picture of the tool call; 256 KB for the app's process report).
-    let limit = match parts.uri.path() {
+    let norm_path = parts.uri.path().trim_end_matches('/').to_ascii_lowercase();   // the router ignores case and a trailing slash, so does the ceiling
+    let limit = match norm_path.as_str() {
         "/discovered" => MAX_REPORT_BYTES,
         "/permissions" => MAX_PERMISSION_BYTES,
         _ => MAX_PAYLOAD_BYTES,
     };
-    let json_body = match read_json_body(&parts.headers, body, limit).await {
+    // without the token nothing but /health is read: the route answers 401, and nobody can make the bridge buffer 256 KB for free
+    let authed = presented_token(&parts.headers).is_some_and(|t| security::tokens_equal(&t, &state.token));
+    let json_body = match if authed || norm_path == "/health" { read_json_body(&parts.headers, body, limit).await } else { Ok(Value::Object(Map::new())) } {
         Ok(v) => v,
         // The oversized body is not read, so the connection cannot be reused for another request.
         Err(BodyError::TooLarge) => {

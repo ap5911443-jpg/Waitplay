@@ -72,7 +72,7 @@ export default function (pi: PiEmitter) {
   const CLOSE_FILE = path.join(process.env.TEMP || "C:\\Users\\ASUS\\AppData\\Local\\Temp", "waitplay",
     `.waitplay-close-${sessionKey.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
 
-  function isVibe PlayEnabled(): boolean {
+  function isVibePlayEnabled(): boolean {
     try {
       const candidates = [
         path.join(process.env.TEMP || "C:\\Users\\ASUS\\AppData\\Local\\Temp", "waitplay", ".waitplay-enabled.json"),
@@ -151,7 +151,7 @@ export default function (pi: PiEmitter) {
   let hasPoppedForPrompt = false;
 
   function popApp() {
-    if (!isVibe PlayEnabled()) {
+    if (!isVibePlayEnabled()) {
       return;
     }
     if (hasPoppedForPrompt) {

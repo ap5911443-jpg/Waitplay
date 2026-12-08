@@ -380,6 +380,12 @@ impl Permissions {
         if !matches!(behavior, "allow" | "deny" | "ask") {
             return false;
         }
+        // a request that has expired (its hook is gone) cannot be answered any more: purge first, so Allow is not reported as done
+        let gone = {
+            let mut g = self.lock();
+            Self::expire(&mut g, now_ms(), Instant::now())
+        };
+        self.emit_gone(gone);
         let mut g = self.lock();
         let Some(r) = g.items.iter_mut().find(|r| r.id == id && r.decision.is_none()) else { return false };
         let mut chosen = Choice::default();
@@ -432,7 +438,8 @@ impl Permissions {
 
     /// The agent went on with that tool, so the question was answered somewhere else (in its own terminal): drop it.
     pub fn cancel_tool(&self, session_id: &str, tool: &str) {
-        let gone = Self::take_where(&mut self.lock().items, |r| r.session_id == session_id && r.tool == tool);
+        // an answered request waits for its hook's next poll: a late event of the same tool must not take the answer away
+        let gone = Self::take_where(&mut self.lock().items, |r| r.session_id == session_id && r.tool == tool && r.decision.is_none());
         self.emit_gone(gone);
     }
 
@@ -440,7 +447,7 @@ impl Permissions {
     /// made without an identity are matched by tool name like [`Permissions::cancel_tool`] does.
     pub fn cancel_call(&self, session_id: &str, tool: &str, corr: &str) {
         let gone = Self::take_where(&mut self.lock().items, |r| {
-            r.session_id == session_id && if r.corr.is_empty() || corr.is_empty() { r.tool == tool } else { r.corr == corr }
+            r.decision.is_none() && r.session_id == session_id && if r.corr.is_empty() || corr.is_empty() { r.tool == tool } else { r.corr == corr }
         });
         self.emit_gone(gone);
     }

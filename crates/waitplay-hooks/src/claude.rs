@@ -21,7 +21,8 @@ use waitplay_core::{protocol::now_ms, signals, state};
 
 pub const AGENT: &str = "claude-code";
 pub const SESSION: &str = "claude-code-session";
-const DEFAULT_MODEL: &str = "Claude 3.7 Sonnet";
+/// What the hook says when Claude Code did not name the model: nothing (the bridge keeps what it knew, or none).
+const DEFAULT_MODEL: &str = "";
 
 /// When this hook process started: what Claude Code asked for, as opposed to when the bridge hears of it. The bridge uses it to tell
 /// an event that is late (started before the turn ended) from one that is new.
@@ -506,6 +507,8 @@ pub fn read_stdin_with_timeout(limit: Duration) -> Option<String> {
 const BEAT_EVERY: Duration = Duration::from_secs(5);
 const STALL_AFTER: Duration = Duration::from_secs(15 * 60);
 const MAX_BEAT: Duration = Duration::from_secs(6 * 3600);
+/// Without a transcript nothing can show the agent is alive, so the beat does not run for hours on a guess (as Codex's does not).
+const MAX_BEAT_BLIND: Duration = Duration::from_secs(30 * 60);
 
 fn beat_file(session: &str) -> std::path::PathBuf {
     waitplay_core::paths::signal_dir().join(format!(".waitplay-beat-{}.txt", signals::signal_file_id(session)))
@@ -546,7 +549,22 @@ pub fn interrupted_since(transcript: &std::path::Path, offset: u64) -> bool {
     }
     let mut buf = Vec::new();
     let _ = f.take(256 * 1024).read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).contains("[Request interrupted by user")
+    String::from_utf8_lossy(&buf).lines().any(|line| line.contains(INTERRUPT_MARK) && serde_json::from_str::<Value>(line).is_ok_and(|v| is_interrupt_entry(&v)))
+}
+
+const INTERRUPT_MARK: &str = "[Request interrupted by user";
+
+/// The entry Claude Code writes when the user interrupts: a user message whose own text starts with the mark. The same words inside a
+/// tool's output (the agent reading this very file) are not an interruption.
+fn is_interrupt_entry(entry: &Value) -> bool {
+    if entry.get("type").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    match entry.pointer("/message/content") {
+        Some(Value::String(s)) => s.starts_with(INTERRUPT_MARK),
+        Some(Value::Array(parts)) => parts.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("text") && p.get("text").and_then(Value::as_str).is_some_and(|t| t.starts_with(INTERRUPT_MARK))),
+        _ => false,
+    }
 }
 
 /// `waitplay-hook claude-code beat --session=ID --token=T [--offset=N] [--transcript=PATH]`
@@ -559,7 +577,8 @@ pub fn run_beat(args: &[String]) {
     let began = std::time::Instant::now();
     let mut last_len = transcript.as_ref().and_then(|t| std::fs::metadata(t).ok()).map(|m| m.len()).unwrap_or(0);
     let mut last_activity = began;
-    while began.elapsed() < MAX_BEAT {
+    let limit = if transcript.is_some() { MAX_BEAT } else { MAX_BEAT_BLIND };
+    while began.elapsed() < limit {
         std::thread::sleep(BEAT_EVERY);
         // a newer prompt, a stop, or the end of the session replaces or removes the token: this turn is over
         if std::fs::read_to_string(&file).map(|t| t.trim() != token).unwrap_or(true) {
@@ -843,11 +862,7 @@ mod tests {
         classify(arg, &data)
     }
 
-    fn m(v: Value) -> Map<String, Value> {
-        v.as_object().unwrap().clone()
-    }
-
-    const MODEL: &str = "Claude 3.7 Sonnet";
+    const MODEL: &str = "";
 
     fn data_of(a: &Action) -> &Map<String, Value> {
         match a {
@@ -1259,12 +1274,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let t = dir.join("t.jsonl");
-        std::fs::write(&t, "{\"text\":\"[Request interrupted by user]\"}\n").unwrap(); // an old interruption
+        let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}));
+        std::fs::write(&t, user("[Request interrupted by user]")).unwrap(); // an old interruption
         let offset = std::fs::metadata(&t).unwrap().len();
         assert!(!interrupted_since(&t, offset), "history before the prompt does not count");
-        std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(b"{\"text\":\"working\"}\n").unwrap();
+        std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(user("working").as_bytes()).unwrap();
         assert!(!interrupted_since(&t, offset));
-        std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(b"{\"text\":\"[Request interrupted by user for tool use]\"}\n").unwrap();
+        let tool_result = format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "const X: &str = \"[Request interrupted by user\";"}]}}));
+        std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(tool_result.as_bytes()).unwrap();
+        assert!(!interrupted_since(&t, offset), "the words inside a tool's output are not an interruption");
+        std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(user("[Request interrupted by user for tool use]").as_bytes()).unwrap();
         assert!(interrupted_since(&t, offset));
         assert!(!interrupted_since(&dir.join("missing.jsonl"), 0));
         let _ = std::fs::remove_dir_all(&dir);

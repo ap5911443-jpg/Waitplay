@@ -126,11 +126,13 @@ pub fn parent_pid(pid: u32) -> u32 {
 }
 
 /// `root` plus every descendant, from one `ps` snapshot.
+#[cfg(test)]
 pub fn process_tree(root: u32) -> Vec<u32> {
     let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,ppid="]).output() else { return vec![root] };
     descendants(&String::from_utf8_lossy(&out.stdout), root)
 }
 
+#[cfg(test)]
 pub(crate) fn descendants(ps_output: &str, root: u32) -> Vec<u32> {
     let pairs: Vec<(u32, u32)> = ps_output
         .lines()

@@ -199,6 +199,10 @@ pub fn import_custom(src: &Path, dir: &Path) -> Result<String, String> {
     if !valid_custom_sound_file(&format!("custom.{}", ext)) || ext.is_empty() {
         return Err("That file type is not supported. Use WAV, AIFF, CAF, MP3 or M4A.".into());
     }
+    // Windows plays a custom sound with PlaySound, which reads WAV only: refuse the rest now, not with a log line at the first cue
+    if cfg!(windows) && ext != "wav" {
+        return Err("On Windows a custom sound must be a WAV file.".into());
+    }
     let meta = std::fs::metadata(src).map_err(|e| format!("The file could not be read: {}", e))?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_BYTES {
         return Err("Choose an audio file smaller than 5 MB.".into());
@@ -484,8 +488,13 @@ mod tests {
         assert_eq!(import_custom(&wav, &dir).unwrap(), "custom.wav");
         let mp3 = base.join("x.mp3");
         std::fs::write(&mp3, b"ID3").unwrap();
-        assert_eq!(import_custom(&mp3, &dir).unwrap(), "custom.mp3");
-        assert!(!dir.join("custom.wav").exists(), "the previous custom sound is gone");
+        if cfg!(windows) {
+            assert!(import_custom(&mp3, &dir).is_err(), "Windows plays WAV only");
+            assert!(dir.join("custom.wav").exists(), "a refused file leaves the current sound alone");
+        } else {
+            assert_eq!(import_custom(&mp3, &dir).unwrap(), "custom.mp3");
+            assert!(!dir.join("custom.wav").exists(), "the previous custom sound is gone");
+        }
         let exe = base.join("evil.exe");
         std::fs::write(&exe, b"MZ").unwrap();
         assert!(import_custom(&exe, &dir).is_err());

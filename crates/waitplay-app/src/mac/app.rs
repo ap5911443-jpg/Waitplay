@@ -13,6 +13,7 @@ use crate::account_ui::{AccountUi, Notify};
 use crate::logins;
 use crate::placement::{self, Screen};
 use waitplay_core::island_geometry::{Profile, Size};
+use crate::approval_keys;
 use crate::pages;
 use crate::island_adapter;
 use waitplay_core::i18n::{self, Lang};
@@ -75,6 +76,8 @@ enum Target {
 enum HotkeyAction {
     ToggleAutomation,
     ToggleWidget,
+    /// One of the approval card's answers (`approval_keys`), held while that card is on the island.
+    Answer(&'static str),
 }
 
 enum Ev {
@@ -336,6 +339,10 @@ struct App {
     hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
     registered: Vec<(global_hotkey::hotkey::HotKey, HotkeyAction)>,
     hotkey_map: Arc<Mutex<HashMap<u32, HotkeyAction>>>,
+    /// The approval keys the last sync tried to hold (a key another app owns fails, and is not retried on every render).
+    approval_tried: Vec<&'static str>,
+    /// Polls of `/permissions` in a row that got no answer: one lost poll does not take an open card away.
+    perm_misses: u8,
     shortcut_errors: [Option<String>; 2],
     screens: Vec<Screen>,
     /// The language of the pages and the menu (the setting, with "System" resolved through macOS), and the displays that are connected.
@@ -406,6 +413,8 @@ impl App {
             hotkeys: None,
             registered: Vec::new(),
             hotkey_map: Arc::new(Mutex::new(HashMap::new())),
+            approval_tried: Vec::new(),
+            perm_misses: 0,
             shortcut_errors: [None, None],
             screens: Vec::new(),
             lang,
@@ -555,6 +564,10 @@ impl App {
                     continue;
                 }
             };
+            if approval_keys::is_reserved(&hk) {
+                errors[i] = Some("reserved for answering a permission card (Option+Y, Option+N, Option+A, Option+B)".into());
+                continue;
+            }
             if used.contains(&hk.id()) {
                 errors[i] = Some("already used by the other shortcut".into());
                 continue;
@@ -577,6 +590,38 @@ impl App {
             *m = map;
         }
         self.shortcut_errors = errors;
+        self.approval_tried.clear();
+        self.sync_approval_hotkeys();
+    }
+
+    /// Holds the shortcuts of the card on the island (`Host::approval_keys`) and releases them when the card goes. The map the event handler
+    /// reads follows `registered`.
+    fn sync_approval_hotkeys(&mut self) {
+        // a card under a full-screen app cannot be seen: the keys belong to that app then
+        let hidden = self.widget.as_ref().is_some_and(|w| w.fullscreen_hidden);
+        let want = if hidden { Vec::new() } else { self.island.approval_keys() };
+        if want == self.approval_tried {
+            return;
+        }
+        let Some(manager) = self.hotkeys.as_ref() else { return };
+        self.registered.retain(|(hk, a)| {
+            let answer = matches!(a, HotkeyAction::Answer(_));
+            if answer {
+                let _ = manager.unregister(*hk);
+            }
+            !answer
+        });
+        for &key in &want {
+            let Some(hk) = approval_keys::hotkey(key) else { continue };
+            match manager.register(hk) {
+                Ok(()) => self.registered.push((hk, HotkeyAction::Answer(key))),
+                Err(e) => wp_warn!("approval shortcut for {} could not be registered: {}", key, e),
+            }
+        }
+        self.approval_tried = want;
+        if let Ok(mut m) = self.hotkey_map.lock() {
+            *m = self.registered.iter().map(|(hk, a)| (hk.id(), *a)).collect();
+        }
     }
 
     // ── state refresh ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -712,6 +757,14 @@ impl App {
 
     fn on_permissions(&mut self, body: Option<String>) {
         self.polling_perms = false;
+        if body.is_none() {
+            self.perm_misses = self.perm_misses.saturating_add(1);
+            if self.perm_misses < 4 {
+                return;
+            }
+        } else {
+            self.perm_misses = 0;
+        }
         let list = body.as_deref().map(island_adapter::parse_pending).unwrap_or_default();
         let new = list.iter().any(|p| !self.island.pending().iter().any(|q| q.id == p.id));
         let suppress = self.settings.suppress_frontmost_notifications;
@@ -835,6 +888,7 @@ impl App {
 
     fn render(&mut self) {
         self.tracker.tick(now_ms(), self.settings.notification_secs);
+        self.sync_approval_hotkeys();
         let st = self.status();
         let platform_label = menu_model::site_label(&self.settings.preferred_platform);
         let (mut title, mut detail) = status::describe(st, &self.rt.view, platform_label);
@@ -2180,6 +2234,13 @@ impl App {
             Some(HotkeyAction::ToggleWidget) => {
                 let show = !self.settings.show_widget;
                 self.apply_settings_patch(&json!({ "showWidget": show }), target);
+            }
+            Some(HotkeyAction::Answer(key)) => {
+                if let Some(m) = self.island.approval_ipc(key) {
+                    if let Some(d) = self.island.on_ipc(&m, now_ms()) {
+                        self.answer_decision(d);
+                    }
+                }
             }
             None => {}
         }

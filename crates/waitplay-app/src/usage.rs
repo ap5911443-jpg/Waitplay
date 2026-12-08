@@ -481,6 +481,7 @@ pub fn enable_claude() -> Result<Install, String> {
 // ── cache and view ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 pub struct Paths {
+    #[cfg_attr(not(windows), allow(dead_code))] // read by the Windows rules and the tests
     pub home: PathBuf,
     /// Claude Code's configuration folder (the folder chosen in Settings, else `CLAUDE_CONFIG_DIR`, else `~/.claude`).
     pub claude_dir: PathBuf,
@@ -832,6 +833,7 @@ impl Sources {
 }
 
 /// Reads every source now and describes both agents (`refreshedAt` is the time of the call).
+#[cfg(any(windows, test))]
 pub fn load_view(p: &Paths, now: i64) -> Value {
     let mut sources = Sources::default();
     sources.poll(p, true);

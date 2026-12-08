@@ -11,7 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::cmp::Ordering;
-use waitplay_core::process_monitoring::{normalized_path_for_matching, normalized_tty_for_matching, supported_terminal_app, ProcessSnapshot};
+use waitplay_core::process_monitoring::{normalized_path_for_matching, normalized_tty_for_matching, ProcessSnapshot};
+#[cfg(any(windows, test))]
+use waitplay_core::process_monitoring::supported_terminal_app;
 use waitplay_core::session_state::{
     localized_standard_compare, AgentSession, AgentTool, JumpTarget, Millis, SessionAttachmentState, SessionOrigin, SessionPhase,
 };
@@ -57,6 +59,7 @@ pub enum SnapshotAvailability<Snapshot> {
 
 impl<Snapshot> SnapshotAvailability<Snapshot> {
     /// `.available([], appIsRunning: false)`: the app is not running, so it hosts nothing.
+    #[cfg(any(windows, test))]
     pub fn none_running() -> SnapshotAvailability<Snapshot> {
         SnapshotAvailability::Available { snapshots: Vec::new(), app_is_running: false }
     }
@@ -1248,14 +1251,17 @@ pub fn iterm_snapshot_availability() -> SnapshotAvailability<ITermSessionSnapsho
 // ── process ancestry (Windows) ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// A snapshot of the process table: pid -> (parent pid, lower-cased executable stem).
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, Default)]
 pub struct ProcessTree {
     entries: HashMap<u32, (u32, String)>,
 }
 
 /// The longest ancestor chain followed; a recycled pid can make the table loop.
+#[cfg(any(windows, test))]
 const MAX_ANCESTORS: usize = 64;
 
+#[cfg(any(windows, test))]
 impl ProcessTree {
     pub fn from_entries(entries: impl IntoIterator<Item = (u32, u32, String)>) -> ProcessTree {
         ProcessTree { entries: entries.into_iter().map(|(pid, ppid, stem)| (pid, (ppid, stem))).collect() }
@@ -1293,6 +1299,7 @@ impl ProcessTree {
 
 /// Whether an executable stem (lower case, no `.exe`) is a program that shows a terminal or hosts an agent's integrated terminal. The
 /// shells (PowerShell, cmd, WSL) are not: they run inside a host, they are not one.
+#[cfg(any(windows, test))]
 pub(crate) fn is_terminal_host_stem(stem: &str) -> bool {
     let stem = stem.trim_end_matches("-gui");
     // JetBrains and ConEmu ship `idea64`, `conemu64`
@@ -1304,6 +1311,7 @@ pub(crate) fn is_terminal_host_stem(stem: &str) -> bool {
 /// The pid pass: a session that no tab or process match attached, whose agent process is alive and runs under a live terminal / editor
 /// host process, is attached. The pid is the one the hooks reported (`session_pids`) or the one of the active process assigned to the
 /// session. Sessions that are already attached are left alone.
+#[cfg(any(windows, test))]
 pub fn attach_by_process_ancestry(
     resolutions: &mut HashMap<String, SessionResolution>,
     sessions: &[AgentSession],

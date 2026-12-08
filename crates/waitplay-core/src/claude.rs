@@ -388,8 +388,9 @@ pub fn real_task_id(response: Option<&Value>) -> Option<String> {
 
 // ───────────────────────────────────────────────────────────────── folder and branch
 
-/// `\xHH` byte escapes (some tools print non-ASCII paths that way) turned back into the UTF-8 text they stand for; anything else, and
-/// text whose escapes do not form UTF-8, is returned unchanged.
+/// `\xHH` byte escapes of non-ASCII bytes (some tools print non-ASCII paths that way) turned back into the UTF-8 text they stand for;
+/// anything else, and text whose escapes do not form UTF-8, is returned unchanged. ASCII escapes stay as they are: in `C:\build\x64`
+/// the `\x64` is a folder name, not the letter `d`.
 pub fn decode_hex_escaped(input: &str) -> String {
     let trimmed = strip_bytes_literal(input);
     if !(trimmed.contains("\\x") || trimmed.contains("\\X")) {
@@ -416,7 +417,7 @@ fn decode_escapes(input: &str) -> Option<String> {
     let (mut i, mut saw) = (0, false);
     while i < b.len() {
         if b[i] == b'\\' && i + 4 <= b.len() && matches!(b[i + 1], b'x' | b'X') {
-            if let Some(byte) = std::str::from_utf8(&b[i + 2..i + 4]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            if let Some(byte) = std::str::from_utf8(&b[i + 2..i + 4]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).filter(|byte| *byte >= 0x80) {
                 out.push(byte);
                 saw = true;
                 i += 4;
@@ -487,7 +488,8 @@ pub fn worktree_branch(cwd: &str) -> Option<String> {
     let probe = format!("{}/", path);
     for marker in WORKTREE_MARKERS {
         if let Some(at) = probe.find(marker) {
-            let rest = probe[at + marker.len()..].trim_matches('/').replace('+', "/");
+            // only the folder under the marker names the worktree: a session in its subfolder (`.../feat+x/src`) is still on `feat/x`
+            let rest = probe[at + marker.len()..].trim_matches('/').split('/').next().unwrap_or("").replace('+', "/");
             return (!rest.is_empty()).then_some(rest);
         }
     }
@@ -877,6 +879,8 @@ mod tests {
         assert_eq!(decode_hex_escaped("診療報酬"), "診療報酬");
         assert_eq!(decode_hex_escaped(r"bad \xZZ escape"), r"bad \xZZ escape");
         assert_eq!(decode_hex_escaped(r"\xff\xfe"), r"\xff\xfe", "bytes that are not UTF-8 stay as they were");
+        assert_eq!(decode_hex_escaped(r"C:\build\x64"), r"C:\build\x64", "an ASCII escape is a folder name, not a byte");
+        assert_eq!(workspace_name(r"C:\build\x64"), "x64");
         assert_eq!(workspace_name(&format!("/Users/me/Drive/{}", escaped)), "診療報酬AI研究所");
     }
 
@@ -890,6 +894,7 @@ mod tests {
         assert_eq!(workspace_name("/a/b/../c"), "c");
         assert_eq!(worktree_branch("/tmp/open-island/.claude/worktrees/feat+v8-design").as_deref(), Some("feat/v8-design"));
         assert_eq!(worktree_branch("/tmp/open-island"), None);
+        assert_eq!(worktree_branch("/tmp/open-island/.claude/worktrees/feat+v8-design/src/ui").as_deref(), Some("feat/v8-design"), "a subfolder is still the same worktree");
         assert_eq!(git_branch("/tmp/open-island/.claude/worktrees/feat+v8-design").as_deref(), Some("feat/v8-design"));
     }
 

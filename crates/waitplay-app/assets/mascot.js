@@ -117,7 +117,8 @@ ${eye(17.5, "l")}${eye(30.5, "r")}
     const awake = () => shown !== 'sleep' && shown !== 'completed';
 
     function clear() { timers.forEach(clearTimeout); timers = []; svg.classList.remove('bl', 'typing', 'puff'); }
-    function later(ms, fn) { const t = setTimeout(() => { timers = timers.filter(x => x !== t); if (visible()) fn(); }, ms); timers.push(t); }
+    // while the companion is hidden (the other of the two widget layouts, a hidden tab) a due step waits a moment and tries again, so the idle loops are not lost for good
+    function later(ms, fn) { const t = setTimeout(() => { timers = timers.filter(x => x !== t); if (visible()) fn(); else later(1500, fn); }, ms); timers.push(t); }
     function look(x, y) { svg.style.setProperty('--px', (x * 1.7).toFixed(2) + 'px'); svg.style.setProperty('--py', (y * 1.5).toFixed(2) + 'px'); }
 
     function blink() {

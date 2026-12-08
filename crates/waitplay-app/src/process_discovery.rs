@@ -210,6 +210,7 @@ pub fn parse_ps(output: &str) -> Vec<RunningProcess> {
 
 /// One Windows process turned into the shape the rules read. `exe` is the image path (the file name when the path could not be
 /// read), `command_line` the raw command line (empty when it was not read).
+#[cfg(any(windows, test))]
 pub fn running_process_from_windows(pid: u32, parent_pid: u32, exe: &str, command_line: &str) -> RunningProcess {
     let image = exe.replace('\\', "/");
     let (_, rest) = split_command_line_program(command_line);
@@ -237,6 +238,7 @@ pub fn running_process_from_windows(pid: u32, parent_pid: u32, exe: &str, comman
 }
 
 /// Splits a Windows command line into its program token (quotes removed) and the rest.
+#[cfg(any(windows, test))]
 fn split_command_line_program(command_line: &str) -> (String, String) {
     let line = command_line.trim_start();
     if let Some(stripped) = line.strip_prefix('"') {
@@ -253,6 +255,7 @@ fn split_command_line_program(command_line: &str) -> (String, String) {
 
 /// A runtime (`node`, `bun`, `deno`) that runs an agent's package is that agent: Windows installs the agents as npm packages started
 /// through a `.cmd` shim, so the process that exists is `node cli.js`. The package manager's own commands are not agents.
+#[cfg(any(windows, test))]
 fn windows_runtime_alias(executable: &str, command: &str) -> Option<&'static str> {
     if !matches!(last_path_component(executable), "node" | "bun" | "deno") {
         return None;
@@ -273,6 +276,7 @@ fn windows_runtime_alias(executable: &str, command: &str) -> Option<&'static str
 }
 
 /// A package manager's own command (`npm install -g @anthropic-ai/claude-code`) mentions an agent without being one.
+#[cfg(any(windows, test))]
 fn is_package_command(lowered_command: &str) -> bool {
     lowered_command.split_whitespace().any(|t| {
         matches!(t, "install" | "i" | "add" | "update" | "upgrade" | "uninstall" | "remove" | "view" | "info" | "publish" | "pack" | "dlx")

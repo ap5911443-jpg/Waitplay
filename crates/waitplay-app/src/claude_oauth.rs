@@ -63,6 +63,7 @@ impl std::fmt::Debug for Credentials {
 }
 
 impl Credentials {
+    #[cfg(any(windows, test))]
     pub fn new(access_token: &str, expires_at: Option<i64>, subscription: Option<&str>) -> Credentials {
         Credentials { access_token: access_token.to_string(), expires_at, subscription: subscription.map(str::to_string) }
     }

@@ -13,33 +13,12 @@ use std::time::Duration;
 pub const SESSION: &str = "opencode-session";
 const POLL_MS: u64 = 75;
 const SETTLE_MS: i64 = 1200;
-const DEFAULT_MODEL: &str = "GLM 5.3 Flash";
-
+/// The model as OpenCode reported it, without the provider prefix; empty while it has not said. Nothing is invented.
 pub fn format_model_name(raw: &Value) -> String {
     if !truthy(raw) {
-        return DEFAULT_MODEL.to_string();
+        return String::new();
     }
-    let s = js_string(raw);
-    let lower = s.to_lowercase();
-    if lower.contains("glm-5.3") || lower.contains("glm") {
-        return "GLM 5.3 Flash".into();
-    }
-    if lower.contains("muse-spark") || lower.contains("spark") {
-        return "Muse Spark 1.3".into();
-    }
-    if lower.contains("mimo") {
-        return "Mimo v2.6 Flash".into();
-    }
-    if lower.contains("claude-3-7-sonnet") || lower.contains("sonnet") {
-        return "Claude 3.7 Sonnet".into();
-    }
-    if lower.contains("deepseek-r1") || lower.contains("deepseek") {
-        return "DeepSeek R1".into();
-    }
-    if lower.contains("gpt-4o") {
-        return "GPT-4o".into();
-    }
-    crate::cline::last_segment(&s)
+    crate::cline::last_segment(&js_string(raw))
 }
 
 /// A user message that OpenCode generated itself (compaction, "continue" nudges) rather than a person typing.
@@ -66,7 +45,7 @@ pub struct OpencodeState {
 
 impl Default for OpencodeState {
     fn default() -> Self {
-        OpencodeState { is_working: false, finish_at: None, current_model: DEFAULT_MODEL.into() }
+        OpencodeState { is_working: false, finish_at: None, current_model: String::new() }
     }
 }
 
@@ -380,11 +359,10 @@ mod tests {
 
     #[test]
     fn model_names() {
-        assert_eq!(format_model_name(&json!("glm-5.3-flash-free")), "GLM 5.3 Flash");
-        assert_eq!(format_model_name(&json!("anthropic/claude-3-7-sonnet")), "Claude 3.7 Sonnet");
-        assert_eq!(format_model_name(&json!("deepseek-chat")), "DeepSeek R1");
+        assert_eq!(format_model_name(&json!("glm-5.3-flash-free")), "glm-5.3-flash-free");
+        assert_eq!(format_model_name(&json!("anthropic/claude-3-7-sonnet")), "claude-3-7-sonnet");
         assert_eq!(format_model_name(&json!("acme/foo")), "foo");
-        assert_eq!(format_model_name(&json!(null)), "GLM 5.3 Flash");
+        assert_eq!(format_model_name(&json!(null)), "");
     }
 
     #[test]
@@ -404,7 +382,7 @@ mod tests {
         let mut s = OpencodeState::default();
         s.on_message(&json!({"role": "user", "model": {"modelID": "claude-sonnet-4"}}), 5555, false, &mut env);
         assert_eq!(env.events(), ["task_started"]);
-        assert_eq!(env.data(0), json!({"model": "Claude 3.7 Sonnet", "promptTime": 5555}));
+        assert_eq!(env.data(0), json!({"model": "claude-sonnet-4", "promptTime": 5555}));
         assert_eq!(env.pops.len(), 1);
         assert!(s.is_working);
 
@@ -417,7 +395,7 @@ mod tests {
         s.on_part(&json!({"type": "tool", "tool": "bash"}), &mut env);
         s.on_part(&json!({"type": "step-finish", "reason": "tool-calls"}), &mut env);
         assert_eq!(env.events(), ["task_started", "task_started", "task_running", "task_running", "task_running"]);
-        assert_eq!(env.data(3), json!({"tool": "bash", "model": "Claude 3.7 Sonnet"}));
+        assert_eq!(env.data(3), json!({"tool": "bash", "model": "claude-sonnet-4"}));
 
         s.on_part(&json!({"type": "step-finish", "reason": "stop"}), &mut env);
         assert_eq!(s.deadline(), Some(env.now + 1200));
@@ -491,7 +469,7 @@ mod tests {
         w.poll(&mut env);
         // m1 is a human prompt, m2 synthetic (turn is working so it re-asserts running), then the parts
         assert_eq!(env.events(), ["task_started", "task_running", "task_running"]);
-        assert_eq!(env.data(0)["model"], "GPT-4o");
+        assert_eq!(env.data(0)["model"], "gpt-4o");
         w.poll(&mut env);
         assert_eq!(env.events().len(), 3);
         drop(w);

@@ -26,7 +26,6 @@ use waitplay_core::{paths, process, protocol::now_ms, signals, state};
 pub const AGENT: &str = "codex";
 /// The one session of the older hooks (`notify`, the simulated turn), which know no thread.
 pub const SESSION: &str = "codex-session";
-const DEFAULT_MODEL: &str = "Codex";
 
 // ── codex-notify ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 

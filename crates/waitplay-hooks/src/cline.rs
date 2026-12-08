@@ -12,33 +12,13 @@ use waitplay_core::paths;
 pub const SESSION: &str = "cline-session";
 const POLL_MS: u64 = 75;
 const SETTLE_MS: i64 = 800;
-const DEFAULT_MODEL: &str = "Claude 3.7 Sonnet";
-
+/// The model as the agent reported it, without the provider prefix; empty while the agent has not said (the bridge keeps what it knew).
+/// Nothing is invented: a stand-in name on every session would be shown as the model that runs.
 pub fn format_model_name(raw: &Value) -> String {
     if !truthy(raw) {
-        return DEFAULT_MODEL.to_string();
+        return String::new();
     }
-    let s = js_string(raw);
-    let lower = s.to_lowercase();
-    if lower.contains("claude-sonnet") || lower.contains("sonnet") {
-        return "Claude 3.7 Sonnet".into();
-    }
-    if lower.contains("gpt-5.6") || lower.contains("luna") {
-        return "GPT-5.6 Luna".into();
-    }
-    if lower.contains("gemini-4") || lower.contains("argon") {
-        return "Gemini 4 Argon".into();
-    }
-    if lower.contains("gpt-4o") {
-        return "GPT-4o".into();
-    }
-    if lower.contains("o3") {
-        return "o3-mini".into();
-    }
-    if lower.contains("best-coding") {
-        return "Best Coding".into();
-    }
-    last_segment(&s)
+    last_segment(&js_string(raw))
 }
 
 /// `String(raw).split('/').pop() || raw`
@@ -76,7 +56,7 @@ pub struct ClineState {
 
 impl Default for ClineState {
     fn default() -> Self {
-        ClineState { is_working: false, finish_at: None, current_model: DEFAULT_MODEL.into(), has_popped: false }
+        ClineState { is_working: false, finish_at: None, current_model: String::new(), has_popped: false }
     }
 }
 
@@ -338,13 +318,12 @@ mod tests {
 
     #[test]
     fn model_names() {
-        assert_eq!(format_model_name(&json!("anthropic/claude-sonnet-4")), "Claude 3.7 Sonnet");
-        assert_eq!(format_model_name(&json!("openai/gpt-4o-mini")), "GPT-4o");
-        assert_eq!(format_model_name(&json!("deepseek/o3")), "o3-mini");
+        assert_eq!(format_model_name(&json!("anthropic/claude-sonnet-5")), "claude-sonnet-5");
+        assert_eq!(format_model_name(&json!("openai/gpt-4o-mini")), "gpt-4o-mini");
         assert_eq!(format_model_name(&json!("acme/some-model")), "some-model");
         assert_eq!(format_model_name(&json!("acme/")), "acme/");
-        assert_eq!(format_model_name(&json!(null)), "Claude 3.7 Sonnet");
-        assert_eq!(format_model_name(&json!("")), "Claude 3.7 Sonnet");
+        assert_eq!(format_model_name(&json!(null)), "", "an unknown model is not given a name");
+        assert_eq!(format_model_name(&json!("")), "");
     }
 
     #[test]
@@ -366,9 +345,9 @@ mod tests {
         ];
         s.on_messages(&msgs, 0, &mut env);
         assert_eq!(env.events(), ["task_started", "task_running", "task_running"]);
-        assert_eq!(env.data(0), json!({"model": "Claude 3.7 Sonnet", "prompt": "Refactor the parser"}));
-        assert_eq!(env.data(1), json!({"tool": "read_file", "model": "Claude 3.7 Sonnet"}));
-        assert_eq!(env.data(2), json!({"model": "Claude 3.7 Sonnet"}));
+        assert_eq!(env.data(0), json!({"model": "", "prompt": "Refactor the parser"}));
+        assert_eq!(env.data(1), json!({"tool": "read_file", "model": ""}));
+        assert_eq!(env.data(2), json!({"model": ""}));
         assert_eq!(env.pops.len(), 1);
         assert_eq!(s.deadline(), Some(env.now + 800));
 

@@ -7,7 +7,7 @@
 //! shown, and the widget page only draws it. Times are milliseconds since the epoch and are passed in, so every rule is unit tested.
 
 use crate::claude::{decode_hex_escaped, worktree_branch};
-use crate::island_prefs::{Appearance, CenterLabel, RightSlot, SessionGroup, SessionSort, StaleThreshold};
+use crate::island_prefs::{Appearance, CenterLabel, RightSlot, SessionGroup, SessionSort};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -431,6 +431,8 @@ pub struct IslandSession {
     pub can_reply: bool,
     pub last_error: Option<String>,
     pub permission_mode: Option<String>,
+    /// The model the agent says it runs (`claude-opus-4`), shown as a chip on the row; `None` while the agent has not said.
+    pub model: Option<String>,
 }
 
 fn trimmed(s: &str) -> &str {
@@ -1646,6 +1648,7 @@ pub fn row_json(s: &IslandSession, now: i64, app: &Appearance, actionable: bool,
         "taskCounts": [done, prog, pend],
         "detail": detail, "canReply": can_reply, "recipient": tool.reply_recipient(), "identity": s.card_identity(),
         "mode": s.permission_mode, "branch": s.worktree_branch(), "project": project, "suffix": Value::Null,
+        "model": s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()),
     })
 }
 
@@ -1688,6 +1691,7 @@ pub fn short_session_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::island_prefs::StaleThreshold;
 
     const T0: i64 = 10_000_000;
 

@@ -16,7 +16,7 @@ pub struct Ide {
 pub const CURSOR: Ide = Ide {
     agent: "cursor",
     session: "cursor-session",
-    default_model: "Claude 3.7 Sonnet",
+    default_model: "",
     default_task: "Cursor Composer generation",
     default_tool: "Edit",
 };
@@ -24,7 +24,7 @@ pub const CURSOR: Ide = Ide {
 pub const ANTIGRAVITY: Ide = Ide {
     agent: "antigravity",
     session: "antigravity-session",
-    default_model: "Gemini 3.8 Flash",
+    default_model: "",
     default_task: "Antigravity IDE task",
     default_tool: "Task",
 };
@@ -87,8 +87,8 @@ mod tests {
     fn cursor_start_defaults_and_overrides() {
         let p = plan(&CURSOR, "start", "", "", 7).unwrap();
         assert_eq!(p.event, "task_started");
-        assert_eq!(p.model, "Claude 3.7 Sonnet");
-        assert_eq!(Value::Object(p.data.unwrap()), json!({"model": "Claude 3.7 Sonnet", "task": "Cursor Composer generation", "promptTime": 7}));
+        assert_eq!(p.model, "");
+        assert_eq!(Value::Object(p.data.unwrap()), json!({"model": "", "task": "Cursor Composer generation", "promptTime": 7}));
         let p = plan(&CURSOR, "start", "gpt-5", "Refactor", 7).unwrap();
         assert_eq!(p.model, "gpt-5");
         assert_eq!(Value::Object(p.data.unwrap()), json!({"model": "gpt-5", "task": "Refactor", "promptTime": 7}));
@@ -97,11 +97,11 @@ mod tests {
     #[test]
     fn antigravity_defaults() {
         let p = plan(&ANTIGRAVITY, "start", "", "", 1).unwrap();
-        assert_eq!(p.model, "Gemini 3.8 Flash");
+        assert_eq!(p.model, "");
         assert_eq!(p.data.unwrap()["task"], "Antigravity IDE task");
         let p = plan(&ANTIGRAVITY, "tool", "", "", 1).unwrap();
         assert_eq!(Value::Object(p.data.unwrap()), json!({"tool": "Task"}));
-        assert_eq!(p.model, "Gemini 3.8 Flash");
+        assert_eq!(p.model, "");
     }
 
     #[test]

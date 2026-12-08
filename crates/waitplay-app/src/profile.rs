@@ -148,7 +148,7 @@ fn legacy_dir() -> PathBuf {
 
 /// Holds the cross-process migration lock: two companions starting together must not both migrate (the loser would end up
 /// with an empty profile).
-struct MigrationGate(Option<File>);
+struct MigrationGate(#[allow(dead_code)] Option<File>); // the lock lives as long as the file is open: nothing reads it
 
 impl MigrationGate {
     fn acquire() -> MigrationGate {

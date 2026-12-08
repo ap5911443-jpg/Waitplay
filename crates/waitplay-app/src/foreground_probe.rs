@@ -8,9 +8,13 @@
 //! agent (the foreground process is the agent's process or one of its ancestors) or, for a terminal / editor host, when the window title
 //! carries the session's pane title or workspace name.
 
+#[cfg(any(windows, test))]
 use crate::terminal_probe::{is_terminal_host_stem, ProcessTree};
+#[cfg(any(windows, test))]
 use waitplay_core::process_monitoring::supported_terminal_app;
-use waitplay_core::session_state::{AgentSession, JumpTarget};
+#[cfg(any(windows, test))]
+use waitplay_core::session_state::AgentSession;
+use waitplay_core::session_state::JumpTarget;
 
 const FIELD_SEPARATOR: char = '\u{1f}';
 
@@ -44,11 +48,12 @@ impl ForegroundTerminalSessionProbe {
         )
     }
 
+    #[cfg(any(windows, test))]
     pub fn matches_session(&self, session: &AgentSession) -> bool {
         self.matches_jump_target(session.jump_target.as_ref())
     }
 
-    pub fn matches_jump_target(&self, jump_target: Option<&JumpTarget>) -> bool {
+        pub fn matches_jump_target(&self, jump_target: Option<&JumpTarget>) -> bool {
         let Some(jump_target) = jump_target else {
             return false;
         };
@@ -156,6 +161,7 @@ fn normalized_tty(value: Option<&str>) -> Option<String> {
 // ── Windows: the foreground window and its process ancestry ────────────────────────────────────────────────────────────────────
 
 /// The window in front: its process and its title.
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForegroundWindow {
     pub pid: u32,
@@ -165,6 +171,7 @@ pub struct ForegroundWindow {
 /// Whether the foreground window is the session's place. `agent_pid` is the agent's process when known: the window matches when its
 /// process is the agent itself, or a terminal / editor host above the agent in the process tree. Without that, a terminal / editor host
 /// window matches when its title carries the target's pane title or workspace name (and the target's terminal app is not another one).
+#[cfg(any(windows, test))]
 pub fn foreground_window_matches(target: Option<&JumpTarget>, agent_pid: Option<u32>, foreground: &ForegroundWindow, tree: &ProcessTree) -> bool {
     if foreground.pid == 0 {
         return false;
@@ -247,6 +254,7 @@ fn live_matches(target: Option<&JumpTarget>, agent_pid: Option<u32>) -> bool {
 }
 
 /// `matches(jumpTarget:)` against the live foreground.
+#[cfg(any(windows, test))]
 pub fn matches_jump_target(target: Option<&JumpTarget>) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -270,6 +278,8 @@ pub fn matches_jump_target(target: Option<&JumpTarget>) -> bool {
 pub struct Candidate<'a> {
     pub id: &'a str,
     pub target: Option<&'a JumpTarget>,
+    /// The agent's process; only the Windows foreground check reads it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub pid: u32,
     pub window_in_front: bool,
 }
