@@ -98,6 +98,10 @@ sw_vers 2>/dev/null | sed 's/^/   /'
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 echo "== scenario 1: defaults"
+# an installed Vibe Play keeps the bridge port; the checks below would then talk to it (other token) and trip its auth rate limit
+if nc -z 127.0.0.1 3150 2>/dev/null; then
+  echo "FAIL: port 3150 is already in use (quit any running Vibe Play first: lsof -nP -iTCP:3150 -sTCP:LISTEN)"; exit 1
+fi
 new_env
 WAITPLAY_TEST_EXPAND_WIDGET=1 "$APP_BIN" >"$OUT/app.stdout" 2>&1 &
 APP_PID=$!

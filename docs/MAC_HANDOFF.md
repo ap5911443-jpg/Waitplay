@@ -224,6 +224,18 @@ Everything here shares `admin.rs`, `remote_admin.rs`, `remote_setup.rs` with Win
 | H7 | AI Agents -> Phone notifications: switch on | The bridge listens on the LAN (macOS may show "accept incoming connections" for `waitplay-bridge`; allow it); the pane shows the address(es) and a 4-digit code; a phone on the same Wi-Fi opens the address, pairs, and gets approval / question / completion cards that it can answer | `waitplay-bridge::watch`; Open Island advertised it with Bonjour, Vibe Play shows the address instead |
 | H8 | Usage -> Claude Code -> Disconnect (when Vibe Play's status line is the one in use) | The `statusLine` entry in `~/.claude/settings.json` is removed; a status line of your own is never touched | `usage::disable_claude` |
 
+### Last verified (2026-12-08, Apple Silicon, macOS 27.2.1, commit fb9ab69 + fixes)
+
+| Check | Result | Notes |
+|---|---|---|
+| `cargo test --workspace` | Pass (1464) | Two tests were Windows-only in their expectations and were fixed: the Cursor hook command is POSIX-quoted on macOS (`cursor.rs`), and the site now links the privacy policy as `/privacy`, which renders `docs/PRIVACY.md` (`repo_hygiene.rs`) |
+| `cargo build --release --workspace` both targets, `build_app.sh` | Pass | `VibePlay-0.2.0-arm64.dmg` and `VibePlay-0.2.0-x86_64.dmg`, ad-hoc signed; `lipo -archs` matches each target |
+| Shipped binary has no test switch | Pass | `strings waitplay \| grep WAITPLAY_TEST_` is empty for both targets |
+| `smoke.sh` (arm64, test-hooks build) | Pass (25 ok, 0 FAIL) | Screenshots are skipped when the terminal lacks Screen Recording. An installed Vibe Play holding port 3150 made the session checks fail (its bridge has another token and rate-limits failed auth); `smoke.sh` now stops with a clear message in that case |
+| Section 5: rename, smoke bypass, macOS < 14 note, corner drag, fullscreen hiding | Present in code | Confirmed in the source; the interactive rows (E-K1, E1–E3, E6, E11) still need a person at the Mac |
+| Section 5: Permissions step in the guide | Not needed | The app asks for no privacy permission (`mac/permissions.rs`); the Option+Y/N/A/B keys use Carbon global hot keys, which need no Accessibility access. The Permissions pane explains this |
+| A, B, C, D, E (interactive), F, G clean-account install, H | Not run | Need a throwaway Google account, a second macOS user and hands-on checks |
+
 ## 5. Work left to complete (do these, then re-run section 4)
 
 1. **Fix the macOS smoke test / CI (it will break).** `packaging/macos/smoke.sh` starts the app and expects a prompt to open the
