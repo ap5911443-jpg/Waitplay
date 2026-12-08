@@ -305,7 +305,9 @@ mod tests {
         let root = object(&std::fs::read(&hooks_path).unwrap());
         assert_eq!(root["hooks"].as_object().unwrap().len(), 6);
         let shell_command = root["hooks"]["beforeShellExecution"][0]["command"].as_str().unwrap();
-        assert!(shell_command.ends_with("waitplay-hook.exe cursor"), "{}", shell_command);
+        // the platform's own quoting (POSIX single quotes on macOS/Linux, none for a plain Windows path)
+        assert_eq!(shell_command, hook_command_text("cursor", &exe).unwrap());
+        assert!(shell_command.ends_with(" cursor") && shell_command.contains("waitplay-hook.exe"), "{}", shell_command);
 
         remove("cursor", &home).unwrap();
         assert_eq!(state("cursor", &home, &exe), State::NotConfigured);
