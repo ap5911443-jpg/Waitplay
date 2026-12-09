@@ -108,6 +108,8 @@ impl AccountUi {
         let builder = configure(base)
             .with_html(HTML)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_navigation_handler(|url| crate::pages::stays_on_app_page(&url))
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| notify(req.into_body()));
         let webview = builder.build(&window).map_err(|e| format!("webview: {e}"))?;
         center(&window);

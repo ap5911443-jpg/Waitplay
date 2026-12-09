@@ -62,7 +62,10 @@ pub const PAIRING_CODE_EXPIRY: Duration = Duration::from_secs(120);
 /// Wrong codes tolerated within [`WRONG_ATTEMPT_WINDOW`]; the next one regenerates the code and locks pairing.
 pub const MAX_WRONG_ATTEMPTS: u32 = 5;
 pub const WRONG_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+/// The first lockout; each one in a row doubles it (30 s, 1 min, 2 min ... up to about an hour).
 pub const PAIRING_LOCKOUT: Duration = Duration::from_secs(30);
+/// An hour without a lockout and the escalation starts over.
+const LOCKOUT_FORGOTTEN: Duration = Duration::from_secs(3600);
 /// Paired phones kept; pairing a further one forgets the oldest.
 pub const MAX_PAIRED_TOKENS: usize = 16;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -236,11 +239,15 @@ pub struct PairingState {
     wrong_attempts: u32,
     window_started: Instant,
     locked_until: Option<Instant>,
+    /// Lockouts in a row (reset by a pairing, or by an hour without one): each doubles the next lock, so a guesser that waits it out
+    /// gets a handful of tries per hour, not per minute.
+    lockouts: u32,
+    last_lockout: Option<Instant>,
 }
 
 impl PairingState {
     pub fn new(now: Instant) -> PairingState {
-        PairingState { code: random_code(), generated_at: now, tokens: Vec::new(), wrong_attempts: 0, window_started: now, locked_until: None }
+        PairingState { code: random_code(), generated_at: now, tokens: Vec::new(), wrong_attempts: 0, window_started: now, locked_until: None, lockouts: 0, last_lockout: None }
     }
 
     /// A state with a known code (tests).
@@ -326,7 +333,12 @@ impl PairingState {
             if self.wrong_attempts >= MAX_WRONG_ATTEMPTS {
                 self.new_code(now);
                 self.wrong_attempts = 0;
-                self.locked_until = Some(now + PAIRING_LOCKOUT);
+                if self.last_lockout.is_some_and(|t| now.saturating_duration_since(t) > LOCKOUT_FORGOTTEN) {
+                    self.lockouts = 0;
+                }
+                self.lockouts = (self.lockouts + 1).min(8);
+                self.last_lockout = Some(now);
+                self.locked_until = Some(now + PAIRING_LOCKOUT * 2u32.pow(self.lockouts - 1));
             }
             return PairOutcome::WrongCode;
         }
@@ -337,6 +349,7 @@ impl PairingState {
         self.tokens.push(token.clone());
         self.new_code(now);
         self.wrong_attempts = 0;
+        self.lockouts = 0;
         PairOutcome::Paired(token)
     }
 }
@@ -894,7 +907,27 @@ async fn read_body(headers: &hyper::HeaderMap, body: Incoming) -> Result<Bytes, 
     }
 }
 
+/// Every request must be addressed to the relay as an IP address or a `.local` name, and a browser's `Origin` must be the relay's own:
+/// a web page that reaches the relay through DNS rebinding sends its own domain name as `Host`, and any other page sends a foreign
+/// `Origin`, so neither can run the pairing guesses from the user's browser. The phone app sends neither case.
+fn addressed_properly(headers: &hyper::HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else { return false };
+    let name = if let Some(rest) = host.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host.rsplit_once(':').map_or(host, |(n, p)| if p.chars().all(|c| c.is_ascii_digit()) { n } else { host }) };
+    let local_name = name.to_ascii_lowercase();
+    let ok = name.parse::<std::net::IpAddr>().is_ok() || local_name == "localhost" || local_name.ends_with(".local");
+    if !ok {
+        return false;
+    }
+    match headers.get(header::ORIGIN) {
+        None => true,
+        Some(o) => o.to_str().is_ok_and(|o| o.strip_prefix("http://").is_some_and(|authority| authority.eq_ignore_ascii_case(host))),
+    }
+}
+
 async fn handle(svc: Arc<WatchService>, streaming: Arc<AtomicBool>, req: Request<Incoming>) -> Resp {
+    if !addressed_properly(req.headers()) {
+        return error_resp(421, "misdirected request");
+    }
     let (parts, body) = req.into_parts();
     match (&parts.method, parts.uri.path()) {
         (&Method::GET, "/") => page_resp(),
@@ -1613,12 +1646,61 @@ mod tests {
 
     fn post(path: &str, token: Option<&str>, body: &str) -> String {
         let auth = token.map(|t| format!("Authorization: Bearer {}\r\n", t)).unwrap_or_default();
-        format!("POST {} HTTP/1.1\r\nHost: x\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", path, auth, body.len(), body)
+        format!("POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", path, auth, body.len(), body)
     }
 
     fn get(path: &str, token: Option<&str>) -> String {
         let auth = token.map(|t| format!("Authorization: Bearer {}\r\n", t)).unwrap_or_default();
-        format!("GET {} HTTP/1.1\r\nHost: x\r\n{}\r\n", path, auth)
+        format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}\r\n", path, auth)
+    }
+
+    fn headers(host: &str, origin: Option<&str>) -> hyper::HeaderMap {
+        let mut h = hyper::HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        if let Some(o) = origin {
+            h.insert(header::ORIGIN, HeaderValue::from_str(o).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn the_relay_answers_only_requests_addressed_to_an_ip_or_a_local_name() {
+        for ok in ["127.0.0.1:3151", "192.168.1.20:3151", "[::1]:3151", "My-Mac.local:3151", "localhost:3151"] {
+            assert!(addressed_properly(&headers(ok, None)), "{ok}");
+        }
+        // a page that reached the relay through DNS rebinding names its own domain
+        for bad in ["evil.example.com:3151", "evil.example.com", "192.168.1.20.evil.example:3151"] {
+            assert!(!addressed_properly(&headers(bad, None)), "{bad}");
+        }
+        // a browser's Origin must be the relay's own; a foreign page's is not
+        assert!(addressed_properly(&headers("192.168.1.20:3151", Some("http://192.168.1.20:3151"))));
+        assert!(!addressed_properly(&headers("192.168.1.20:3151", Some("https://evil.example"))));
+        assert!(!addressed_properly(&hyper::HeaderMap::new()), "no Host header");
+    }
+
+    #[test]
+    fn each_lockout_in_a_row_doubles_and_a_pairing_starts_over() {
+        let t0 = Instant::now();
+        let mut s = PairingState::with_code("1234", t0);
+        let mut now = t0;
+        let mut locks = Vec::new();
+        for _ in 0..3 {
+            for _ in 0..MAX_WRONG_ATTEMPTS {
+                s.pair("xxxx", now);
+            }
+            let secs = s.locked_until.expect("locked after the wrong attempts").saturating_duration_since(now).as_secs();
+            locks.push(secs);
+            now += Duration::from_secs(secs + 1);
+        }
+        assert_eq!(locks, vec![30, 60, 120]);
+        let stale = s.code.clone();
+        assert!(matches!(s.pair(&stale, now), PairOutcome::Expired), "the code of two minutes ago is gone");
+        let code = s.code.clone();
+        assert!(matches!(s.pair(&code, now), PairOutcome::Paired(_)));
+        for _ in 0..MAX_WRONG_ATTEMPTS {
+            s.pair("xxxx", now);
+        }
+        assert_eq!(s.locked_until.unwrap().saturating_duration_since(now).as_secs(), 30, "a pairing resets the escalation");
     }
 
     async fn read_until(stream: &mut TcpStream, buf: &mut Vec<u8>, needle: &str) {

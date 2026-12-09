@@ -28,9 +28,31 @@ pub fn find_token() -> String {
     }
 }
 
+/// What the bridge answers to `GET /health` with `x-bridge-nonce: <nonce>`: a hash only the holder of `token` can make. A client checks it
+/// before it sends the token anywhere, so a program that got to the bridge's port first learns nothing and cannot answer a permission
+/// request as if it were the bridge.
+pub fn proof(token: &str, nonce: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"vibeplay-bridge-proof\0");
+    h.update(token.as_bytes());
+    h.update(b"\0");
+    h.update(nonce.as_bytes());
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proof_needs_the_token_and_the_nonce() {
+        let p = proof("tok", "nonce-0001");
+        assert_eq!(p.len(), 64);
+        assert_eq!(p, proof("tok", "nonce-0001"));
+        assert_ne!(p, proof("tok2", "nonce-0001"));
+        assert_ne!(p, proof("tok", "nonce-0002"));
+    }
 
     #[test]
     fn the_token_comes_from_the_signal_directory_only() {

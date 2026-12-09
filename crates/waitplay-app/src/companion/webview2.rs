@@ -71,8 +71,8 @@ mod imp {
     pub fn tune(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
         use wry::WebViewBuilderExtWindows;
         builder.with_additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter \
-             --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-breakpad --no-pings",
+            "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter \
+             --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-breakpad --no-pings",
         )
     }
 }

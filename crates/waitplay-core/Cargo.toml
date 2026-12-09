@@ -11,6 +11,8 @@ serde_json.workspace = true
 ureq.workspace = true
 # the persistent remote token (`remote`); the bridge uses the same crate for its own token
 getrandom = "0.3"
+# the bridge proves it holds the token without sending it (`token::proof`)
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

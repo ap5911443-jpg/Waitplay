@@ -731,14 +731,18 @@ impl JumpService {
     /// A host app named by the hook's process-ancestry fallback rather than a terminal we integrate with.
     fn unrecognized_host_app_name(&self, preferred_name: &str) -> Option<String> {
         let normalized = normalize_terminal_app_name(preferred_name);
+        let name = preferred_name.trim();
+        // a name from a hook is only ever an application's name: not a path to a bundle or a script, not an option for `open`
         if normalized.is_empty()
             || normalized == "unknown"
             || normalized == "zellij"
+            || name.starts_with('-')
+            || name.contains(['/', '\\', ':', '\n', '\r', '\0'])
             || KNOWN_APPS.iter().any(|d| d.display_name.to_lowercase() == normalized || d.aliases.contains(&normalized.as_str()))
         {
             return None;
         }
-        Some(preferred_name.trim().to_string())
+        Some(name.to_string())
     }
 
     fn is_installed(&self, descriptor: &TerminalAppDescriptor) -> bool {

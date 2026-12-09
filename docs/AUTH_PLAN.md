@@ -51,7 +51,7 @@ Local features never import the auth crate: it is optional at runtime and at com
 
 Why loopback and not `waitplay://`: identical on Windows and macOS, needs no registry/plist change, works for unsigned builds, and
 the redirect target is not claimable by another app (a custom scheme can be registered by anything). To verify at implementation:
-the Supabase allow-list pattern `http://127.0.0.1:*/auth/callback/*` (Supabase documents `*` as "any sequence of non-separator
+the Supabase allow-list pattern these ten exact URLs, one per line (no `*` in the host or port): `http://127.0.0.1:53681/auth/callback/*` through `http://127.0.0.1:53690/auth/callback/*` (Supabase documents `*` as "any sequence of non-separator
 characters", and `.` and `/` are the separators, so a port should match). If the dashboard rejects it, the fallback is a fixed port.
 
 **Email + password.** `POST /auth/v1/signup`, `POST /auth/v1/token?grant_type=password`. Email verification is required
@@ -186,7 +186,7 @@ Dashboard work (I will provide exact click paths and the SQL in `docs/AUTH_SETUP
    messages per hour, which is fine for development but **not** for real users' OTP codes.
 2. **Authentication > Providers > Email**: enable; "Confirm email" ON; set email OTP length 6.
 3. **Authentication > Email Templates**: I will give you templates that show `{{ .Token }}` (the 6-digit code).
-4. **Authentication > URL Configuration**: Site URL = your website; add Redirect URL `http://127.0.0.1:*/auth/callback/*`.
+4. **Authentication > URL Configuration**: Site URL = your website; add Redirect URL these ten exact URLs, one per line (no `*` in the host or port): `http://127.0.0.1:53681/auth/callback/*` through `http://127.0.0.1:53690/auth/callback/*`.
 5. **Authentication > Providers > Google** (needs a Google Cloud project): OAuth consent screen (app name, support email, privacy
    policy URL; scopes `openid email profile` only), then a **Web application** OAuth client with the authorized redirect URI shown in
    the Supabase Google provider page (`https://<ref>.supabase.co/auth/v1/callback`); paste the client ID and secret **into Supabase**.

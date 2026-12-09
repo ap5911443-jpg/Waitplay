@@ -199,7 +199,7 @@ pub fn host_of(target: &str) -> &str {
 /// `ssh -R` command line that forwards the remote port to this machine's bridge.
 pub fn ssh_command(target: &str, remote_port: u16, local_port: u16) -> String {
     format!(
-        "ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R {}:127.0.0.1:{} {}",
+        "ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:{}:127.0.0.1:{} {}",
         remote_port, local_port, target
     )
 }
@@ -492,7 +492,7 @@ mod tests {
     fn the_ssh_texts_carry_both_ports() {
         let cmd = ssh_command("me@box", 31350, 3150);
         assert!(cmd.starts_with("ssh ") && cmd.ends_with(" me@box"));
-        assert!(cmd.contains("-R 31350:127.0.0.1:3150"));
+        assert!(cmd.contains("-R 127.0.0.1:31350:127.0.0.1:3150"));
         assert!(cmd.contains("ExitOnForwardFailure=yes") && cmd.contains("ServerAliveInterval=30"));
         let snippet = ssh_config_snippet("box", 31350, 3150);
         assert_eq!(snippet.lines().next(), Some("Host box"));

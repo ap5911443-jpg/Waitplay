@@ -62,8 +62,21 @@ fn drain(mut stream: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
 
 /// Starts `program` with `args` and waits for it, at most `timeout`. `None` when it cannot be started at all.
 pub fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Duration) -> Option<Outcome> {
+    run_with(program, args, timeout, None)
+}
+
+/// [`run`] in the folder `dir`. For a program that reads project settings from its working directory (a coding agent's CLI would run the
+/// hooks of whatever repository the app happened to be started in): give it a folder of ours.
+pub fn run_in<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Duration, dir: &std::path::Path) -> Option<Outcome> {
+    run_with(program, args, timeout, Some(dir))
+}
+
+fn run_with<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Duration, dir: Option<&std::path::Path>) -> Option<Outcome> {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -100,7 +113,15 @@ pub fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Dur
 /// The trimmed standard output of `program`; `None` when it cannot be started, exits with an error, takes longer than `timeout` or
 /// prints nothing.
 pub fn output<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Duration) -> Option<String> {
-    let outcome = run(program, args, timeout)?;
+    trimmed_stdout(run(program, args, timeout)?)
+}
+
+/// [`output`] in the folder `dir` (see [`run_in`]).
+pub fn output_in<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S], timeout: Duration, dir: &std::path::Path) -> Option<String> {
+    trimmed_stdout(run_in(program, args, timeout, dir)?)
+}
+
+fn trimmed_stdout(outcome: Outcome) -> Option<String> {
     if !outcome.success() {
         return None;
     }

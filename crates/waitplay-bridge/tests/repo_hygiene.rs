@@ -116,7 +116,7 @@ fn privacy_claims_are_not_the_old_false_ones_and_the_policy_is_linked() {
     assert!(root().join("docs/PRIVACY.md").is_file(), "docs/PRIVACY.md is missing");
     assert!(root().join("SECURITY.md").is_file(), "SECURITY.md is missing");
     let footer = fs::read_to_string(root().join("src/components/layout/SiteFooter.tsx")).unwrap();
-    assert!(footer.contains("docs/PRIVACY.md") && privacy.contains("docs/PRIVACY.md"), "the privacy policy must be linked from the site");
+    assert!(footer.contains("href=\"/privacy\"") && privacy.contains("href=\"/privacy\""), "the privacy policy page must be linked from the site");
 }
 
 // ── Apple signing (audit SA-02, SA-04, SA-14) ────────────────────────────────────────────────────────────────────────────────────

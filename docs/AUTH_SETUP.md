@@ -25,7 +25,7 @@ the Vibe Play project above are compiled in. A build whose key starts with `sb_s
    - *Confirm signup* and *Magic link*:
      `<h2>Your Vibe Play code</h2><p>Enter this code in Vibe Play:</p><p style="font-size:28px;letter-spacing:6px"><b>{{ .Token }}</b></p><p>It expires in one hour. If you did not ask for it, ignore this email.</p>`
    - *Reset password*: the same text with "to reset your password".
-4. **Authentication > URL Configuration**: *Site URL* = your website; add to *Redirect URLs*: `http://127.0.0.1:*/auth/callback/*` (Supabase's `*` matches any characters except `.` and `/`, which covers the random port; if the dashboard rejects the pattern, tell me and I will switch to a fixed port).
+4. **Authentication > URL Configuration**: *Site URL* = your website; add to *Redirect URLs*: these ten exact URLs, one per line (no `*` in the host or port): `http://127.0.0.1:53681/auth/callback/*` through `http://127.0.0.1:53690/auth/callback/*` (Supabase's `*` matches any characters except `.` and `/`, which covers the random port; if the dashboard rejects the pattern, tell me and I will switch to a fixed port).
 5. **Authentication > Providers > Google**: enable it; enter the Client ID and Client Secret **in the dashboard** (see section 3).
 6. **Edge Function**: `supabase functions deploy delete-account --project-ref gvuqncuejklrsaaphsrq` (the function's JWT check is on). Without it, "Delete account" shows an error and nothing is deleted.
 7. **Before real users:** Authentication > SMTP Settings: configure a custom SMTP sender. The built-in sender is limited to a handful of emails per hour, which is too low for sign-in codes.

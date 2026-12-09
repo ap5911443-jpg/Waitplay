@@ -499,11 +499,10 @@ impl crate::text_send::Host for WinSend<'_> {
             return false;
         }
         let window = landed.window;
-        let target_pid = window_pid(window);
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
         loop {
-            let front = foreground_window();
-            if front == window || (front != NO_WINDOW && window_pid(front) == target_pid) {
+            // exactly the chosen window: Windows Terminal runs all its windows in one process, so "the same process" is not enough
+            if foreground_window() == window {
                 break;
             }
             if std::time::Instant::now() >= deadline {
@@ -513,12 +512,13 @@ impl crate::text_send::Host for WinSend<'_> {
         }
         // let the terminal settle after the switch
         std::thread::sleep(std::time::Duration::from_millis(120));
-        type_keys(keys)
+        type_keys(keys, window)
     }
 }
 
-/// Types `keys` into the window in front.
-fn type_keys(keys: &[crate::text_send::Key]) -> bool {
+/// Types `keys` into `window`, which must stay the window in front: checked before every batch, so a window that takes the focus
+/// half way (or a user who switches) gets nothing more, and in particular not the Enter that would run what was typed.
+fn type_keys(keys: &[crate::text_send::Key], window: WindowId) -> bool {
     use crate::text_send::Key;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_RETURN, VK_SHIFT,
@@ -548,6 +548,9 @@ fn type_keys(keys: &[crate::text_send::Key]) -> bool {
     }
     // in batches, so a long reply does not overflow the input queue
     for chunk in events.chunks(64) {
+        if foreground_window() != window {
+            return false;
+        }
         // SAFETY: `chunk` is a slice of fully initialised INPUT structures and the size is that of one of them
         let sent = unsafe { SendInput(chunk, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != chunk.len() {

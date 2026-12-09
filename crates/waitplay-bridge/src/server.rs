@@ -332,7 +332,15 @@ fn route(state: &BridgeState, parts: &hyper::http::request::Parts, body: Value) 
     }
 
     match (lower.as_slice(), is_get, is_post) {
-        (["health"], true, _) => json_response(200, &serde_json::to_value((state.get_health)()).unwrap_or(Value::Null)),
+        (["health"], true, _) => {
+            let mut health = serde_json::to_value((state.get_health)()).unwrap_or(Value::Null);
+            // a client that sends a nonce gets a proof that this is the bridge that holds the token (see `token::proof`)
+            let nonce = parts.headers.get("x-bridge-nonce").and_then(|h| h.to_str().ok()).filter(|n| (8..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric()));
+            if let (Some(nonce), Some(obj)) = (nonce, health.as_object_mut()) {
+                obj.insert("proof".into(), Value::String(waitplay_core::token::proof(&state.token, nonce)));
+            }
+            json_response(200, &health)
+        }
         (["state"], true, _) => {
             auth!("GET /state");
             json_response(200, &json!({ "enabled": state::is_enabled() }))

@@ -1,7 +1,8 @@
 //! The one-shot loopback listener that receives the OAuth redirect (RFC 8252, "loopback interface redirection").
 //!
 //! Security properties:
-//! - bound to `127.0.0.1` only, random port, one flow per listener;
+//! - bound to `127.0.0.1` only, on one of the fixed ports in [`PORTS`] (the Supabase redirect allow-list names each of them exactly: a
+//!   wildcard in the port position would also match `a@1234567890`, which a browser reads as another host), one flow per listener;
 //! - the redirect path contains a random nonce (`/auth/callback/<nonce>`): a request without the right nonce is refused and does
 //!   **not** end the flow, so a stray or hostile request cannot cancel or complete it;
 //! - the `Host` header must be `127.0.0.1:<port>` (DNS-rebinding guard); only `GET`;
@@ -16,6 +17,10 @@ use std::time::{Duration, Instant};
 
 const MAX_REQUEST: usize = 8 * 1024;
 const MAX_REJECTED: usize = 25;
+/// The ports the sign-in may listen on; the Supabase "Redirect URLs" list has `http://127.0.0.1:<port>/auth/callback/*` for each.
+pub const PORTS: std::ops::RangeInclusive<u16> = 53681..=53690;
+/// A browser sends its request at once; a connection that takes longer than this to finish its head is not one.
+const HEAD_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -76,7 +81,18 @@ pub struct CallbackServer {
 
 impl CallbackServer {
     pub fn start() -> Result<CallbackServer> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| AuthError::Callback(format!("could not open the local sign-in listener: {e}")))?;
+        let mut last = None;
+        let mut bound = None;
+        for port in PORTS {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(l) => {
+                    bound = Some(l);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let listener = bound.ok_or_else(|| AuthError::Callback(format!("could not open the local sign-in listener (ports {}-{} are busy): {}", PORTS.start(), PORTS.end(), last.map(|e| e.to_string()).unwrap_or_default())))?;
         listener.set_nonblocking(true).map_err(|e| AuthError::Callback(e.to_string()))?;
         let port = listener.local_addr().map_err(|e| AuthError::Callback(e.to_string()))?.port();
         Ok(CallbackServer { listener, port, nonce: random_b64url(16) })
@@ -126,7 +142,11 @@ impl CallbackServer {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let mut buf = Vec::with_capacity(1024);
         let mut chunk = [0u8; 1024];
+        let began = Instant::now();
         while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            if began.elapsed() > HEAD_DEADLINE {
+                return None;
+            }
             match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {

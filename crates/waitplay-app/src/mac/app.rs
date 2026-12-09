@@ -1193,6 +1193,8 @@ impl App {
             .with_transparent(true)
             .with_html(pages::localized_page(&WIDGET_HTML.replace("/*@MASCOT@*/", MASCOT_JS), self.lang))
             .with_accept_first_mouse(true)
+            .with_navigation_handler(|url| crate::pages::stays_on_app_page(&url))
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Widget, req.into_body()));
             })
@@ -1446,6 +1448,8 @@ impl App {
         let webview = WebViewBuilder::new()
             .with_html(pages::localized_page(SETTINGS_HTML, self.lang))
             .with_accept_first_mouse(true)
+            .with_navigation_handler(|url| crate::pages::stays_on_app_page(&url))
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Settings, req.into_body()));
             })

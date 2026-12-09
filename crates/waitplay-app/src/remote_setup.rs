@@ -115,7 +115,7 @@ pub fn tunnel_args(target: &str, remote_port: u16, local_port: u16) -> Vec<Strin
         .map(|s| s.to_string())
         .collect();
     a.push("-R".into());
-    a.push(format!("{}:127.0.0.1:{}", remote_port, local_port));
+    a.push(format!("127.0.0.1:{}:127.0.0.1:{}", remote_port, local_port));
     a.push("--".into());
     a.push(target.into());
     a
@@ -227,7 +227,7 @@ pub fn remove(t: &dyn Transport, target: &str, remote_port: u16) -> Result<Strin
 /// The ping of the whole chain. `forward` adds a forward to this machine's bridge for the run (leave it out when the app keeps a tunnel
 /// open: a second forward of the same port would fail).
 pub fn test(t: &dyn Transport, target: &str, remote_port: u16, local_port: u16, forward: bool) -> Result<String, String> {
-    let extra: Vec<String> = if forward { vec!["-o".into(), "ExitOnForwardFailure=yes".into(), "-R".into(), format!("{}:127.0.0.1:{}", remote_port, local_port)] } else { Vec::new() };
+    let extra: Vec<String> = if forward { vec!["-o".into(), "ExitOnForwardFailure=yes".into(), "-R".into(), format!("127.0.0.1:{}:127.0.0.1:{}", remote_port, local_port)] } else { Vec::new() };
     let script = format!("python3 ~/{} --ping", REMOTE_CLIENT_REL);
     let o = t.run(target, &extra, &script, b"")?;
     if o.code == 0 && o.stdout.trim_start().starts_with("ok") {
@@ -383,7 +383,7 @@ mod tests {
         let host = Fake::default();
         assert_eq!(test(&host, "box", 31350, 3150, true).unwrap(), "The machine reaches Vibe Play 1.2.3.");
         let (extra, script) = host.ran.borrow()[0].clone();
-        assert!(extra.contains(&"31350:127.0.0.1:3150".to_string()), "{extra:?}");
+        assert!(extra.contains(&"127.0.0.1:31350:127.0.0.1:3150".to_string()), "{extra:?}");
         assert!(script.contains("--ping"));
         test(&host, "box", 31350, 3150, false).unwrap();
         assert!(host.ran.borrow()[1].0.is_empty(), "a running tunnel is not forwarded again");
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn the_tunnel_forwards_the_remote_port_to_the_bridge_and_never_prompts() {
         let a = tunnel_args("me@box", 31350, 3150);
-        assert_eq!(&a[a.len() - 4..], ["-R", "31350:127.0.0.1:3150", "--", "me@box"]);
+        assert_eq!(&a[a.len() - 4..], ["-R", "127.0.0.1:31350:127.0.0.1:3150", "--", "me@box"]);
         assert!(a.contains(&"BatchMode=yes".to_string()) && a.contains(&"ExitOnForwardFailure=yes".to_string()) && a.contains(&"-N".to_string()));
     }
 

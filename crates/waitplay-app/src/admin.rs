@@ -400,6 +400,15 @@ pub fn redact(mut state: Value) -> Value {
         if let Some(rt) = o.get_mut("runtime").and_then(Value::as_object_mut) {
             rt.remove("logins");
             rt.remove("logPath");
+            // problem hints and connection details quote machine names, folders and ssh output
+            rt.remove("errors");
+            if let Some(agents) = rt.get_mut("agents").and_then(Value::as_array_mut) {
+                for ag in agents {
+                    if let Some(i) = ag.get_mut("integration").and_then(Value::as_object_mut) {
+                        i.remove("detail");
+                    }
+                }
+            }
             if let Some(rows) = rt.get_mut("sessions").and_then(Value::as_array_mut) {
                 for r in rows {
                     if let Some(r) = r.as_object_mut() {
@@ -411,10 +420,11 @@ pub fn redact(mut state: Value) -> Value {
             }
             if let Some(a) = rt.get_mut("admin").and_then(Value::as_object_mut) {
                 // machine names, ssh commands, this computer's address and the pairing code stay on this computer
+                a.remove("claudeDir");
                 if let Some(hosts) = a.get_mut("remote").and_then(|r| r.get_mut("hosts")).and_then(Value::as_array_mut) {
                     for h in hosts {
                         if let Some(h) = h.as_object_mut() {
-                            for k in ["target", "command", "config"] {
+                            for k in ["target", "command", "config", "op", "tunnelState", "name", "label"] {
                                 h.remove(k);
                             }
                         }
@@ -439,6 +449,40 @@ pub fn redact(mut state: Value) -> Value {
         }
     }
     state
+}
+
+/// A log for a support request without what identifies the user: their home folder becomes `~`, their account name goes, and the
+/// lines that quote a terminal's title (which often carries the task), an ssh target or a terminal's identity are dropped.
+pub fn scrub_log(text: &str, home: Option<&Path>) -> String {
+    let mut homes: Vec<String> = Vec::new();
+    if let Some(h) = home {
+        let h = h.to_string_lossy().to_string();
+        if h.len() > 3 {
+            homes.push(h.replace('\\', "/"));
+            homes.push(h.replace('/', "\\"));
+            homes.push(h);
+        }
+    }
+    let user = home.and_then(|h| h.file_name()).map(|n| n.to_string_lossy().to_string()).filter(|u| u.len() > 2);
+    let mut out = text
+        .lines()
+        .filter(|l| !(l.contains("console title") || l.contains("ssh tunnel") || l.contains("terminal=") || l.contains("jump omp") || l.contains("target ")))
+        .map(|l| {
+            let mut l = l.to_string();
+            for h in &homes {
+                l = l.replace(h.as_str(), "~");
+            }
+            if let Some(u) = &user {
+                l = l.replace(u.as_str(), "<user>");
+            }
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// The last `max` bytes of a text file (a log), from the start of a line. Empty when it cannot be read.
@@ -469,10 +513,10 @@ pub fn write_diagnostics(root: &Path, state: &Value, log: &Path) -> Result<PathB
     });
     let write = |name: &str, body: &[u8]| std::fs::write(dir.join(name), body).map_err(|e| format!("cannot write {}: {}", dir.join(name).display(), e));
     write("report.json", &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
-    write("app.log", tail_of(log, 256 * 1024).as_bytes())?;
+    write("app.log", scrub_log(&tail_of(log, 256 * 1024), waitplay_core::paths::home_dir().as_deref()).as_bytes())?;
     write(
         "README.txt",
-        b"Vibe Play diagnostics.\n\nreport.json has the version, the settings, which agents are connected and how healthy each connection is, and the sessions\nthe bridge lists (states and timings only). app.log is the end of the app's log file.\nNothing here contains prompts, code, folder names or account details. Attach this folder to a support request; nothing was sent anywhere.\n",
+        b"Vibe Play diagnostics.\n\nreport.json has the version, the settings, which agents are connected and how healthy each connection is, and the sessions\nthe bridge lists (states and timings only). app.log is the end of the app's log file with your home folder, account name, terminal titles and ssh targets removed. Look it over before you send it.\nNothing here is meant to contain prompts, code, folder names or account details. Attach this folder to a support request; nothing was sent anywhere.\n",
     )?;
     Ok(dir)
 }
@@ -483,6 +527,20 @@ mod tests {
 
     fn agent(id: &str, detected: bool, state: &str, can: bool) -> Value {
         json!({ "id": id, "detected": detected, "integration": { "state": state, "canInstall": can } })
+    }
+
+    #[test]
+    fn a_support_log_loses_the_users_name_folders_titles_and_ssh_targets() {
+        let log = "2026-12-08 INFO app: settings at C:\\Users\\jdoe\\AppData\\Local\\WaitPlay\\settings.json\n\
+                   2026-12-08 INFO app: jump: agent pid 5, console title Some(\"fix the payroll bug\")\n\
+                   2026-12-08 INFO app: ssh tunnel to alice@build-box ended\n\
+                   2026-12-08 WARN app: path /Users/jdoe/code/app is gone\n\
+                   2026-12-08 INFO app: widget pointer entered";
+        let out = scrub_log(log, Some(Path::new("C:\\Users\\jdoe")));
+        assert!(!out.contains("jdoe") && !out.contains("payroll") && !out.contains("build-box"), "{out}");
+        assert!(out.contains("~\\AppData\\Local\\WaitPlay\\settings.json") && out.contains("widget pointer entered"), "{out}");
+        let mac = scrub_log("opened /Users/jdoe/code/app", Some(Path::new("/Users/jdoe")));
+        assert_eq!(mac, "opened ~/code/app");
     }
 
     #[test]

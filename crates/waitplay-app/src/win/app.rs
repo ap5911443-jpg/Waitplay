@@ -1286,6 +1286,8 @@ impl App {
             .with_theme(page_theme(self.settings.appearance))
             .with_additional_browser_args(UI_BROWSER_ARGS)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_navigation_handler(|url| crate::pages::stays_on_app_page(&url))
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Widget, req.into_body()));
             })
@@ -1556,6 +1558,8 @@ impl App {
             .with_theme(page_theme(self.settings.appearance))
             .with_additional_browser_args(UI_BROWSER_ARGS)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_navigation_handler(|url| crate::pages::stays_on_app_page(&url))
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| {
                 let _ = proxy.send_event(Ev::Ipc(Target::Settings, req.into_body()));
             })

@@ -167,6 +167,14 @@ pub trait Io {
     fn renew(&self);
 }
 
+/// Where the Claude Code CLI is started from: our own data folder. It reads project settings (including hooks) from its working
+/// directory, and the app may have been started inside any repository.
+fn neutral_dir() -> std::path::PathBuf {
+    let dir = waitplay_core::paths::app_support_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 pub struct SystemIo;
 
 /// "2.1.325" from "2.1.325 (Claude Code)".
@@ -182,12 +190,12 @@ impl Io for SystemIo {
 
     fn claude_version(&self) -> String {
         let program = if cfg!(windows) { "claude.cmd" } else { "claude" };
-        waitplay_core::subprocess::output(program, &["--version"], Duration::from_secs(8)).and_then(|o| parse_version(&o)).unwrap_or_else(|| FALLBACK_VERSION.to_string())
+        waitplay_core::subprocess::output_in(program, &["--version"], Duration::from_secs(8), &neutral_dir()).and_then(|o| parse_version(&o)).unwrap_or_else(|| FALLBACK_VERSION.to_string())
     }
 
     fn renew(&self) {
         let program = if cfg!(windows) { "claude.cmd" } else { "claude" };
-        if waitplay_core::subprocess::output(program, &["-p", "/usage"], RENEW_TIMEOUT).is_none() {
+        if waitplay_core::subprocess::output_in(program, &["-p", "/usage"], RENEW_TIMEOUT, &neutral_dir()).is_none() {
             crate::wp_warn!("usage: asking Claude Code to renew its sign-in failed");
         }
     }

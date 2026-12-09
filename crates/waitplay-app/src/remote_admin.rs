@@ -575,7 +575,7 @@ mod tests {
         let v = a.runtime_json(&h, 3);
         let host = &v["remote"]["hosts"][0];
         assert_eq!(host["target"], "me@srv");
-        assert!(host["command"].as_str().unwrap().contains("-R 31350:127.0.0.1:"), "{host}");
+        assert!(host["command"].as_str().unwrap().contains("-R 127.0.0.1:31350:127.0.0.1:"), "{host}");
         assert!(host["config"].as_str().unwrap().starts_with("Host srv\n"), "{host}");
         assert_eq!((v["remote"]["sessions"].as_u64(), v["remote"]["ssh"].as_bool(), v["remote"]["port"].as_u64()), (Some(3), Some(true), Some(31350)));
         assert_eq!(host["tunnelState"]["state"], "off");

@@ -48,7 +48,7 @@ final class NotificationManager: NSObject, ObservableObject {
         let allowAction = UNNotificationAction(
             identifier: Self.allowActionID,
             title: String(localized: "Allow"),
-            options: []
+            options: [.authenticationRequired]   // a locked phone cannot approve an agent's request
         )
         let denyAction = UNNotificationAction(
             identifier: Self.denyActionID,
@@ -112,7 +112,7 @@ final class NotificationManager: NSObject, ObservableObject {
             UNNotificationAction(
                 identifier: "OPTION_\(index)",
                 title: option,
-                options: []
+                options: [.authenticationRequired]
             )
         }
 

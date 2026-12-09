@@ -30,9 +30,28 @@ pub fn localized_page(html: &str, lang: Lang) -> String {
         .replace(PREVIEW_TAG, &format!("<script>{}</script>", PREVIEW_JS))
 }
 
+/// May one of the app's own pages (widget, settings, account) navigate to `url`? These pages are loaded from a string and never leave it:
+/// every IPC message they can send (settings, installs, typing into a terminal, approvals) trusts the page, so a dropped `.html` file or
+/// a link that replaced the page must not be able to take its place. Links that should open go through the `openUrl` message, which
+/// opens the system browser.
+pub fn stays_on_app_page(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    !(u.starts_with("file:") || u.starts_with("http:") || u.starts_with("https:") || u.starts_with("ftp:") || u.starts_with("javascript:") || u.starts_with("blob:") || u.starts_with("ws:") || u.starts_with("wss:"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_app_pages_do_not_navigate_away() {
+        for ok in ["about:blank", "data:text/html;charset=utf-8,%3Cp%3E", "about:srcdoc"] {
+            assert!(stays_on_app_page(ok), "{ok}");
+        }
+        for bad in ["file:///C:/Users/me/x.html", "FILE:///x", "https://evil.example/", " http://127.0.0.1:3150/", "javascript:alert(1)", "blob:null/abc", "ftp://x/"] {
+            assert!(!stays_on_app_page(bad), "{bad}");
+        }
+    }
+
     use std::collections::HashSet;
     use waitplay_core::i18n;
 

@@ -378,7 +378,8 @@ pub fn preferred_feature_key() -> FeatureKey {
         for (program, prefix) in codex_candidates() {
             let mut full: Vec<String> = prefix;
             full.extend(args.iter().map(|a| a.to_string()));
-            if let Some(out) = crate::subprocess::output(&program, &full, Duration::from_secs(8)) {
+            // from the temp folder: `cmd /C codex` looks in the working directory first, which may be any repository
+            if let Some(out) = crate::subprocess::output_in(&program, &full, Duration::from_secs(8), &std::env::temp_dir()) {
                 return Some(out);
             }
         }

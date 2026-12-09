@@ -30,6 +30,18 @@ What changed in each Vibe Play release, newest first. The version is `[workspace
 - A custom sound that Windows cannot play (anything but WAV) is refused when chosen instead of failing silently.
 - Two Antigravity windows: a prompt could be answered in the wrong workspace's window.
 
+### Security
+- Sign-in listens on one of ten fixed local ports (53681-53690) and the Supabase redirect list names each exactly; a wildcard port could be abused with a crafted `a@1234567890` redirect. **Update the Supabase "Redirect URLs" list** (see `docs/AUTH_SETUP.md`).
+- Hooks and the app verify that the program on the bridge's port holds the bridge token (a proof answer to `/health`) before they send the token or believe a permission decision. After updating, quit the old bridge so the new one starts.
+- Phone relay: pairing lockouts double each time, requests must be addressed by IP or `.local` name, and a foreign `Origin` is refused (no more brute-forcing the code from a web page). Allow on the iPhone lock screen needs unlock.
+- The SSH forward for remote machines binds the remote side to 127.0.0.1 only.
+- The app's own windows (widget, settings, account) refuse navigation away from their page and file drops.
+- Typing a reply into Windows Terminal checks before every batch that the chosen window is still in front.
+- `claude` and `codex` helper programs run from a neutral folder, not the folder the app was started in.
+- Diagnostics export removes home folder, user name, terminal titles and ssh targets from the log and more fields from the report.
+- A hook-supplied terminal name can no longer be a path or an option for macOS `open`.
+- Updated `serde_json` (RUSTSEC-2026-0649, 0650, 0659).
+
 ### Known limits
 - No automatic updater: the app tells you about a new release and opens its page.
 - macOS builds are not notarized (see the download notes: right-click, Open the first time).
