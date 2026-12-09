@@ -988,7 +988,10 @@ pub fn adopt_process_ttys_for_claude_sessions(sessions: &[AgentSession], active:
             }
             let s = &mut sessions[index];
             if let Some(j) = s.jump_target.as_mut() {
+                // the process was matched to the session by its folder: its device is a guess for this session
+                let before = j.clone();
                 j.terminal_tty = Some(process_tty.to_string());
+                j.note_derived_ids(Some(&before), &[]);
             }
             s.attachment_state = SessionAttachmentState::Attached;
             s.updated_at = now;
@@ -1033,7 +1036,7 @@ pub fn adopt_process_ttys_for_cursor_sessions(sessions: &[AgentSession], active:
             Some(t) if !t.is_empty() => t,
             _ => format!("Cursor {}", id_prefix8(process_session_id)),
         };
-        let jump = JumpTarget {
+        let mut jump = JumpTarget {
             terminal_app,
             workspace_name: workspace,
             pane_title,
@@ -1044,7 +1047,10 @@ pub fn adopt_process_ttys_for_cursor_sessions(sessions: &[AgentSession], active:
             tmux_socket_path: p.tmux_socket_path.clone().or_else(|| existing.and_then(|j| j.tmux_socket_path.clone())),
             warp_pane_uuid: existing.and_then(|j| j.warp_pane_uuid.clone()),
             codex_thread_id: existing.and_then(|j| j.codex_thread_id.clone()),
+            guessed_ids: existing.map(|j| j.guessed_ids.clone()).unwrap_or_default(),
         };
+        // the process names the session by its id: its device and tmux pane are the session's
+        jump.note_derived_ids(existing, &[crate::session_state::ID_TTY, crate::session_state::ID_TMUX]);
         if Some(&jump) == session.jump_target.as_ref() && session.attachment_state == SessionAttachmentState::Attached && session.is_process_alive {
             continue;
         }

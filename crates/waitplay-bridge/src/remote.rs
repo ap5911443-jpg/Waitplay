@@ -17,6 +17,7 @@
 //! `WAITPLAY_HOOK_EXE` replaces the `waitplay-hook` binary next to the bridge (tests use a tiny fake; it is the bridge's own environment, never
 //! something a request can set).
 
+use crate::limits::RateLimiter;
 use crate::security;
 use crate::server::{error_json, header_str, json_response, reject, too_many, BridgeState, Resp};
 use bytes::Bytes;
@@ -30,7 +31,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 /// The body ceiling of `/remote/hook`: a Claude hook payload (a tool's input and response) is far above the 32 KB of the other routes, which
@@ -38,6 +39,10 @@ use std::time::{Duration, Instant};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Hooks running at once; the next one waits for none of them and is told to try again.
 pub const MAX_CONCURRENT_HOOKS: usize = 8;
+/// Hook requests the remote token may make per [`HOOK_RATE_WINDOW`] (the token is the one identity of the route): the hook child is a process
+/// spawn each time, so a holder of the token cannot make the bridge start them without bound; the rest get 429.
+pub const HOOK_RATE_MAX: u32 = 20;
+pub const HOOK_RATE_WINDOW: Duration = Duration::from_secs(10);
 /// How long an ordinary hook may run (the local hooks give up after about a second).
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(45);
 /// A permission request waits for the user: the hook's own limit is 300 s, plus a margin so it ends first.
@@ -91,6 +96,11 @@ const INHERITED_ENV: [&str; 22] = [
 ];
 
 static ACTIVE_HOOKS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_RATE: LazyLock<RateLimiter> = LazyLock::new(hook_rate);
+
+fn hook_rate() -> RateLimiter {
+    RateLimiter::new(HOOK_RATE_MAX, HOOK_RATE_WINDOW)
+}
 
 /// A slot among the [`MAX_CONCURRENT_HOOKS`]; released when dropped.
 struct Slot;
@@ -170,8 +180,8 @@ async fn hook(state: &Arc<BridgeState>, parts: &hyper::http::request::Parts, bod
     if let Err(resp) = check_remote_auth(state, &parts.headers, "POST /remote/hook") {
         return resp;
     }
-    if !state.limits.events.allow() {
-        return too_many("Too many requests per second. Slow down.");
+    if !state.limits.events.allow() || !HOOK_RATE.allow() {
+        return too_many("Too many remote hook requests. Slow down.");
     }
     let declared = header_str(&parts.headers, header::CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok());
     if declared.is_some_and(|len| len > MAX_BODY_BYTES as u64) {
@@ -429,6 +439,14 @@ mod tests {
         let bare = child_env(1, "t", "", "");
         assert!(!bare.iter().any(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("WAITPLAY_REMOTE_"))));
         std::env::remove_var("WAITPLAY_PROBE_LEAK");
+    }
+
+    #[test]
+    fn the_remote_token_gets_twenty_hook_requests_per_ten_seconds() {
+        assert_eq!((HOOK_RATE_MAX, HOOK_RATE_WINDOW), (20, Duration::from_secs(10)));
+        let limiter = hook_rate();
+        assert!((0..HOOK_RATE_MAX).all(|_| limiter.allow()));
+        assert!(!limiter.allow(), "the 21st request inside the window is refused");
     }
 
     #[test]

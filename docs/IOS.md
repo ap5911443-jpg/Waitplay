@@ -39,11 +39,20 @@ Defaults you may need to know: the relay listens on port **3151** (the next 7 po
 
 | | |
 |---|---|
-| Discovery | Bonjour `_vibeplay-watch._tcp` (Swift: `BonjourDiscovery.serviceType`, `NSBonjourServices` in `Info.plist`; Rust: `bonjour::SERVICE_TYPE`). The instance name is the computer's name; the port is the relay's; TXT `app=vibeplay`, `v=1`, `name=<computer>`. IPv4 only, no virtual adapters. |
-| `POST /pair` `{"code":"1234"}` | 200 `{"token"}`, 403 wrong code, 410 expired (code regenerated), 429 too many wrong codes (`Retry-After`). |
-| `GET /events` (`Authorization: Bearer <token>`) | SSE: `: connected`, then the requests still waiting, then `event: permissionRequested | questionAsked | sessionCompleted | actionableStateResolved` with one-line JSON; `: keep-alive` every 15 s. 401 on a bad token, 503 at 8 streams. |
-| `POST /resolution` `{"requestID","action"}` | `action` is `allow` / `deny` (any case) for a permission, one of the options for a question. 200 `{"status":"accepted"}`, 404 already answered or unknown, 409 not an option, 401. |
+| Discovery | Bonjour `_vibeplay-watch._tcp` (Swift: `BonjourDiscovery.serviceType`, `NSBonjourServices` in `Info.plist`; Rust: `bonjour::SERVICE_TYPE`). The instance name is the computer's name; the port is the relay's; TXT `app=vibeplay`, `v=1`, `name=<computer>`, `id=<server id>`. IPv4 only, no virtual adapters. |
+| `POST /pair` `{"code":"1234"}` | 200 `{"token","serverId"}`, 403 wrong code, 410 expired (code regenerated), 429 too many wrong codes (`Retry-After`). `serverId` is the relay's identity (32 hex digits). |
+| `GET /whoami` (header `x-relay-nonce`, no token) | 200 `{"serverId"}` and header `x-relay-proof`: comma-separated `sha256("vibeplay-relay-proof\0" + token + "\0" + nonce)` in hex, one per paired token (none when nobody is paired). 400 without a nonce (16 to 128 letters, digits, `-`, `_`). `GET /events` with the header answers it too, for the token it was opened with. |
+| `GET /events` (`Authorization: Bearer <token>`) | SSE: `: connected`, then the requests still waiting, then `event: permissionRequested | questionAsked | sessionCompleted | actionableStateResolved` with one-line JSON; `: keep-alive` every 15 s. 401 on a bad token, 503 at 8 streams. `permissionRequested` carries `truncated` (bool). |
+| `POST /resolution` `{"requestID","action"}` | `action` is `allow` / `deny` (any case) for a permission, one of the options for a question. 200 `{"status":"accepted"}`, 404 already answered or unknown, 409 not an option, or an Allow for a request whose summary was shortened (`truncated`), 401. |
 | `GET /status` | `{"connected":bool,"activeSessionCount":n}` (token needed). |
+
+## Security model
+
+- **The traffic is plain HTTP and is not encrypted.** Anyone on the same network who can capture packets can read the events (commands, file names) and the token. Use the relay on a Wi-Fi you trust, not on a shared or public one; switch it off (*Watch Notifications* in Settings) when you do not need it.
+- **The relay proves who it is, so the token is not given to an impostor.** The relay has a random id (`serverId`, kept in `phone-relay-id` in the app's data folder, owner-only; a new one is made when you *Revoke All Pairings*). The app stores it with the pairing and connects only to a Bonjour service whose TXT `id` is that id (a service that merely has the same name is ignored). Before the token goes anywhere (the event stream, an answer) the app calls `GET /whoami` with a fresh nonce and **no token**, and goes on only if the answer carries `sha256("vibeplay-relay-proof\0" + token + "\0" + nonce)`: only a relay that was paired with this phone can compute it. That stops impersonation; it does not stop eavesdropping.
+- During the very first pairing the code you type goes to the service you picked, as before; if that service announced an id (Bonjour), the pairing is refused when the relay answers with another one.
+- The token is kept in the iOS **Keychain** (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`: this device only, no backup). A token an older version left in `UserDefaults` is moved there once. A pairing from before ids existed learns the id on its first connect, from a relay that proved it knows the token.
+- **A long command cannot hide its end.** The phone gets the first part of a request only (200 characters). When the summary was shortened the event says `"truncated":true`, the text ends with ` … (shortened: answer on your computer)`, the iPhone and the Watch offer **Deny only** (notification category `PERMISSION_REQUEST_TRUNCATED`, no Allow button; the detail view and the Watch card hide Allow too), and the relay answers an Allow for it with 409. Deny and answers to questions are never blocked.
 
 `crates/waitplay-bridge/tests/remote_and_phone_routes.rs` pins both ends: it reads `apps/ios` for the service type, the event names and the JSON fields the app
 decodes and compares them with what the relay sends, and checks that every path in `project.pbxproj` exists.
@@ -78,3 +87,5 @@ source and `Info.plist`, brace balance of every Swift file, and that every path 
 - iOS suspends a backgrounded app and the relay has no push service: events arrive while the app is open or just left; there is no APNs path (as in Open Island).
 - Notification actions (Allow / Deny / options) post from the background; whether iOS gives the app enough time on a locked phone is device behaviour to confirm.
 - The hand-written Traditional Chinese strings have not been reviewed by a native speaker.
+- The identity and proof code (`TokenKeychain`, `RelayProof` with CryptoKit, `/whoami` before the first token use, `NWBrowser.Descriptor.bonjourWithTXTRecord` to read the TXT `id`) and the Deny-only notification category are Swift that has not been compiled or run. The Rust side computes the same proof and is tested; the expected hash of a fixed token and nonce is pinned in `watch.rs` so the Swift `RelayProof.make` can be compared against it on a Mac.
+- The phone web page (`GET /`) is served by the relay itself and does not run the proof; use the app (or a network you trust) for anything beyond a quick look.

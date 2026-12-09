@@ -1055,6 +1055,23 @@
         }
       }
     },
+    "That is not the computer you paired with. If you revoked pairings on it, pair again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是你配对过的电脑。如果你在它上面撤销了配对，请重新配对。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這不是你配對過的電腦。如果你在它上面撤銷了配對，請重新配對。"
+          }
+        }
+      }
+    },
     "That request was already answered": {
       "extractionState": "manual",
       "localizations": {
@@ -1072,6 +1089,40 @@
         }
       }
     },
+    "The computer did not accept that answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑未接受该回答"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦未接受該回答"
+          }
+        }
+      }
+    },
+    "The computer does not recognise this pairing. Pair again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑不再认识此配对，请重新配对。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦不再認得此配對，請重新配對。"
+          }
+        }
+      }
+    },
     "The pairing code expired. Refresh it in Vibe Play on your computer and enter the new one.": {
       "extractionState": "manual",
       "localizations": {
@@ -1085,6 +1136,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "配對碼已過期，請在電腦上重新整理配對碼後重新輸入"
+          }
+        }
+      }
+    },
+    "This request was shortened. Allow it on your computer; you can still deny it here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此请求已被截短。请在电脑上允许它；你仍可以在这里拒绝。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此請求已被截短。請在電腦上允許它；你仍可以在這裡拒絕。"
           }
         }
       }

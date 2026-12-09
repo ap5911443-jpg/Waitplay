@@ -38,6 +38,13 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
             intentIdentifiers: []
         )
 
+        // A request whose summary was shortened: Deny only (the relay refuses an Allow for it)
+        let truncatedPermissionCategory = UNNotificationCategory(
+            identifier: "PERMISSION_REQUEST_TRUNCATED",
+            actions: [denyAction],
+            intentIdentifiers: []
+        )
+
         // Question category: handled dynamically, just register a base
         let questionCategory = UNNotificationCategory(
             identifier: "QUESTION",
@@ -52,7 +59,7 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
             intentIdentifiers: []
         )
 
-        center.setNotificationCategories([permissionCategory, questionCategory, completionCategory])
+        center.setNotificationCategories([permissionCategory, truncatedPermissionCategory, questionCategory, completionCategory])
         center.delegate = WatchSessionManager.shared
     }
 }

@@ -62,6 +62,9 @@ enum UserEvent {
     Interaction,
     Ipc(String),
     Navigate(String),
+    /// The page committed on an address outside the sites (WebKit only): `back` is the last good page.
+    #[cfg(not(windows))]
+    Left { url: String, back: String },
     Suspended(bool),
 }
 
@@ -575,6 +578,11 @@ impl App {
                     let _ = self.content.load_url(&url);
                 }
             }
+            #[cfg(not(windows))]
+            UserEvent::Left { url, back } => {
+                navigation::open_external(&url);
+                let _ = self.content.load_url(&back);
+            }
             UserEvent::Suspended(ok) => self.on_suspended(ok),
         }
     }
@@ -740,14 +748,46 @@ pub fn run(opts: Options, _guard: Guard) -> Result<(), String> {
     let content = webview2::tune(webview2::with_store(WebViewBuilder::new_with_web_context(&mut context)))
         .with_url(opts.start.url)
         .with_bounds(rect(l.content))
-        .with_background_color((0, 0, 0, 255))
-        // Only safe schemes (https, about, blob, data) in the site view, frames included: no file://, plain http or app schemes
-        .with_navigation_handler(|url| navigation::navigation_allowed(&url))
+        .with_background_color((0, 0, 0, 255));
+    // The page of the site view stays on the sites and their sign-in pages (navigation::top_level): another web page is cancelled and
+    // opened in the system browser, and nothing but https is ever loaded. WebView2 asks only for the top-level page, so frames, ads and
+    // embeds load as before.
+    #[cfg(windows)]
+    let content = content.with_navigation_handler(|url| match navigation::top_level(&url) {
+        navigation::Verdict::Allow => true,
+        navigation::Verdict::External => {
+            navigation::open_external(&url);
+            false
+        }
+        navigation::Verdict::Block => false,
+    });
+    // WebKit also asks for every frame's navigation, and nothing tells the two apart, so there the handler only keeps the schemes
+    // safe; the page is checked when it commits, and when it left the sites it is put back and a web link goes to the browser.
+    #[cfg(not(windows))]
+    let content = {
+        let leave_proxy = proxy.clone();
+        let last_good = std::cell::RefCell::new(opts.start.url.to_string());
+        content.with_navigation_handler(|url| navigation::scheme_allowed(&url)).with_on_page_load_handler(move |event, url| {
+            if !matches!(event, wry::PageLoadEvent::Started) || url.is_empty() {
+                return;
+            }
+            if navigation::top_level(&url) == navigation::Verdict::Allow {
+                if url.starts_with("https://") {
+                    *last_good.borrow_mut() = url;
+                }
+            } else {
+                let _ = leave_proxy.send_event(UserEvent::Left { url, back: last_good.borrow().clone() });
+            }
+        })
+    };
+    let content = content
         // Popups (Facebook login, 2FA / security checkpoint) open in place instead of being dropped, so login completes; but only
-        // https on the sites and their login providers (navigation::popup_allowed). Anything else is dropped.
+        // https on the sites and their login providers (navigation::popup_allowed). Any other web link goes to the system browser.
         .with_new_window_req_handler(move |url, _| {
             if navigation::popup_allowed(&url) {
                 let _ = nav_proxy.send_event(UserEvent::Navigate(url));
+            } else {
+                navigation::open_external(&url);
             }
             NewWindowResponse::Deny
         })

@@ -17,6 +17,7 @@ use crate::approval_keys;
 use crate::pages;
 use crate::island_adapter;
 use waitplay_core::i18n::{self, Lang};
+use crate::bridge_guard;
 use crate::{platform, wp_error, wp_info, wp_warn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -162,11 +163,6 @@ fn theme_for(a: Appearance) -> Option<Theme> {
     }
 }
 
-fn bridge_reachable() -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], paths::bridge_port()));
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
-}
-
 fn process_running(pattern: &str) -> bool {
     std::process::Command::new("/usr/bin/pgrep").args(["-f", pattern]).output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -247,17 +243,51 @@ impl Helper {
 struct Supervisor {
     bridge: Helper,
     watchers: HashMap<&'static str, Helper>,
+    /// The port is not looked at again before this (a probe costs a request, and a foreign listener stays foreign).
+    bridge_check: Instant,
 }
 
 impl Supervisor {
     fn new() -> Supervisor {
-        Supervisor { bridge: Helper::new(), watchers: HashMap::new() }
+        Supervisor { bridge: Helper::new(), watchers: HashMap::new(), bridge_check: Instant::now() }
     }
 
+    /// Keeps one bridge that this app can trust running. A listener that answers `/health` without the proof for this user's token is
+    /// an old `waitplay-bridge` of this install that survived an update (ended and replaced here) or another program (left alone,
+    /// the user is told through the bridge notice).
     fn ensure_bridge(&mut self) {
         self.bridge.reap("waitplay-bridge");
-        if self.bridge.child.is_none() && !bridge_reachable() {
-            self.bridge.start("waitplay-bridge", &paths::sibling_exe("waitplay-bridge"), &[]);
+        if self.bridge.child.is_some() || Instant::now() < self.bridge_check {
+            return;
+        }
+        let port = paths::bridge_port();
+        let mut action = bridge_guard::assess(port);
+        if action == bridge_guard::Action::KillThenStart {
+            wp_warn!("the bridge on port {} cannot prove its token (left from before an update?); replacing it", port);
+            match bridge_guard::replace_stale(port) {
+                Ok(()) => action = bridge_guard::Action::StartNew,
+                Err(e) => {
+                    wp_warn!("{}", e);
+                    self.bridge.last_error = Some(format!("The old Vibe Play bridge on port {} could not be replaced: {}", port, e));
+                    self.bridge_check = Instant::now() + Duration::from_secs(30);
+                    return;
+                }
+            }
+        }
+        match action {
+            bridge_guard::Action::StartNew => {
+                self.bridge_check = Instant::now();
+                self.bridge.start("waitplay-bridge", &paths::sibling_exe("waitplay-bridge"), &[]);
+            }
+            bridge_guard::Action::Warn => {
+                wp_warn!("port {} is used by a program that is not the Vibe Play bridge", port);
+                self.bridge.last_error = Some(bridge_guard::warning(port));
+                self.bridge_check = Instant::now() + Duration::from_secs(30);
+            }
+            _ => {
+                self.bridge.last_error = None;
+                self.bridge_check = Instant::now() + Duration::from_secs(5);
+            }
         }
     }
 

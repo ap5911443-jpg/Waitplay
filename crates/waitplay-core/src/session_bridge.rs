@@ -59,6 +59,7 @@ pub fn jump_target_of_info(info: &AgentSessionInfo) -> JumpTarget {
         tmux_socket_path: pick("tmuxSocket"),
         warp_pane_uuid: None,
         codex_thread_id: None,
+        guessed_ids: Vec::new(),
     }
 }
 
@@ -112,7 +113,7 @@ pub fn session_from_info(info: &AgentSessionInfo) -> Option<AgentSession> {
 /// Writes a resolved jump target into the session record: the target itself, the terminal device and the terminal's name when the
 /// record has none yet.
 pub fn apply_jump_target(info: &mut AgentSessionInfo, target: &JumpTarget) {
-    if let Some(tty) = target.terminal_tty.as_deref().filter(|t| !t.is_empty()) {
+    if let Some(tty) = target.terminal_tty.as_deref().filter(|t| !t.is_empty() && !target.is_guessed(crate::session_state::ID_TTY)) {
         info.tty = Some(tty.to_string());
     }
     if info.terminal.as_deref().is_none_or(|t| t.trim().is_empty() || t == "Unknown") && target.terminal_app != "Unknown" {

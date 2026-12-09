@@ -301,7 +301,18 @@ pub struct JumpTarget {
     /// URL scheme to open the conversation directly rather than just activating the app.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "codexThreadID")]
     pub codex_thread_id: Option<String>,
+    /// The identifiers above (`ID_SESSION`, `ID_TTY`, `ID_TMUX`) that were derived by matching working directories or window titles
+    /// rather than reported by the agent's hook or matched exactly (the same terminal device, the same terminal session id). Such an
+    /// identifier is good enough to bring a window forward, never to type into one: any program can set a window title, and two
+    /// terminals may share a folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guessed_ids: Vec<String>,
 }
+
+/// The names of the identifiers of a [`JumpTarget`] that `guessed_ids` can list.
+pub const ID_SESSION: &str = "terminalSessionID";
+pub const ID_TTY: &str = "terminalTTY";
+pub const ID_TMUX: &str = "tmuxTarget";
 
 impl JumpTarget {
     pub fn new(terminal_app: &str, workspace_name: &str, pane_title: &str) -> JumpTarget {
@@ -311,6 +322,105 @@ impl JumpTarget {
             pane_title: pane_title.to_string(),
             ..JumpTarget::default()
         }
+    }
+
+    fn id(&self, field: &str) -> Option<&str> {
+        let v = match field {
+            ID_SESSION => &self.terminal_session_id,
+            ID_TTY => &self.terminal_tty,
+            _ => &self.tmux_target,
+        };
+        v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+
+    /// Whether the identifier `field` (`ID_SESSION`, `ID_TTY`, `ID_TMUX`) was guessed.
+    pub fn is_guessed(&self, field: &str) -> bool {
+        self.guessed_ids.iter().any(|g| g == field)
+    }
+
+    /// Records how the identifiers that differ from `previous` (the target this one was corrected from; `None`: made from nothing)
+    /// were found: those named in `exact` come from an exact match, every other changed one is a guess. An identifier that did not
+    /// change keeps what is known about it.
+    pub fn note_derived_ids(&mut self, previous: Option<&JumpTarget>, exact: &[&str]) {
+        for field in [ID_SESSION, ID_TTY, ID_TMUX] {
+            let now = self.id(field).map(str::to_string);
+            if now.as_deref() == previous.and_then(|p| p.id(field)) {
+                continue;
+            }
+            self.guessed_ids.retain(|g| g != field);
+            if now.is_some() && !exact.contains(&field) {
+                self.guessed_ids.push(field.to_string());
+            }
+        }
+    }
+
+    /// Whether `field` of `previous` can stand for an exact match: it is there and was not guessed.
+    pub fn has_exact(&self, field: &str, value: &str) -> bool {
+        !value.is_empty() && !self.is_guessed(field) && self.id(field) == Some(value)
+    }
+
+    /// This target without the guessed identifiers (and the tmux socket that belongs to a guessed tmux pane): what typing may use.
+    pub fn exact_only(&self) -> JumpTarget {
+        let mut t = self.clone();
+        if self.is_guessed(ID_SESSION) {
+            t.terminal_session_id = None;
+        }
+        if self.is_guessed(ID_TTY) {
+            t.terminal_tty = None;
+        }
+        if self.is_guessed(ID_TMUX) {
+            t.tmux_target = None;
+            t.tmux_socket_path = None;
+        }
+        t.guessed_ids.clear();
+        t
+    }
+}
+
+#[cfg(test)]
+mod jump_target_id_tests {
+    use super::*;
+
+    fn with_ids(session: Option<&str>, tty: Option<&str>) -> JumpTarget {
+        JumpTarget { terminal_session_id: session.map(Into::into), terminal_tty: tty.map(Into::into), ..JumpTarget::new("Ghostty", "p", "") }
+    }
+
+    #[test]
+    fn a_changed_identifier_is_a_guess_unless_an_exact_match_found_it() {
+        let before = with_ids(None, Some("ttys001"));
+        let mut t = with_ids(Some("T-9"), Some("ttys002"));
+        t.note_derived_ids(Some(&before), &[ID_TTY]);
+        assert!(t.is_guessed(ID_SESSION));
+        assert!(!t.is_guessed(ID_TTY), "found by an exact match");
+        // a target made from nothing guesses everything it has
+        let mut fresh = with_ids(Some("T-1"), None);
+        fresh.note_derived_ids(None, &[]);
+        assert_eq!(fresh.guessed_ids, [ID_SESSION]);
+    }
+
+    #[test]
+    fn an_unchanged_identifier_keeps_its_mark_and_an_exact_replacement_clears_it() {
+        let mut guessed = with_ids(Some("T-9"), None);
+        guessed.note_derived_ids(None, &[]);
+        let mut again = guessed.clone();
+        again.terminal_app = "Ghostty".into();
+        again.note_derived_ids(Some(&guessed), &[]);
+        assert!(again.is_guessed(ID_SESSION), "the same value is still the same guess");
+        let mut exact = guessed.clone();
+        exact.terminal_session_id = Some("T-2".into());
+        exact.note_derived_ids(Some(&guessed), &[ID_SESSION]);
+        assert!(!exact.is_guessed(ID_SESSION));
+        assert!(exact.has_exact(ID_SESSION, "T-2") && !again.has_exact(ID_SESSION, "T-9"));
+    }
+
+    #[test]
+    fn typing_gets_the_target_without_its_guesses() {
+        let mut t = JumpTarget { tmux_target: Some("w:1.0".into()), tmux_socket_path: Some("/tmp/s".into()), ..with_ids(Some("T-9"), Some("ttys003")) };
+        t.guessed_ids = vec![ID_SESSION.into(), ID_TMUX.into()];
+        let e = t.exact_only();
+        assert_eq!((e.terminal_session_id, e.tmux_target, e.tmux_socket_path), (None, None, None));
+        assert_eq!(e.terminal_tty.as_deref(), Some("ttys003"));
+        assert!(e.guessed_ids.is_empty());
     }
 }
 

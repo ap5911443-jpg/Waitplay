@@ -252,7 +252,7 @@ function accountScreen(app) {
 
 function confirmDelete(email) {
   const input = h("input", { class: "t", placeholder: email, "aria-label": "Type your email to confirm", autocomplete: "off", spellcheck: "false" });
-  const go = h("button", { class: "btn danger", type: "button", disabled: true, onclick: () => { closeSheet(); run("deleteAccount"); } }, "Delete my account");
+  const go = h("button", { class: "btn danger", type: "button", disabled: true, onclick: () => { const typed = input.value.trim(); closeSheet(); run("deleteAccount", { email: typed }); } }, "Delete my account");
   input.addEventListener("input", () => { go.disabled = input.value.trim().toLowerCase() !== email.toLowerCase(); });
   openSheet(h("h3", {}, "Delete your account?"), h("p", { class: "muted", style: "margin:0 0 12px" }, "This permanently deletes your Vibe Play account, profile, devices and synced preferences. It cannot be undone. Your local Vibe Play settings on this computer are not touched."),
     h("label", { class: "f" }, "Type your email to confirm"), input, h("div", { class: "stack", style: "margin-top:12px" }, go, h("button", { class: "btn", type: "button", onclick: closeSheet }, "Cancel")));

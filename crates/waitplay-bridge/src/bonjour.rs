@@ -103,8 +103,9 @@ fn host_for(computer: &str) -> String {
     }
 }
 
-/// What to announce for a computer called `computer`, with the relay on `port`.
-pub fn describe(computer: &str, port: u16) -> Advert {
+/// What to announce for a computer called `computer`, with the relay on `port`. `server_id` is the relay's identity (TXT `id`): the phone
+/// that paired with it connects only to a service that announces the same one, however the computer is named.
+pub fn describe(computer: &str, port: u16, server_id: &str) -> Advert {
     let cleaned: String = computer.chars().filter(|c| !c.is_control()).collect();
     let cleaned = cleaned.trim();
     let instance = match clip_bytes(cleaned, MAX_INSTANCE_BYTES).trim_end() {
@@ -115,7 +116,12 @@ pub fn describe(computer: &str, port: u16) -> Advert {
         instance: instance.to_string(),
         host: host_for(cleaned),
         port,
-        txt: vec![("app".to_string(), "vibeplay".to_string()), ("v".to_string(), "1".to_string()), ("name".to_string(), clip_bytes(instance, 200).to_string())],
+        txt: vec![
+            ("app".to_string(), "vibeplay".to_string()),
+            ("v".to_string(), "1".to_string()),
+            ("name".to_string(), clip_bytes(instance, 200).to_string()),
+            ("id".to_string(), clip_bytes(server_id, 64).to_string()),
+        ],
     }
 }
 
@@ -141,13 +147,16 @@ fn service_info(advert: &Advert) -> Result<ServiceInfo, String> {
 pub struct Advertiser {
     daemon: Option<ServiceDaemon>,
     fullname: String,
-    instance: String,
+    /// The computer's name as it was read when the announcement started, so a changed id is announced under the same instance name.
+    computer: String,
+    advert: Advert,
 }
 
 impl Advertiser {
     /// Starts answering for `port`. The relay listens on IPv4 only, so only IPv4 addresses are announced, and never loopback.
-    pub fn start(port: u16) -> Result<Advertiser, String> {
-        let advert = describe(&computer_name(), port);
+    pub fn start(port: u16, server_id: &str) -> Result<Advertiser, String> {
+        let computer = computer_name();
+        let advert = describe(&computer, port, server_id);
         let info = service_info(&advert)?;
         let fullname = info.get_fullname().to_string();
         let daemon = ServiceDaemon::new().map_err(|e| format!("could not start the Bonjour responder: {}", e))?;
@@ -156,7 +165,7 @@ impl Advertiser {
             .and_then(|_| daemon.register(info))
             .map_err(|e| format!("could not announce the phone relay on the network: {}", e));
         match started {
-            Ok(()) => Ok(Advertiser { daemon: Some(daemon), fullname, instance: advert.instance }),
+            Ok(()) => Ok(Advertiser { daemon: Some(daemon), fullname, computer, advert }),
             Err(e) => {
                 let _ = daemon.shutdown();
                 Err(e)
@@ -166,7 +175,17 @@ impl Advertiser {
 
     /// The name the phone lists.
     pub fn instance(&self) -> &str {
-        &self.instance
+        &self.advert.instance
+    }
+
+    /// Announces a different server id under the same name and port (the responder re-announces a service registered again).
+    pub fn set_server_id(&mut self, server_id: &str) -> Result<(), String> {
+        let daemon = self.daemon.as_ref().ok_or_else(|| "the Bonjour responder is not running".to_string())?;
+        let advert = describe(&self.computer, self.advert.port, server_id);
+        let info = service_info(&advert)?;
+        daemon.register(info).map_err(|e| format!("could not announce the phone relay on the network: {}", e))?;
+        self.advert = advert;
+        Ok(())
     }
 }
 
@@ -188,25 +207,37 @@ impl Drop for Advertiser {
 mod tests {
     use super::*;
 
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_server_id_is_announced_in_the_txt_record_whatever_the_computer_is_called() {
+        for name in ["Ana's MacBook Pro", "DESKTOP-9F2K", "مكتبي", ""] {
+            let a = describe(name, 3151, ID);
+            assert_eq!(a.txt.iter().filter(|(k, _)| k == "id").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), vec![ID], "{name:?}");
+            assert!(service_info(&a).is_ok());
+        }
+        assert_ne!(describe("A", 1, ID).txt, describe("A", 1, "ffffffffffffffffffffffffffffffff").txt, "another id is another record");
+    }
+
     #[test]
     fn the_phone_lists_the_computer_by_its_name_and_the_host_is_a_plain_dns_label() {
-        let a = describe("Ana's MacBook Pro", 3151);
+        let a = describe("Ana's MacBook Pro", 3151, ID);
         assert_eq!((a.instance.as_str(), a.host.as_str(), a.port), ("Ana's MacBook Pro", "vibeplay-ana-s-macbook-pro.local.", 3151));
         assert!(a.txt.contains(&("app".to_string(), "vibeplay".to_string())));
         assert!(service_info(&a).is_ok());
         // Windows names are upper case and may have no spaces at all
-        assert_eq!(describe("DESKTOP-9F2K", 1).host, "vibeplay-desktop-9f2k.local.");
+        assert_eq!(describe("DESKTOP-9F2K", 1, ID).host, "vibeplay-desktop-9f2k.local.");
     }
 
     #[test]
     fn names_a_dns_label_cannot_carry_still_give_a_valid_unique_host() {
-        let arabic = describe("مكتبي", 3151);
+        let arabic = describe("مكتبي", 3151, ID);
         assert_eq!(arabic.instance, "مكتبي", "the phone shows the name as typed");
         assert!(arabic.host.starts_with("vibeplay-host-") && arabic.host.ends_with(".local."), "{}", arabic.host);
-        assert_ne!(arabic.host, describe("حاسوبي", 3151).host, "two such computers do not share a host name");
+        assert_ne!(arabic.host, describe("حاسوبي", 3151, ID).host, "two such computers do not share a host name");
         assert!(service_info(&arabic).is_ok());
 
-        let blank = describe("  \u{7}\n ", 3151);
+        let blank = describe("  \u{7}\n ", 3151, ID);
         assert_eq!(blank.instance, "Vibe Play");
         assert!(blank.host.starts_with("vibeplay-host-"));
         assert!(service_info(&blank).is_ok());
@@ -215,13 +246,13 @@ mod tests {
     #[test]
     fn long_names_are_cut_on_a_character_boundary_to_one_dns_label() {
         let name = "é".repeat(100);
-        let a = describe(&name, 3151);
+        let a = describe(&name, 3151, ID);
         assert!(a.instance.len() <= MAX_INSTANCE_BYTES && a.instance.chars().all(|c| c == 'é'), "{}", a.instance.len());
-        let long = describe(&"a".repeat(100), 3151);
+        let long = describe(&"a".repeat(100), 3151, ID);
         assert!(long.host.len() <= "vibeplay-.local.".len() + MAX_HOST_LABEL_CHARS);
         assert!(service_info(&long).is_ok());
         // an instance name with a dot or backslash is escaped by the responder, not rejected
-        assert!(service_info(&describe(r"my.pc\home", 3151)).is_ok());
+        assert!(service_info(&describe(r"my.pc\home", 3151, ID)).is_ok());
     }
 
     #[test]

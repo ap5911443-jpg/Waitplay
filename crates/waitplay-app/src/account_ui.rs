@@ -185,7 +185,7 @@ impl AccountUi {
                         "signOutOthers" => svc.sign_out_others().map(|_| ""),
                         "revokeDevice" => svc.revoke_device(&id).map(|_| ""),
                         "setName" => svc.set_display_name(&name).map(|_| ""),
-                        "deleteAccount" => svc.delete_account().map(|_| ""),
+                        "deleteAccount" => svc.delete_account(&email).map(|_| ""),
                         _ => Err(AuthError::State("Unknown request.")),
                     };
                     let result = match outcome {

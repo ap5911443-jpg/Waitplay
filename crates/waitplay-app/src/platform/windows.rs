@@ -469,7 +469,10 @@ struct WinSend<'a> {
     pid: u32,
     cwd: &'a str,
     term_env: &'a waitplay_core::term_env::TermEnv,
+    /// The session's target without its guessed identifiers: the jump that precedes typing is aimed with this one only.
     jump_target: Option<&'a waitplay_core::session_state::JumpTarget>,
+    /// `false` when the session's place was only guessed: nothing is typed into a window then.
+    may_type: bool,
 }
 
 impl crate::text_send::Host for WinSend<'_> {
@@ -486,6 +489,10 @@ impl crate::text_send::Host for WinSend<'_> {
     /// while another window has the focus would go to that window. A terminal whose tab could not be told from the others gets nothing,
     /// since the text would land in another agent's prompt.
     fn keystrokes(&mut self, keys: &[crate::text_send::Key]) -> bool {
+        if !self.may_type {
+            crate::wp_warn!("reply not typed: where the session runs was only guessed (folder or title), not reported");
+            return false;
+        }
         let req = JumpRequest {
             id: String::new(),
             agent: String::new(),
@@ -564,8 +571,10 @@ fn type_keys(keys: &[crate::text_send::Key], window: WindowId) -> bool {
 /// that can name the pane, otherwise by bringing its window forward and typing. `false` when it could not be delivered.
 pub fn send_text_to_session(pid: u32, cwd: &str, _tty: &str, term_env: &waitplay_core::term_env::TermEnv, jump_target: Option<&waitplay_core::session_state::JumpTarget>, text: &str) -> bool {
     let (_, host) = session_host(pid, term_env);
-    let mut h = WinSend { pid, cwd, term_env, jump_target };
-    // the resolved jump target (a WezTerm pane, a tmux pane of the WSL distribution the hook named) completes what the hook reported
+    let aimed = crate::text_send::typing_target(jump_target);
+    let mut h = WinSend { pid, cwd, term_env, jump_target: aimed.as_ref(), may_type: crate::text_send::keystrokes_allowed(jump_target) };
+    // the resolved jump target (a WezTerm pane, a tmux pane of the WSL distribution the hook named) completes what the hook reported,
+    // as far as it was matched exactly (see `text_send::with_jump_target`)
     let (env, _) = crate::text_send::with_jump_target(crate::jump::Os::Windows, term_env, "", jump_target);
     crate::text_send::execute(crate::jump::Os::Windows, &env, "", &host, text, &mut h)
 }

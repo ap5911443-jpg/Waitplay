@@ -88,9 +88,11 @@ pub fn set_display_name(c: &Client, token: &str, uid: &str, name: &str) -> Resul
     c.call("PATCH", &format!("/rest/v1/profiles?id=eq.{}", crate::pkce::urlencode(uid)), Some(token), Some(json!({"display_name": name}))).map(|_| ())
 }
 
-/// Calls the `delete-account` Edge Function, which verifies the caller's token and deletes that user (service role stays server-side).
-pub fn delete_account(c: &Client, token: &str) -> Result<()> {
-    c.call("POST", "/functions/v1/delete-account", Some(token), Some(json!({"confirm": true}))).map(|_| ())
+/// Calls the `delete-account` Edge Function, which verifies the caller's token and deletes that user (service role stays server-side). The
+/// function also wants the account's `email` (the one the user typed to confirm) and refuses with `reauth_required` unless the account was
+/// signed in to in the last few minutes.
+pub fn delete_account(c: &Client, token: &str, email: &str) -> Result<()> {
+    c.call("POST", "/functions/v1/delete-account", Some(token), Some(json!({"confirm": true, "email": email}))).map(|_| ())
 }
 
 /// The signed-in user's saved preferences (one row, `user_preferences.data`), or `None` when nothing was saved yet.

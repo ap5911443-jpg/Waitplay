@@ -501,7 +501,7 @@ fn email_restrictions_of_the_built_in_mail_service_are_explained() {
 fn account_deletion_calls_the_function_then_removes_every_local_trace() {
     let mock = Mock::start(|r| match (r.method.as_str(), r.path.split('?').next().unwrap()) {
         ("POST", "/auth/v1/token") => (200, token_json("u1", "ACCESS-1", "REFRESH-1")),
-        ("POST", "/functions/v1/delete-account") => { assert_eq!(r.headers["authorization"], "Bearer ACCESS-1"); (200, json!({"deleted": true})) }
+        ("POST", "/functions/v1/delete-account") => { assert_eq!(r.headers["authorization"], "Bearer ACCESS-1"); assert_eq!(r.body, json!({"confirm": true, "email": "ada@example.com"})); (200, json!({"deleted": true})) }
         ("POST", "/rest/v1/rpc/register_device") => (200, json!("ok")),
         ("GET", "/rest/v1/profiles") => (200, json!([{"display_name": "Ada", "status": "active"}])),
         ("GET", "/rest/v1/entitlements") => (200, json!([])),
@@ -512,7 +512,7 @@ fn account_deletion_calls_the_function_then_removes_every_local_trace() {
     let svc = service(&mock, &store, &dir);
     svc.sign_in_password("ada@example.com", "correct-horse").unwrap();
     svc.device_id();
-    svc.delete_account().unwrap();
+    svc.delete_account("ada@example.com").unwrap();
     assert_eq!(mock.count("/functions/v1/delete-account"), 1);
     assert_eq!(svc.view()["state"], "signedOut");
     assert_eq!(store.load().unwrap(), None);
@@ -530,7 +530,7 @@ fn a_failed_account_deletion_keeps_the_user_signed_in() {
     let (store, dir) = (SharedStore::default(), scratch("delfail"));
     let svc = service(&mock, &store, &dir);
     svc.sign_in_password("ada@example.com", "correct-horse").unwrap();
-    assert!(svc.delete_account().is_err());
+    assert!(svc.delete_account("ada@example.com").is_err());
     assert_eq!(svc.view()["state"], "signedIn");
     assert!(store.load().unwrap().is_some());
 }
@@ -575,6 +575,24 @@ fn a_device_removed_from_the_account_signs_out_locally_on_the_next_heartbeat() {
 }
 
 #[test]
+fn a_deletion_the_server_wants_a_fresher_sign_in_for_says_so_and_changes_nothing() {
+    let mock = Mock::start(|r| match r.path.split('?').next().unwrap() {
+        "/auth/v1/token" => (200, token_json("u1", "ACCESS-1", "REFRESH-1")),
+        "/functions/v1/delete-account" => (403, json!({"error": "reauth_required"})),
+        "/rest/v1/rpc/register_device" => (200, json!("ok")),
+        _ => (200, json!([])),
+    });
+    let (store, dir) = (SharedStore::default(), scratch("delreauth"));
+    let svc = service(&mock, &store, &dir);
+    svc.sign_in_password("ada@example.com", "correct-horse").unwrap();
+    let err = svc.delete_account("ada@example.com").unwrap_err();
+    assert_eq!(err.user_message(), "For your safety, sign out, sign in again and then delete the account.");
+    assert_eq!(svc.view()["state"], "signedIn");
+    assert!(store.load().unwrap().unwrap().contains("REFRESH-1"));
+    assert!(dir.join("account.json").exists());
+}
+
+#[test]
 fn every_refusal_of_the_deletion_function_leaves_the_account_and_the_local_sign_in_untouched() {
     for status in [400u16, 401, 403, 404, 429, 500, 502] {
         let mock = Mock::start(move |r| match r.path.split('?').next().unwrap() {
@@ -586,7 +604,7 @@ fn every_refusal_of_the_deletion_function_leaves_the_account_and_the_local_sign_
         let (store, dir) = (SharedStore::default(), scratch("delrefused"));
         let svc = service(&mock, &store, &dir);
         svc.sign_in_password("ada@example.com", "correct-horse").unwrap();
-        let err = svc.delete_account().unwrap_err();
+        let err = svc.delete_account("ada@example.com").unwrap_err();
         let text = err.user_message().to_lowercase();
         assert!(text.contains("not deleted") || text.contains("too many") || text.contains("no connection"), "status {status}: {text}");
         assert_eq!(svc.view()["state"], "signedIn", "status {status}: a failed deletion must not sign the user out");

@@ -801,6 +801,8 @@
     ["follows the active window", "跟随活动窗口", "跟隨活動視窗"],
     ["manual", "手动", "手動"],
     ["manual missing, automatic fallback", "所选显示器不可用，已自动回退", "所選顯示器無法使用，已自動退回"],
+    /* account deletion needs a recent sign-in */
+    ["For your safety, sign out, sign in again and then delete the account.", "为了你的账户安全，请先退出登录，重新登录后再删除账户。", "為了你的帳戶安全，請先登出，重新登入後再刪除帳戶。"],
   ];
   /* templates whose parts are numbers: they never match a longer text that merely ends the same way */
   const NUMERIC = new Set([

@@ -1071,7 +1071,7 @@ body.demo #wrap{margin:0 auto}
     if (x.prompt) out.push(cmdBox(x.prompt));
     const row = el('div', 'pbtns apb' + (x.busy ? ' busy' : ''));
     (x.choices || []).slice().sort((a, b) => (EXT_RANK[a.kind] ?? 3) - (EXT_RANK[b.kind] ?? 3)).forEach(c => {
-      const b = btn(c.kind === 'allow' ? 'pb allow' : c.kind === 'deny' ? 'pb deny' : c.kind === 'always' ? 'pb opt alw' : 'pb ask', c.label, () => send({t:'externalApprove', id:r.id, choice:c.id}));
+      const b = btn(c.kind === 'allow' ? 'pb allow' : c.kind === 'deny' ? 'pb deny' : c.kind === 'always' ? 'pb opt alw' : 'pb ask', c.label, () => send({t:'externalApprove', id:r.id, choice:c.id, promptId:x.promptId || ''}));
       if (x.busy) b.disabled = true;
       row.append(b);
     });

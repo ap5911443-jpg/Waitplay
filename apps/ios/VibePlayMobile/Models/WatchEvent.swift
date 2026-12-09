@@ -13,6 +13,8 @@ struct WatchPermissionEvent: Codable, Sendable {
     var primaryAction: String
     var secondaryAction: String
     var requestID: String
+    /// The summary was shortened (it says so at its end): the relay refuses an Allow for this request, so none is offered.
+    var truncated: Bool
 }
 
 struct WatchQuestionEvent: Codable, Sendable {
@@ -43,6 +45,18 @@ struct WatchPairRequest: Codable, Sendable {
 
 struct WatchPairResponse: Codable, Sendable {
     var token: String
+    /// The relay's identity: stored with the pairing, and the only one the app connects to afterwards.
+    var serverId: String
+}
+
+/// `GET /whoami`: the relay's id; its proof that it knows a token is in the `x-relay-proof` header.
+struct WatchWhoamiResponse: Codable, Sendable {
+    var serverId: String
+}
+
+/// The body of an error answer.
+struct WatchErrorResponse: Codable, Sendable {
+    var error: String
 }
 
 // MARK: - Resolution
@@ -68,6 +82,8 @@ struct WatchEvent: Identifiable {
     let agentTool: String
     let sessionID: String
     let workingDirectory: String?
+    /// The summary of a permission request was shortened: it cannot be allowed from the phone, only denied.
+    var isTruncated: Bool = false
     /// Whether this event has been resolved (user acted on it or Mac resolved it).
     var isResolved: Bool = false
     /// When the event was resolved (set alongside isResolved).
@@ -146,7 +162,8 @@ struct WatchEvent: Identifiable {
             ),
             agentTool: event.agentTool,
             sessionID: event.sessionID,
-            workingDirectory: event.workingDirectory
+            workingDirectory: event.workingDirectory,
+            isTruncated: event.truncated
         )
     }
 

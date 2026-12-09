@@ -381,6 +381,7 @@ fn the_iphone_app_decodes_exactly_the_fields_the_relay_sends() {
                 primary_action: "Allow".into(),
                 secondary_action: "Deny".into(),
                 request_id: "r".into(),
+                truncated: false,
             }),
         ),
         (
@@ -409,7 +410,8 @@ fn the_iphone_app_decodes_exactly_the_fields_the_relay_sends() {
     // the two bodies the phone posts
     assert_eq!(sorted(swift_struct_fields(&swift, "WatchPairRequest").into_iter().map(|f| f.0).collect()), vec!["code"]);
     assert_eq!(sorted(swift_struct_fields(&swift, "WatchResolutionRequest").into_iter().map(|f| f.0).collect()), vec!["action", "requestID"]);
-    assert_eq!(sorted(swift_struct_fields(&swift, "WatchPairResponse").into_iter().map(|f| f.0).collect()), vec!["token"]);
+    assert_eq!(sorted(swift_struct_fields(&swift, "WatchPairResponse").into_iter().map(|f| f.0).collect()), vec!["serverId", "token"]);
+    assert_eq!(sorted(swift_struct_fields(&swift, "WatchWhoamiResponse").into_iter().map(|f| f.0).collect()), vec!["serverId"]);
     assert_eq!(sorted(swift_struct_fields(&swift, "WatchStatusResponse").into_iter().map(|f| f.0).collect()), vec!["activeSessionCount", "connected"]);
 }
 

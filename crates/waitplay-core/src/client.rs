@@ -28,6 +28,35 @@ pub struct PermissionDecision {
     pub interrupt: bool,
 }
 
+/// What a listener on the bridge port is, seen from a client that holds the bridge token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verified {
+    /// The listener answered `GET /health` with the proof only the holder of this user's token can make: it is our bridge.
+    Yes,
+    /// Something accepts connections but cannot prove it: a bridge from before the proof existed (still running after an update), a
+    /// bridge with another token, or an unrelated program.
+    No,
+    /// Nothing listens on the port.
+    Down,
+}
+
+/// The proof is only asked from a listener that already accepted a connection, so a dead port answers quickly.
+fn proves_token(port: u16, token: &str, timeout: Duration) -> bool {
+    let mut raw = [0u8; 12];
+    let nonce: String = if getrandom::fill(&mut raw).is_ok() { raw.iter().map(|b| format!("{:02x}", b)).collect() } else { return false };
+    ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .build()
+        .get(&format!("http://127.0.0.1:{}/health", port))
+        .set("x-bridge-nonce", &nonce)
+        .call()
+        .ok()
+        .and_then(|r| r.into_string().ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("proof").and_then(|p| p.as_str()).map(str::to_string))
+        .is_some_and(|p| p == token::proof(token, &nonce))
+}
+
 pub struct BridgeClient {
     port: u16,
 }
@@ -55,6 +84,21 @@ impl BridgeClient {
         ureq::AgentBuilder::new().timeout(timeout).build()
     }
 
+    /// Whether the listener on `port` is the bridge that holds this user's token (see [`Verified`]). The app uses it to tell an old
+    /// bridge left over from before an update (answers, cannot prove) from a healthy one and from a free port.
+    pub fn verified(port: u16) -> Verified {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_err() {
+            return Verified::Down;
+        }
+        let token = token::find_token();
+        if !token.is_empty() && proves_token(port, &token, Duration::from_millis(800)) {
+            Verified::Yes
+        } else {
+            Verified::No
+        }
+    }
+
     /// The bridge token, but only once the listener on the port has shown it holds that token (`GET /health` with a fresh nonce must
     /// come back with [`token::proof`]). Anything else on the port (a program that bound it first, another user's) gets an empty token:
     /// it learns nothing and its answers are not trusted, in particular not a permission "allow". The result is remembered for a few
@@ -72,17 +116,7 @@ impl BridgeClient {
                 return if ok { token } else { String::new() };
             }
         }
-        let mut raw = [0u8; 12];
-        let nonce: String = if getrandom::fill(&mut raw).is_ok() { raw.iter().map(|b| format!("{:02x}", b)).collect() } else { return String::new() };
-        let ok = Self::agent(Duration::from_millis(500))
-            .get(&self.url("/health"))
-            .set("x-bridge-nonce", &nonce)
-            .call()
-            .ok()
-            .and_then(|r| r.into_string().ok())
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("proof").and_then(|p| p.as_str()).map(str::to_string))
-            .is_some_and(|p| p == token::proof(&token, &nonce));
+        let ok = proves_token(self.port, &token, Duration::from_millis(500));
         *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.port, token.clone(), Instant::now(), ok));
         if ok { token } else { String::new() }
     }
@@ -230,5 +264,51 @@ impl BridgeClient {
             .send_string(&serde_json::to_string(report).map_err(|e| e.to_string())?)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A one-connection-at-a-time fake bridge: answers every request, with the proof for the nonce it was sent when `token` is given.
+    fn fake_bridge(token: Option<&'static str>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let nonce = request.lines().find_map(|l| l.to_ascii_lowercase().starts_with("x-bridge-nonce:").then(|| l.split_once(':').unwrap().1.trim().to_string())).unwrap_or_default();
+                let body = match token {
+                    Some(t) => format!("{{\"ok\":true,\"proof\":\"{}\"}}", token::proof(t, &nonce)),
+                    None => "{\"ok\":true}".to_string(),
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn verified_tells_our_bridge_an_old_one_and_a_free_port_apart() {
+        const TOKEN: &str = "unit-test-token-for-verified";
+        std::env::set_var("BRIDGE_AUTH_TOKEN", TOKEN);
+        let ours = fake_bridge(Some(TOKEN));
+        let other_token = fake_bridge(Some("someone-elses-token"));
+        let old = fake_bridge(None); // a bridge from before /health carried a proof
+        let free = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(BridgeClient::verified(ours), Verified::Yes);
+        assert_eq!(BridgeClient::verified(other_token), Verified::No);
+        assert_eq!(BridgeClient::verified(old), Verified::No);
+        assert_eq!(BridgeClient::verified(free), Verified::Down);
+        std::env::remove_var("BRIDGE_AUTH_TOKEN");
     }
 }

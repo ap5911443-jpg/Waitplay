@@ -83,10 +83,16 @@
       c.appendChild(el("h2", null, d.agentTool + " asks to use " + d.title));
       c.appendChild(el("div", "meta", d.workingDirectory || ""));
       c.appendChild(el("div", "body", d.summary || ""));
-      var row = el("div", "row"), ok = el("button", "primary", d.primaryAction || "Allow"), no = el("button", "deny", d.secondaryAction || "Deny");
-      ok.type = no.type = "button";
-      ok.onclick = function () { answer(d.requestID, "Allow", c); }; no.onclick = function () { answer(d.requestID, "Deny", c); };
-      row.appendChild(ok); row.appendChild(no); c.appendChild(row); add(d.requestID, c);
+      var row = el("div", "row"), no = el("button", "deny", d.secondaryAction || "Deny");
+      no.type = "button";
+      no.onclick = function () { answer(d.requestID, "Deny", c); };
+      // a request whose summary was shortened cannot be allowed from here (the relay refuses it): only Deny
+      if (!d.truncated) {
+        var ok = el("button", "primary", d.primaryAction || "Allow");
+        ok.type = "button"; ok.onclick = function () { answer(d.requestID, "Allow", c); };
+        row.appendChild(ok);
+      }
+      row.appendChild(no); c.appendChild(row); add(d.requestID, c);
     },
     questionAsked: function (d) {
       var c = el("div", "card");

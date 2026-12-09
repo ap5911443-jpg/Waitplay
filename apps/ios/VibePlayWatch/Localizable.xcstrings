@@ -69,6 +69,23 @@
         }
       }
     },
+    "Shortened: allow it on your computer, or deny it here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已截短：请在电脑上允许，或在此拒绝。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已截短：請在電腦上允許，或在此拒絕。"
+          }
+        }
+      }
+    },
     "iPhone connected": {
       "extractionState": "manual",
       "localizations": {

@@ -16,6 +16,8 @@ final class NotificationManager: NSObject, ObservableObject {
     // MARK: - Category Identifiers
 
     static let permissionCategoryID = "PERMISSION_REQUEST"
+    /// A permission request whose summary was shortened: Deny only. It cannot be allowed from a notification, the relay refuses it.
+    static let permissionTruncatedCategoryID = "PERMISSION_REQUEST_TRUNCATED"
     static let sessionCompletedCategoryID = "SESSION_COMPLETED"
     /// Question categories are dynamically generated: "QUESTION_<requestID>"
     static let questionCategoryPrefix = "QUESTION_"
@@ -62,13 +64,19 @@ final class NotificationManager: NSObject, ObservableObject {
             intentIdentifiers: []
         )
 
+        let truncatedPermissionCategory = UNNotificationCategory(
+            identifier: Self.permissionTruncatedCategoryID,
+            actions: [denyAction],
+            intentIdentifiers: []
+        )
+
         let completedCategory = UNNotificationCategory(
             identifier: Self.sessionCompletedCategoryID,
             actions: [],
             intentIdentifiers: []
         )
 
-        center.setNotificationCategories([permissionCategory, completedCategory])
+        center.setNotificationCategories([permissionCategory, truncatedPermissionCategory, completedCategory])
         Self.logger.info("Registered static notification categories")
     }
 
@@ -82,7 +90,7 @@ final class NotificationManager: NSObject, ObservableObject {
         content.subtitle = event.workingDirectory ?? ""
         content.body = "\(event.title): \(event.summary)"
         content.sound = .default
-        content.categoryIdentifier = Self.permissionCategoryID
+        content.categoryIdentifier = event.truncated ? Self.permissionTruncatedCategoryID : Self.permissionCategoryID
         content.userInfo = [
             "requestID": event.requestID,
             "sessionID": event.sessionID,
@@ -250,6 +258,8 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         let action: String
         switch actionID {
         case Self.allowActionID:
+            // a shortened request is never allowed from a notification: its category has no Allow, and this covers a stale one
+            guard response.notification.request.content.categoryIdentifier != Self.permissionTruncatedCategoryID else { return }
             action = "allow"
         case Self.denyActionID:
             action = "deny"

@@ -86,12 +86,10 @@ fn set_active_in(root: &Path, account: Option<&str>) {
 
 /// The app recorded that nobody is signed in. Only the account-enabled app writes this, so builds without an account service, and
 /// machines where it never ran, are never "signed out".
-#[cfg(any(target_os = "macos", test))]
 pub fn signed_out() -> bool {
     signed_out_in(&account_root(&default_dir()))
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn signed_out_in(root: &Path) -> bool {
     read_trim(&root.join("active-account")).as_deref() == Some("-")
 }

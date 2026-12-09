@@ -10,6 +10,7 @@ use super::menu_model::{self, Entry};
 use super::native::{self, KillOnClose, NotchShape};
 use super::status::{self, SessionsView, Status};
 use super::{icons, integrations, login_item};
+use crate::bridge_guard;
 use crate::account_sync;
 use crate::logins;
 use crate::account_ui::{AccountUi, Notify};
@@ -202,10 +203,6 @@ fn page_theme(a: Appearance) -> wry::Theme {
     }
 }
 
-fn bridge_reachable() -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], paths::bridge_port()));
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
-}
 
 fn parse_hotkey(text: &str) -> Result<global_hotkey::hotkey::HotKey, String> {
     let hk: global_hotkey::hotkey::HotKey = text.parse().map_err(|e| format!("{}", e))?;
@@ -299,17 +296,51 @@ struct Supervisor {
     watchers: HashMap<&'static str, Helper>,
     /// Every helper is assigned to it; closing it (quit or crash) ends them all.
     job: Option<KillOnClose>,
+    /// The port is not looked at again before this (a probe costs a request, and a foreign listener stays foreign).
+    bridge_check: Instant,
 }
 
 impl Supervisor {
     fn new() -> Supervisor {
-        Supervisor { bridge: Helper::new(), watchers: HashMap::new(), job: KillOnClose::new() }
+        Supervisor { bridge: Helper::new(), watchers: HashMap::new(), job: KillOnClose::new(), bridge_check: Instant::now() }
     }
 
+    /// Keeps one bridge that this app can trust running. A listener that answers `/health` without the proof for this user's token is
+    /// an old `waitplay-bridge` of this install that survived an update (ended and replaced here) or another program (left alone,
+    /// the user is told through the bridge notice).
     fn ensure_bridge(&mut self) {
         self.bridge.reap("waitplay-bridge");
-        if self.bridge.child.is_none() && !bridge_reachable() {
-            self.bridge.start("waitplay-bridge", &paths::sibling_exe("waitplay-bridge"), &[], self.job.as_ref());
+        if self.bridge.child.is_some() || Instant::now() < self.bridge_check {
+            return;
+        }
+        let port = paths::bridge_port();
+        let mut action = bridge_guard::assess(port);
+        if action == bridge_guard::Action::KillThenStart {
+            wp_warn!("the bridge on port {} cannot prove its token (left from before an update?); replacing it", port);
+            match bridge_guard::replace_stale(port) {
+                Ok(()) => action = bridge_guard::Action::StartNew,
+                Err(e) => {
+                    wp_warn!("{}", e);
+                    self.bridge.last_error = Some(format!("The old Vibe Play bridge on port {} could not be replaced: {}", port, e));
+                    self.bridge_check = Instant::now() + Duration::from_secs(30);
+                    return;
+                }
+            }
+        }
+        match action {
+            bridge_guard::Action::StartNew => {
+                self.bridge_check = Instant::now();
+                self.bridge.start("waitplay-bridge", &paths::sibling_exe("waitplay-bridge"), &[], self.job.as_ref());
+            }
+            bridge_guard::Action::Warn => {
+                wp_warn!("port {} is used by a program that is not the Vibe Play bridge", port);
+                self.bridge.last_error = Some(bridge_guard::warning(port));
+                self.bridge_check = Instant::now() + Duration::from_secs(30);
+            }
+            _ => {
+                self.bridge.last_error = None;
+                self.bridge_check = Instant::now() + Duration::from_secs(5);
+            }
         }
     }
 
@@ -1903,18 +1934,18 @@ impl App {
 
     /// A button of an approval that happens inside another app (the IDE rows of the island). `open` only brings the IDE forward; the
     /// others press the prompt's own buttons on a worker thread and the row shows the outcome.
-    fn external_approve(&mut self, id: &str, choice: &str) {
+    fn external_approve(&mut self, id: &str, choice: &str, prompt_id: &str) {
         if choice == crate::ide_approve::OPEN {
             self.island.coord.dismiss_for_jump();
             self.focus_session(id);
             return;
         }
-        let Some(job) = self.external.begin(id, choice) else { return };
+        let Some(job) = self.external.begin(id, choice, prompt_id) else { return };
         let proxy = self.proxy.clone();
         let spawned = std::thread::Builder::new().name("wp-ide-approve".into()).spawn({
             let job = job.clone();
             move || {
-                let result = crate::ide_approve::approve(&job.cwd, &job.choice);
+                let result = crate::ide_approve::approve(&job.cwd, &job.choice, &job.prompt);
                 let _ = proxy.send_event(Ev::Approved(job.id, result));
             }
         });
@@ -2475,7 +2506,7 @@ impl App {
             "externalApprove" => {
                 let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 let session = if v.get("session").is_some() { text("session") } else { text("id") };
-                self.external_approve(&session, &text("choice"));
+                self.external_approve(&session, &text("choice"), &text("promptId"));
             }
             other => wp_warn!("widget page sent an unknown message {:?}", other),
         }

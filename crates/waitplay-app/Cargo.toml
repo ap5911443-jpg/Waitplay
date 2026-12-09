@@ -16,6 +16,8 @@ waitplay-core.workspace = true
 waitplay-auth = { path = "../waitplay-auth" }
 serde.workspace = true
 serde_json.workspace = true
+# the identity of an IDE prompt (see ide_approve): already in the lock file through waitplay-core
+sha2 = "0.10"
 # the update check: one HTTPS request to GitHub's releases API (see updater.rs)
 ureq = { workspace = true, features = ["tls"] }
 tao = "0.37.2"
@@ -43,6 +45,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Console",

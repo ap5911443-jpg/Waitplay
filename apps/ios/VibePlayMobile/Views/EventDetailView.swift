@@ -89,12 +89,19 @@ struct EventDetailView: View {
                 HStack {
                     Text("Available actions")
                     Spacer()
-                    Text(primaryAction)
-                        .foregroundStyle(.green)
-                    Text("/")
-                        .foregroundStyle(.secondary)
+                    if !event.isTruncated {
+                        Text(primaryAction)
+                            .foregroundStyle(.green)
+                        Text("/")
+                            .foregroundStyle(.secondary)
+                    }
                     Text(secondaryAction)
                         .foregroundStyle(.red)
+                }
+                if event.isTruncated {
+                    Text("This request was shortened. Allow it on your computer; you can still deny it here.")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
                 }
             }
 
@@ -126,10 +133,12 @@ struct EventDetailView: View {
         Section {
             switch event.kind {
             case let .permissionRequested(_, _, requestID, primaryAction, secondaryAction):
-                Button {
-                    postResolution(requestID: requestID, action: primaryAction.lowercased())
-                } label: {
-                    Label(primaryAction, systemImage: "checkmark.circle")
+                if !event.isTruncated {
+                    Button {
+                        postResolution(requestID: requestID, action: primaryAction.lowercased())
+                    } label: {
+                        Label(primaryAction, systemImage: "checkmark.circle")
+                    }
                 }
 
                 Button(role: .destructive) {

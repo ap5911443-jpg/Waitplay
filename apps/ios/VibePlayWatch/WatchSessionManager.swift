@@ -119,7 +119,7 @@ final class WatchSessionManager: NSObject, ObservableObject {
             content.title = p.agentTool
             content.subtitle = p.title
             content.body = p.summary
-            content.categoryIdentifier = "PERMISSION_REQUEST"
+            content.categoryIdentifier = p.truncated ? "PERMISSION_REQUEST_TRUNCATED" : "PERMISSION_REQUEST"
             content.userInfo = ["requestID": requestID]
 
         case .question(let q):
@@ -167,6 +167,8 @@ extension WatchSessionManager: UNUserNotificationCenterDelegate {
 
         switch response.actionIdentifier {
         case "ALLOW":
+            // a shortened request is never allowed from a notification: its category has no Allow, and this covers a stale one
+            guard response.notification.request.content.categoryIdentifier != "PERMISSION_REQUEST_TRUNCATED" else { return }
             resolve(requestID: requestID, action: "allow")
         case "DENY":
             resolve(requestID: requestID, action: "deny")

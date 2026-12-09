@@ -8,13 +8,15 @@ struct DiscoveredMac: Identifiable, Hashable {
     let id: String          // NWBrowser.Result identifier
     let name: String        // Human-readable Mac name from Bonjour TXT or service name
     let endpoint: NWEndpoint
+    /// The relay's identity from the TXT record (`id`); nil when the service does not announce a valid one.
+    let serverID: String?
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
     }
 
     static func == (lhs: DiscoveredMac, rhs: DiscoveredMac) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id && lhs.serverID == rhs.serverID
     }
 }
 
@@ -35,7 +37,8 @@ final class BonjourDiscovery: ObservableObject {
         let params = NWParameters()
         params.includePeerToPeer = true
 
-        let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: nil), using: params)
+        // `bonjourWithTXTRecord` so that every result carries the record (the relay's `id` is in it)
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: nil), using: params)
 
         browser.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
@@ -71,6 +74,11 @@ final class BonjourDiscovery: ObservableObject {
         discoveredMacs = []
     }
 
+    /// A server id is 32 lower-case hex digits.
+    static func isValidServerID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
     // MARK: - Private
 
     private func updateDiscoveredMacs(from results: Set<NWBrowser.Result>) {
@@ -88,7 +96,12 @@ final class BonjourDiscovery: ObservableObject {
                 id = "\(result.endpoint)"
             }
 
-            return DiscoveredMac(id: id, name: name, endpoint: result.endpoint)
+            var serverID: String?
+            if case let .bonjour(record) = result.metadata, let announced = record["id"], Self.isValidServerID(announced) {
+                serverID = announced
+            }
+
+            return DiscoveredMac(id: id, name: name, endpoint: result.endpoint, serverID: serverID)
         }
 
         Self.logger.info("Discovered \(self.discoveredMacs.count) Mac(s)")

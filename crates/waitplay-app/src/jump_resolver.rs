@@ -22,7 +22,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use waitplay_core::process_monitoring::{normalized_path_for_matching, supported_terminal_app, ProcessSnapshot};
-use waitplay_core::session_state::{AgentSession, JumpTarget};
+use waitplay_core::session_state::{AgentSession, JumpTarget, ID_SESSION, ID_TMUX, ID_TTY};
 use waitplay_core::subprocess;
 
 /// `GhosttyTerminalSnapshot`.
@@ -298,6 +298,9 @@ pub(crate) fn corrected_ghostty_jump_target(session: &AgentSession, snapshot: &G
         changed = true;
     }
 
+    // no pass of Ghostty's matching finds an id exactly: the working directory and the pane title are all it has (the id that was
+    // recorded already, pass 1, did not change)
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), false, &[]);
     changed.then_some(jump_target)
 }
 
@@ -352,6 +355,9 @@ pub(crate) fn corrected_tmux_jump_target(session: &AgentSession, snapshot: &Tmux
         }
     }
 
+    // exact only when the same terminal device or the same pane id matched; a pane found by its title is a guess
+    let exact = session.jump_target.as_ref().is_some_and(|p| p.has_exact(ID_TTY, &snapshot.tty) || p.has_exact(ID_TMUX, &snapshot.pane_id));
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_TTY, ID_TMUX]);
     changed.then_some(jump_target)
 }
 
@@ -435,6 +441,8 @@ pub(crate) fn corrected_terminal_jump_target(session: &AgentSession, snapshot: &
         }
     }
 
+    let exact = session.jump_target.as_ref().is_some_and(|p| p.has_exact(ID_TTY, &snapshot.tty));
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_TTY]);
     changed.then_some(jump_target)
 }
 
@@ -541,6 +549,9 @@ pub(crate) fn corrected_wezterm_family_jump_target(session: &AgentSession, snaps
         changed = true;
     }
 
+    // exact when the pane id or the terminal device of the session is the pane's; a pane found by working directory or title is a guess
+    let exact = session.jump_target.as_ref().is_some_and(|p| p.has_exact(ID_SESSION, &snapshot.pane_id.to_string()) || snapshot.tty_name.as_deref().is_some_and(|t| p.has_exact(ID_TTY, t.trim())));
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_SESSION, ID_TTY]);
     changed.then_some(jump_target)
 }
 
@@ -853,6 +864,9 @@ pub(crate) fn corrected_process_jump_target(session: &AgentSession, process: &Pr
         }
     }
 
+    // the tmux pane of a process found by the session's own id is the session's; one found by folder is a guess
+    let exact = process.session_id.as_deref().map(str::trim) == Some(session.id.as_str());
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_TMUX]);
     changed.then_some(jump_target)
 }
 
@@ -864,6 +878,12 @@ fn needs_ghostty_probe(session: &AgentSession) -> bool {
 
 fn normalized_terminal_name(value: Option<&str>) -> Option<String> {
     value.map(|v| v.trim().to_lowercase())
+}
+
+/// Records how the identifiers of `target` that differ from `previous` were found (see `JumpTarget::guessed_ids`): those in `ids` are
+/// exact when `exact`, everything else that changed is a guess. Typing only ever uses what is not a guess.
+pub(crate) fn mark_ids(target: &mut JumpTarget, previous: Option<&JumpTarget>, exact: bool, ids: &[&str]) {
+    target.note_derived_ids(previous, if exact { ids } else { &[] });
 }
 
 fn non_empty_value(value: Option<&str>) -> Option<String> {
@@ -1318,5 +1338,59 @@ mod tests {
         assert_eq!(updates["s"].terminal_app, "Windows Terminal");
         assert_eq!(updates["g"].terminal_session_id.as_deref(), Some("T1"));
         assert_eq!(updates["g"].terminal_app, "Ghostty", "the Ghostty pass wins over the process pass");
+    }
+
+    // ── what a guess may be used for: jumping yes, typing no
+
+    #[test]
+    fn an_id_found_by_folder_or_title_is_marked_a_guess_and_an_exact_match_is_not() {
+        // Ghostty has no exact way to find its terminal: folder and title only
+        let g = session("g", Some(target("Ghostty", "", Some("/work/g"))));
+        let c = corrected_ghostty_jump_target(&g, &ghostty("T9", "/work/g", "claude")).unwrap();
+        assert_eq!((c.terminal_session_id.as_deref(), c.is_guessed(ID_SESSION)), (Some("T9"), true));
+        let fresh = corrected_ghostty_jump_target(&session("n", None), &ghostty("T9", "/work/g", "claude")).unwrap();
+        assert!(fresh.is_guessed(ID_SESSION), "a target made from a snapshot is a guess");
+
+        // tmux: the same terminal device (or pane id) is exact, a title is not
+        let by_tty = session("t", Some(with(target("iTerm", "", None), |t| t.terminal_tty = Some("/dev/ttys004".into()))));
+        let c = corrected_tmux_jump_target(&by_tty, &pane("dev:0.0", "/dev/ttys004", "x")).unwrap();
+        assert_eq!(c.tmux_target.as_deref(), Some("dev:0.0"));
+        assert!(c.guessed_ids.is_empty());
+        let by_title = session("n", Some(target("iTerm", "needle", None)));
+        let c = corrected_tmux_jump_target(&by_title, &pane("dev:1.0", "/dev/ttys009", "a needle")).unwrap();
+        assert!(c.is_guessed(ID_TMUX) && c.is_guessed(ID_TTY));
+        // a device that was itself a guess does not make the next match exact
+        let guessed_tty = session("g", Some(with(target("iTerm", "", None), |t| {
+            t.terminal_tty = Some("/dev/ttys009".into());
+            t.guessed_ids = vec![ID_TTY.into()];
+        })));
+        let c = corrected_tmux_jump_target(&guessed_tty, &pane("dev:1.0", "/dev/ttys009", "x")).unwrap();
+        assert!(c.is_guessed(ID_TMUX) && c.is_guessed(ID_TTY));
+
+        // Terminal.app: the tab with the session's device is exact, one found by title gets its device as a guess
+        let by_tty = session("t", Some(with(target("Terminal", "", None), |t| t.terminal_tty = Some("/dev/ttys001".into()))));
+        let c = corrected_terminal_jump_target(&by_tty, &TerminalTabSnapshot { tty: "/dev/ttys001".into(), custom_title: "new title".into() }).unwrap();
+        assert!(c.guessed_ids.is_empty());
+        let by_title = session("n", Some(target("Terminal", "needle", None)));
+        let c = corrected_terminal_jump_target(&by_title, &TerminalTabSnapshot { tty: "/dev/ttys002".into(), custom_title: "a needle".into() }).unwrap();
+        assert_eq!((c.terminal_tty.as_deref(), c.is_guessed(ID_TTY)), (Some("/dev/ttys002"), true));
+
+        // WezTerm: the pane of the same device is exact, one found by folder is a guess
+        let by_tty = session("t", Some(with(target("WezTerm", "", None), |t| t.terminal_tty = Some("/dev/ttys005".into()))));
+        let c = corrected_wezterm_family_jump_target(&by_tty, &wez(3, "file:///work/a", "x", Some("/dev/ttys005")), "wezterm").unwrap();
+        assert_eq!(c.terminal_session_id.as_deref(), Some("3"));
+        assert!(c.guessed_ids.is_empty());
+        let by_cwd = session("c", Some(target("WezTerm", "", Some("/work/a"))));
+        let c = corrected_wezterm_family_jump_target(&by_cwd, &wez(3, "file:///work/a", "x", None), "wezterm").unwrap();
+        assert!(c.is_guessed(ID_SESSION));
+    }
+
+    #[test]
+    fn the_tmux_pane_of_a_process_is_exact_only_when_the_process_names_the_session() {
+        let s = session("s", Some(target("Windows Terminal", "t", Some("/home/me/p"))));
+        let by_id = ProcessSnapshot { tmux_target: Some("dev:1.0".into()), ..process(Some("Windows Terminal"), Some("s"), Some("/home/me/p")) };
+        assert!(corrected_process_jump_target(&s, &by_id).unwrap().guessed_ids.is_empty());
+        let by_folder = ProcessSnapshot { tmux_target: Some("dev:1.0".into()), ..process(Some("Windows Terminal"), None, Some("/home/me/p")) };
+        assert!(corrected_process_jump_target(&s, &by_folder).unwrap().is_guessed(ID_TMUX));
     }
 }

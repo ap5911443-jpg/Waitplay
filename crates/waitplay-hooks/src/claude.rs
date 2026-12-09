@@ -341,9 +341,11 @@ pub fn host_label(var: &dyn Fn(&str) -> Option<String>) -> Option<(&'static str,
 }
 
 fn post(session: &str, event: &str, model: Value, data: Option<Map<String, Value>>) {
+    // A remote hook runs in the bridge's minimal environment: this process's folder, pid, tty and terminal are the bridge's, not Claude's
+    let remote = is_remote();
     // Claude Code runs its hooks in the project folder: that tells the widget which project this session is
     let mut data = data.unwrap_or_default();
-    if !data.contains_key("cwd") {
+    if !remote && !data.contains_key("cwd") {
         if let Ok(dir) = std::env::current_dir() {
             data.insert("cwd".into(), Value::String(dir.to_string_lossy().into_owned()));
         }
@@ -351,7 +353,7 @@ fn post(session: &str, event: &str, model: Value, data: Option<Map<String, Value
     // when the hook was started, so that a late event can be told from a new one
     data.entry("hookAt").or_insert_with(|| Value::from(hook_at()));
     // and which process (and terminal tab) it runs in, so a click in the widget can jump straight back to it
-    if !data.contains_key("pid") {
+    if !remote && !data.contains_key("pid") {
         let pid = common::parent_pid_or_self();
         data.insert("pid".into(), Value::from(pid));
         if let Some(tty) = common::tty_of(pid) {
@@ -359,7 +361,7 @@ fn post(session: &str, event: &str, model: Value, data: Option<Map<String, Value
         }
     }
     // and which pane/tab/window of which terminal (tmux pane, iTerm2 session, ...), for the exact jump
-    if !data.contains_key("termEnv") {
+    if !remote && !data.contains_key("termEnv") {
         if let Some(env) = common::term_env_value(matches!(event, "task_started" | "session_started")) {
             data.insert("termEnv".into(), env);
         }
@@ -392,8 +394,35 @@ pub fn session_for(data: &Value) -> String {
     }
 }
 
-/// The branch a session works on, for the row: where the hook runs.
-fn with_branch(data: &mut Map<String, Value>) {
+/// Whether this hook runs for another machine's Claude Code (`WAITPLAY_REMOTE=1`, set by the bridge's `/remote/hook`). Its payload is
+/// written by whoever holds the remote token: nothing in it may be opened as a path on this machine or start a helper process here.
+fn is_remote() -> bool {
+    waitplay_core::remote::is_remote_hook()
+}
+
+/// A remote payload reduced to what is only ever shown: the transcript path is dropped (it names a file on the other machine, and the
+/// hook would otherwise read it here). `cwd` and the tool's `file_path` stay as display strings; nothing opens them (see [`file_reader`]).
+pub fn strip_remote_paths(data: &mut Value) {
+    if let Some(o) = data.as_object_mut() {
+        o.remove("transcript_path");
+        o.remove("transcript");
+    }
+}
+
+/// The reader of the files a diff preview shows: the session's own folder for a local hook, nothing for a remote one.
+fn file_reader<'a>(remote: bool, cwd: &'a str) -> Box<dyn Fn(&str) -> Option<String> + 'a> {
+    if remote {
+        Box::new(|_| None)
+    } else {
+        Box::new(local_file(cwd))
+    }
+}
+
+/// The branch a session works on, for the row: where the hook runs. A remote session's folder is on the other machine.
+fn with_branch(data: &mut Map<String, Value>, remote: bool) {
+    if remote {
+        return;
+    }
     let cwd = data.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
     if let Some(branch) = cwd.and_then(|c| cc::git_branch(&c)) {
         data.insert("branch".into(), Value::String(branch.chars().take(80).collect()));
@@ -401,7 +430,10 @@ fn with_branch(data: &mut Map<String, Value>) {
 }
 
 /// A resumed session reads as its transcript does: the first prompt and the last answer.
-fn with_transcript(data: &mut Map<String, Value>) {
+fn with_transcript(data: &mut Map<String, Value>, remote: bool) {
+    if remote {
+        return;
+    }
     let Some(path) = data.get("transcript").and_then(Value::as_str).map(str::to_string) else { return };
     if let Some(found) = claude_transcript::parse_session(std::path::Path::new(&path), 0) {
         put(data, "prompt", found.initial_prompt.map(|p| p.chars().take(100).collect()));
@@ -410,18 +442,22 @@ fn with_transcript(data: &mut Map<String, Value>) {
 }
 
 pub fn execute(action: Action, session: &str) {
+    let remote = is_remote();
     match action {
         Action::Session { mut data } => {
-            with_branch(&mut data);
+            with_branch(&mut data, remote);
             if data.get("source").and_then(Value::as_str) == Some("resume") {
-                with_transcript(&mut data);
+                with_transcript(&mut data, remote);
             }
             post(session, "session_started", Value::String(DEFAULT_MODEL.into()), Some(data));
         }
         Action::Start { model, mut data, transcript } => {
             let prompt_time = now_ms();
             signals::clear_dismissal(session);
-            start_heartbeat(session, prompt_time, &transcript);
+            // the heartbeat is a detached local process that watches a local transcript for up to hours: never for a remote hook
+            if !remote {
+                start_heartbeat(session, prompt_time, &transcript);
+            }
             // The companion window takes a moment to appear; start it before the (possibly slow) bridge call.
             if state::is_enabled() && !signals::is_prompt_dismissed(session) {
                 common::spawn_app(&PopRequest {
@@ -431,7 +467,7 @@ pub fn execute(action: Action, session: &str) {
                     parent_pid: common::parent_pid_or_self(),
                 });
             }
-            with_branch(&mut data);
+            with_branch(&mut data, remote);
             data.insert("model".into(), model.clone());
             data.insert("promptTime".into(), Value::from(prompt_time));
             post(session, "task_started", model, Some(data));
@@ -443,8 +479,8 @@ pub fn execute(action: Action, session: &str) {
         Action::Stop { model, mut data } => {
             stop_heartbeat(session);
             signals::clear_dismissal(session);
-            // Claude Code that does not say what it answered: the transcript does
-            if !data.contains_key("lastMessage") {
+            // Claude Code that does not say what it answered: the transcript does (a local one)
+            if !remote && !data.contains_key("lastMessage") {
                 if let Some(path) = data.get("transcript").and_then(Value::as_str) {
                     if let Some(found) = claude_transcript::parse_session(std::path::Path::new(path), 0) {
                         put(&mut data, "lastMessage", found.last_assistant.map(|m| m.chars().take(300).collect()));
@@ -795,7 +831,7 @@ fn run_permission(data: &Value) {
     if prompt.is_none() {
         let cwd = data.get("cwd").and_then(Value::as_str).unwrap_or("");
         let mode = data.get("permission_mode").and_then(Value::as_str).unwrap_or("");
-        add_offers(&mut body, &tool, &suggestions, mode, waitplay_core::island_model::preview::tool_preview(&tool, &input, &local_file(cwd)));
+        add_offers(&mut body, &tool, &suggestions, mode, waitplay_core::island_model::preview::tool_preview(&tool, &input, &*file_reader(is_remote(), cwd)));
     }
     // a short probe first: a bridge that is not running must not stall Claude Code
     let port = waitplay_core::paths::bridge_port();
@@ -845,7 +881,10 @@ pub fn run(args: &[String]) {
     }
     let event_type = args.first().map(String::as_str).unwrap_or("unknown");
     let Some(input) = read_stdin_with_timeout(Duration::from_millis(1000)) else { return };
-    let data = parse_stdin(&input);
+    let mut data = parse_stdin(&input);
+    if is_remote() {
+        strip_remote_paths(&mut data);
+    }
     if hook_name(event_type, &data) == Some("PermissionRequest") && event_type != "start" {
         return run_permission(&data);
     }
@@ -1286,6 +1325,49 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&t).unwrap().write_all(user("[Request interrupted by user for tool use]").as_bytes()).unwrap();
         assert!(interrupted_since(&t, offset));
         assert!(!interrupted_since(&dir.join("missing.jsonl"), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_payload_loses_its_transcript_path_and_keeps_display_strings() {
+        let mut data = json!({"hook_event_name": "UserPromptSubmit", "transcript_path": "C:/Users/me/secret.jsonl", "cwd": "/srv/app", "prompt": "hi", "tool_input": {"file_path": "/etc/hosts"}});
+        strip_remote_paths(&mut data);
+        assert!(data.get("transcript_path").is_none());
+        match classify("start", &data) {
+            Action::Start { transcript, data, .. } => {
+                assert_eq!(transcript, "", "nothing for the heartbeat or the transcript reader to open");
+                assert!(!data.contains_key("transcript"));
+                assert_eq!(data["cwd"], "/srv/app", "the folder is still shown");
+            }
+            other => panic!("{:?}", other),
+        }
+        let mut not_an_object = json!([1]);
+        strip_remote_paths(&mut not_an_object);
+        assert_eq!(not_an_object, json!([1]));
+    }
+
+    #[test]
+    fn a_remote_hook_reads_no_local_file_and_no_branch() {
+        let dir = std::env::temp_dir().join(format!("wp-remote-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/secret-branch\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "local text").unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        assert_eq!(file_reader(false, &cwd)("a.txt").as_deref(), Some("local text"));
+        let abs = dir.join("a.txt").to_string_lossy().into_owned();
+        assert_eq!(file_reader(false, &cwd)(&abs).as_deref(), Some("local text"));
+        assert_eq!(file_reader(true, &cwd)("a.txt"), None);
+        assert_eq!(file_reader(true, &cwd)(&abs), None, "an absolute path from the payload is not read either");
+        let mut local = obj(vec![("cwd", json!(cwd))]);
+        with_branch(&mut local, false);
+        assert_eq!(local["branch"], "secret-branch");
+        let mut remote = obj(vec![("cwd", json!(cwd))]);
+        with_branch(&mut remote, true);
+        assert!(!remote.contains_key("branch"));
+        let mut resumed = obj(vec![("transcript", json!(dir.join("a.txt").to_string_lossy()))]);
+        with_transcript(&mut resumed, true);
+        assert!(!resumed.contains_key("prompt") && !resumed.contains_key("lastMessage"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

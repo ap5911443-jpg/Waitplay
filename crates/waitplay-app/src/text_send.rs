@@ -79,10 +79,16 @@ pub fn keys(text: &str) -> Vec<Key> {
 /// target names the tmux pane, the Ghostty terminal, the iTerm2 session, the WezTerm pane and the terminal device. What the hook
 /// reported wins; every value goes through the same allow-list as the hook's ([`clean`], [`valid_tty`]). A tmux pane is only taken
 /// on macOS or in a WSL distribution the hook named (the pane of a Windows-side tmux cannot be told from here).
+///
+/// Only identifiers that are not guesses are taken: one the resolver derived from a shared working directory or a window title
+/// (`JumpTarget::guessed_ids`) is good enough to bring a window forward but would type the reply into whatever terminal fits (any
+/// program can set a title). A session that has nothing but guesses gets no way to type, and the reply is refused.
 pub fn with_jump_target(os: Os, env: &TermEnv, tty: &str, target: Option<&waitplay_core::session_state::JumpTarget>) -> (TermEnv, String) {
     let mut out = env.clone();
     let mut tty = tty.to_string();
     let Some(t) = target else { return (out, tty) };
+    let exact = t.exact_only();
+    let t = &exact;
     let mut fill = |key: &str, value: Option<&str>| {
         if !out.contains_key(key) {
             if let Some(v) = value.and_then(|v| clean(key, v)) {
@@ -121,6 +127,18 @@ pub fn with_jump_target(os: Os, env: &TermEnv, tty: &str, target: Option<&waitpl
         }
     }
     (out, tty)
+}
+
+/// Whether a window may be brought forward and typed into (Windows' last resort, [`Via::Keystrokes`]): not when the session's place
+/// was only guessed (`JumpTarget::guessed_ids`), since the window or pane the jump would then pick is not known to be its own. The
+/// target the keystrokes are aimed with is [`typing_target`].
+pub fn keystrokes_allowed(target: Option<&waitplay_core::session_state::JumpTarget>) -> bool {
+    target.is_none_or(|t| t.guessed_ids.is_empty())
+}
+
+/// The jump target to aim typing with: the one of the session without its guessed identifiers.
+pub fn typing_target(target: Option<&waitplay_core::session_state::JumpTarget>) -> Option<waitplay_core::session_state::JumpTarget> {
+    target.map(|t| t.exact_only())
 }
 
 /// `s` as an AppleScript expression: a string literal, line breaks as `linefeed` (a literal may not be broken over lines safely).
@@ -496,5 +514,51 @@ mod tests {
         assert!(!e.contains_key("tmuxPane"));
         let (e, _) = with_jump_target(Os::Windows, &env(&[("wslDistro", "Ubuntu")]), "", Some(&tmux));
         assert_eq!(e.get("tmuxPane").map(String::as_str), Some("%12"));
+    }
+
+    #[test]
+    fn typing_never_uses_an_identifier_the_resolver_guessed() {
+        use waitplay_core::session_state::{JumpTarget, ID_SESSION, ID_TMUX, ID_TTY};
+        let guessed = |mut t: JumpTarget, ids: &[&str]| {
+            t.guessed_ids = ids.iter().map(|s| s.to_string()).collect();
+            t
+        };
+        // a Ghostty terminal found by folder or title: the jump may use it, the reply must not
+        let ghostty = guessed(JumpTarget { terminal_session_id: Some("T-1".into()), ..JumpTarget::new("Ghostty", "p", "claude") }, &[ID_SESSION]);
+        let (e, tty) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&ghostty));
+        assert!(!e.contains_key("ghosttyTerminal"));
+        assert!(plan(Os::Mac, &e, &tty, "com.mitchellh.ghostty", "x").is_empty());
+        assert!(!can_reply(Os::Mac, &e, &tty, true), "no reply box is offered either");
+        assert_eq!(ghostty.terminal_session_id.as_deref(), Some("T-1"), "the target keeps its guess for jumping");
+        // the terminal id the hook reported is used, whatever the resolver derived
+        let (e, _) = with_jump_target(Os::Mac, &env(&[("ghosttyTerminal", "HOOK-7")]), "", Some(&ghostty));
+        assert_eq!(e.get("ghosttyTerminal").map(String::as_str), Some("HOOK-7"));
+        // an iTerm session or Terminal tab matched by title: no id, no device
+        let iterm = guessed(JumpTarget { terminal_session_id: Some("S-1".into()), terminal_tty: Some("ttys004".into()), ..JumpTarget::new("iTerm", "p", "") }, &[ID_SESSION, ID_TTY]);
+        let (e, tty) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&iterm));
+        assert!(!e.contains_key("itermSession") && tty.is_empty());
+        assert!(plan(Os::Mac, &e, &tty, "com.googlecode.iterm2", "x").is_empty());
+        // the same identifiers found by an exact match (the device equals the agent's) are used
+        let exact_tty = guessed(JumpTarget { terminal_session_id: Some("S-1".into()), terminal_tty: Some("ttys004".into()), ..JumpTarget::new("iTerm", "p", "") }, &[ID_SESSION]);
+        let (e, tty) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&exact_tty));
+        assert_eq!((e.contains_key("itermSession"), tty.as_str()), (false, "/dev/ttys004"));
+        assert!(matches!(plan(Os::Mac, &e, &tty, "com.googlecode.iterm2", "x").as_slice(), [Via::Script(_)]));
+        // a tmux pane found by title is not a place to type; its socket goes with it
+        let tmux = guessed(JumpTarget { tmux_target: Some("%12".into()), tmux_socket_path: Some("/tmp/tmux-1/default".into()), ..JumpTarget::new("iTerm", "p", "") }, &[ID_TMUX]);
+        let (e, _) = with_jump_target(Os::Mac, &TermEnv::new(), "", Some(&tmux));
+        assert!(!e.contains_key("tmuxPane") && !e.contains_key("tmuxSocket"));
+        assert!(!can_reply(Os::Mac, &e, "", true));
+    }
+
+    #[test]
+    fn windows_refuses_to_type_into_a_window_it_only_guessed() {
+        use waitplay_core::session_state::{JumpTarget, ID_SESSION};
+        let mut wez = JumpTarget { terminal_session_id: Some("4".into()), ..JumpTarget::new("WezTerm", "p", "") };
+        assert!(keystrokes_allowed(Some(&wez)) && keystrokes_allowed(None));
+        wez.guessed_ids = vec![ID_SESSION.into()];
+        assert!(!keystrokes_allowed(Some(&wez)));
+        let aimed = typing_target(Some(&wez)).unwrap();
+        assert_eq!(aimed.terminal_session_id, None, "the pane that was guessed is not the aim of the jump that precedes typing");
+        assert!(typing_target(None).is_none());
     }
 }

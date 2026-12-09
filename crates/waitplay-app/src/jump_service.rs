@@ -1711,6 +1711,7 @@ pub fn target_from_env(os: Os, env: &TermEnv, cwd: &str, tty: &str, host: &str, 
         tmux_socket_path: get("tmuxSocket"),
         warp_pane_uuid: None,
         codex_thread_id: None,
+        guessed_ids: Vec::new(),
     }
 }
 

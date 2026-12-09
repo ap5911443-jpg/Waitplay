@@ -41,12 +41,20 @@ struct EventCardView: View {
                     .truncationMode(.head)
             }
 
+            if payload.truncated {
+                Text("Shortened: allow it on your computer, or deny it here.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+
             HStack {
-                Button("Allow") {
-                    sessionManager.resolve(requestID: payload.requestID, action: "allow")
+                if !payload.truncated {
+                    Button("Allow") {
+                        sessionManager.resolve(requestID: payload.requestID, action: "allow")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
 
                 Button(role: .destructive) {
                     sessionManager.resolve(requestID: payload.requestID, action: "deny")

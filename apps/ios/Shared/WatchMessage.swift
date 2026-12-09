@@ -15,6 +15,8 @@ enum WatchMessage: Codable, Sendable {
         let title: String
         let summary: String
         let workingDirectory: String?
+        /// The summary shows only the start of the request: the Watch offers no Allow for it.
+        let truncated: Bool
     }
 
     struct QuestionPayload: Codable, Sendable {

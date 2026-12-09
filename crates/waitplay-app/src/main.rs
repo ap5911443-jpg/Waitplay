@@ -63,6 +63,8 @@ mod placement;
 mod process_discovery;
 #[cfg(any(target_os = "macos", windows, test))]
 mod process_monitor;
+#[cfg(any(target_os = "macos", windows, test))]
+mod bridge_guard;
 mod profile;
 mod single_instance;
 mod sites;
@@ -105,7 +107,6 @@ fn main() {
     }
 
     // The account gate covers the command line too: while signed out, `--toggle` cannot switch automation on
-    #[cfg(target_os = "macos")]
     if args.toggle && profile::signed_out() {
         println!("Vibe Play enabled: False (sign in to Vibe Play first)");
         return;
@@ -134,7 +135,6 @@ fn main() {
     }
 
     // ...and no entertainment window opens (`--open`, `--game`, agent launches) until somebody signs in
-    #[cfg(target_os = "macos")]
     if profile::signed_out() {
         eprintln!("waitplay: sign in to Vibe Play first");
         return;

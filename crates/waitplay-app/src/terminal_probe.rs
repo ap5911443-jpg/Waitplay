@@ -15,8 +15,9 @@ use waitplay_core::process_monitoring::{normalized_path_for_matching, normalized
 #[cfg(any(windows, test))]
 use waitplay_core::process_monitoring::supported_terminal_app;
 use waitplay_core::session_state::{
-    localized_standard_compare, AgentSession, AgentTool, JumpTarget, Millis, SessionAttachmentState, SessionOrigin, SessionPhase,
+    localized_standard_compare, AgentSession, AgentTool, JumpTarget, Millis, SessionAttachmentState, SessionOrigin, SessionPhase, ID_SESSION, ID_TTY,
 };
+use crate::jump_resolver::mark_ids;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionResolution {
@@ -763,6 +764,9 @@ fn corrected_ghostty_jump_target(session: &AgentSession, snapshot: &GhosttyTermi
         changed = true;
     }
 
+    // a tab found by a session id in its title, by the folder or by its title is a guess (any program can write a title): only a
+    // recorded id that did not change stays what it was
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), false, &[]);
     changed.then_some(jump_target)
 }
 
@@ -787,6 +791,8 @@ fn corrected_terminal_jump_target(session: &AgentSession, snapshot: &TerminalTab
         }
     }
 
+    let exact = session.jump_target.as_ref().is_some_and(|p| p.has_exact(ID_TTY, &snapshot.tty));
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_TTY]);
     changed.then_some(jump_target)
 }
 
@@ -861,6 +867,8 @@ fn corrected_iterm_jump_target(session: &AgentSession, snapshot: &ITermSessionSn
         }
     }
 
+    let exact = session.jump_target.as_ref().is_some_and(|p| p.has_exact(ID_SESSION, &snapshot.session_id) || p.has_exact(ID_TTY, &snapshot.tty));
+    mark_ids(&mut jump_target, session.jump_target.as_ref(), exact, &[ID_SESSION, ID_TTY]);
     changed.then_some(jump_target)
 }
 
