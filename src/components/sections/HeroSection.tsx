@@ -7,7 +7,7 @@ import { HeroProductDemo } from "../interactive/HeroProductDemo";
 
 export const HeroSection: React.FC = () => {
   return (
-    <section id="overview" className="w-full pt-32 sm:pt-36 md:pt-40 pb-16 sm:pb-24 px-5 sm:px-8 md:px-12 bg-[#FFFFEB]">
+    <section id="overview" className="w-full pt-32 sm:pt-36 md:pt-40 pb-16 sm:pb-24 px-5 sm:px-8 md:px-12 bg-[#0A0A0C]">
       <div className="max-w-[1240px] mx-auto text-center flex flex-col items-center">
         {/* Eyebrow */}
         <Eyebrow variant="lavender" dot className="mb-6 sm:mb-8">
@@ -20,7 +20,7 @@ export const HeroSection: React.FC = () => {
         </EditorialHeading>
 
         {/* Supporting Sans-Serif Copy */}
-        <p className="font-sans text-[17px] sm:text-[19px] md:text-[21px] text-[#666666] max-w-[680px] mx-auto leading-[1.5] mb-8 sm:mb-10 font-normal">
+        <p className="font-sans text-[17px] sm:text-[19px] md:text-[21px] text-[#A1A1A6] max-w-[680px] mx-auto leading-[1.5] mb-8 sm:mb-10 font-normal">
           The zero-interruption gaming companion for AI coding agents. Play micro-games while your agent reasons, then seamlessly return to your diffs the millisecond it's done.
         </p>
 
@@ -32,13 +32,13 @@ export const HeroSection: React.FC = () => {
             icon={<Download className="w-4 h-4" />}
             className="w-full sm:w-auto"
           >
-            Download for Free
+            Download for Mac
           </PrimaryButton>
         </div>
 
         {/* Platform Availability Note */}
-        <p className="font-sans text-[13px] sm:text-[14px] text-[#5F5F5F] font-medium mb-4">
-          Free for Windows and macOS • Works with Claude Code, Cursor, Codex, OMP and more
+        <p className="font-sans text-[13px] sm:text-[14px] text-[#A1A1A6] font-medium mb-4">
+          Free for macOS • Works with Claude Code, Cursor, Codex, OMP and more
         </p>
 
         {/* Hero Interactive Product Demo */}

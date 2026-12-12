@@ -80,17 +80,17 @@ Windows: *Settings, Apps*, uninstall Vibe Play (or run \`uninstall.cmd\` from th
 export const HelpPage: React.FC = () => <Doc title="Help" markdown={help} />;
 
 export const NotFoundPage: React.FC = () => (
-  <div className="min-h-screen bg-[#FFFFEB] text-[#1A1A1A] font-sans antialiased flex flex-col justify-between">
+  <div className="min-h-screen bg-[#0A0A0C] text-[#F5F5F7] font-sans antialiased flex flex-col justify-between">
     <SiteHeader />
     <main className="flex-1 w-full pt-40 pb-24 px-5 sm:px-8 text-center">
-      <p className="font-mono text-[13px] text-[#5F5F5F] mb-4">404</p>
+      <p className="font-mono text-[13px] text-[#A1A1A6] mb-4">404</p>
       <h1 className="font-serif text-[44px] sm:text-[60px] leading-[1.1] tracking-tight mb-5">That page is not here.</h1>
-      <p className="text-[17px] text-[#666666] max-w-[520px] mx-auto mb-8">The link may be old or mistyped. These will get you going again:</p>
+      <p className="text-[17px] text-[#A1A1A6] max-w-[520px] mx-auto mb-8">The link may be old or mistyped. These will get you going again:</p>
       <div className="flex flex-wrap items-center justify-center gap-3 text-[15px]">
         <a className="px-4 py-2.5 rounded-[12px] bg-[#034F46] text-[#FFFFEB] font-medium" href="/">Home</a>
-        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(26,26,26,0.2)] bg-white" href="/#download">Download</a>
-        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(26,26,26,0.2)] bg-white" href="/help">Help</a>
-        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(26,26,26,0.2)] bg-white" href="/changelog">Changelog</a>
+        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(255,255,255,0.2)] bg-white" href="/#download">Download</a>
+        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(255,255,255,0.2)] bg-white" href="/help">Help</a>
+        <a className="px-4 py-2.5 rounded-[12px] border border-[rgba(255,255,255,0.2)] bg-white" href="/changelog">Changelog</a>
       </div>
     </main>
     <SiteFooter />

@@ -84,7 +84,7 @@ export const PrivacySection: React.FC = () => {
               href="/privacy"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold bg-[#FFFFEB] text-[#034F46] hover:bg-[#F0D7FF] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold bg-[#0A0A0C] text-[#5FD4B8] hover:bg-[#F0D7FF] transition-colors cursor-pointer"
             >
               <span>Privacy policy</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -93,7 +93,7 @@ export const PrivacySection: React.FC = () => {
               href="https://github.com/ap5911443-jpg/waitplay-website/blob/main/docs/ARCHITECTURE.md"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold bg-[#FFFFEB] text-[#034F46] hover:bg-[#F0D7FF] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold bg-[#0A0A0C] text-[#5FD4B8] hover:bg-[#F0D7FF] transition-colors cursor-pointer"
             >
               <span>View docs/ARCHITECTURE.md</span>
               <ArrowUpRight className="w-3.5 h-3.5" />

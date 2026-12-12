@@ -23,7 +23,7 @@ export const EditorialHeading: React.FC<EditorialHeadingProps> = ({
   };
 
   const themeStyles = {
-    light: "text-[#1A1A1A]",
+    light: "text-[#F5F5F7]",
     forest: "text-[#FFFFEB]",
   };
 

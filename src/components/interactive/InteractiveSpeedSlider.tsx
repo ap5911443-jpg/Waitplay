@@ -13,7 +13,7 @@ export const InteractiveSpeedSlider: React.FC = () => {
             onClick={() => setActiveMode("without")}
             className={`px-5 py-2 rounded-full text-[14px] font-semibold transition-all duration-200 cursor-pointer ${
               activeMode === "without"
-                ? "bg-[#FFA946] text-[#1A1A1A] shadow-md"
+                ? "bg-[#FFA946] text-[#0A0A0C] shadow-md"
                 : "text-[#FFFFEB]/70 hover:text-[#FFFFEB]"
             }`}
           >
@@ -23,7 +23,7 @@ export const InteractiveSpeedSlider: React.FC = () => {
             onClick={() => setActiveMode("with")}
             className={`px-5 py-2 rounded-full text-[14px] font-semibold transition-all duration-200 cursor-pointer ${
               activeMode === "with"
-                ? "bg-[#F0D7FF] text-[#1A1A1A] shadow-md"
+                ? "bg-[#F0D7FF] text-[#0A0A0C] shadow-md"
                 : "text-[#FFFFEB]/70 hover:text-[#FFFFEB]"
             }`}
           >

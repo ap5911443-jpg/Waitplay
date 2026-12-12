@@ -26,9 +26,9 @@ export const SecondaryButton: React.FC<SecondaryButtonProps> = ({
 
   const variantStyles = {
     outline:
-      "bg-transparent text-[#1A1A1A] border border-[rgba(26,26,26,0.22)] hover:bg-[#E4E4D0]/50 hover:border-[rgba(26,26,26,0.35)] shadow-sm",
+      "bg-transparent text-[#F5F5F7] border border-[rgba(255,255,255,0.22)] hover:bg-[#2C2C2E]/50 hover:border-[rgba(255,255,255,0.35)] shadow-sm",
     solid:
-      "bg-[#FFFFFF] text-[#1A1A1A] border border-[rgba(26,26,26,0.12)] hover:bg-[#F5F5EA] hover:border-[rgba(26,26,26,0.25)] shadow-subtle",
+      "bg-[#1C1C1E] text-[#F5F5F7] border border-[rgba(255,255,255,0.12)] hover:bg-[#161618] hover:border-[rgba(255,255,255,0.25)] shadow-subtle",
     forest:
       "bg-transparent text-[#FFFFEB] border border-[rgba(255,255,235,0.3)] hover:bg-[#023932] hover:border-[rgba(255,255,235,0.6)] shadow-sm",
   };

@@ -3,9 +3,9 @@ import { INTEGRATIONS } from "../../data/integrations";
 
 export const LogoCloud: React.FC = () => {
   return (
-    <section className="w-full py-12 sm:py-16 bg-[#E4E4D0]/50 border-y border-[rgba(26,26,26,0.08)] select-none">
+    <section className="w-full py-12 sm:py-16 bg-[#2C2C2E]/50 border-y border-[rgba(255,255,255,0.08)] select-none">
       <div className="max-w-[1240px] mx-auto px-5 sm:px-8 text-center">
-        <p className="font-sans text-[12px] sm:text-[13px] font-semibold uppercase tracking-widest text-[#5F5F5F] mb-8">
+        <p className="font-sans text-[12px] sm:text-[13px] font-semibold uppercase tracking-widest text-[#A1A1A6] mb-8">
           Seamlessly hooks into the world's leading coding agents & IDEs
         </p>
 
@@ -14,15 +14,15 @@ export const LogoCloud: React.FC = () => {
           {INTEGRATIONS.map((agent) => (
             <div
               key={agent.name}
-              className="p-3.5 sm:p-4 rounded-[16px] bg-[#FFFFEB]/80 border border-[rgba(26,26,26,0.08)] hover:border-[rgba(26,26,26,0.2)] hover:bg-[#FFFFFF] transition-all duration-200 flex flex-col items-center justify-center text-center group shadow-subtle"
+              className="p-3.5 sm:p-4 rounded-[16px] bg-[#0A0A0C]/80 border border-[rgba(255,255,255,0.08)] hover:border-[rgba(255,255,255,0.2)] hover:bg-[#1C1C1E] transition-all duration-200 flex flex-col items-center justify-center text-center group shadow-subtle"
             >
               <div className="w-7 h-7 rounded-lg bg-[#1A1A1A] text-[#FFFFEB] flex items-center justify-center font-mono font-bold text-[12px] mb-2 group-hover:bg-[#034F46] transition-colors">
                 {agent.name.slice(0, 2).toUpperCase()}
               </div>
-              <span className="font-sans font-semibold text-[13px] text-[#1A1A1A] tracking-tight">
+              <span className="font-sans font-semibold text-[13px] text-[#F5F5F7] tracking-tight">
                 {agent.name}
               </span>
-              <span className="font-mono text-[10px] text-[#5F5F5F] mt-0.5">
+              <span className="font-mono text-[10px] text-[#A1A1A6] mt-0.5">
                 {agent.hookType.split(" ")[0]}
               </span>
             </div>

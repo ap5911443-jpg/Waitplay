@@ -47,7 +47,7 @@ export const WisprFloatingPillWidget: React.FC<WisprFloatingPillWidgetProps> = (
             ? "bg-[#034F46] text-[#FFFFEB] hover:bg-[#023932]"
             : "bg-[#333333] text-[#A8A8A8] hover:bg-[#444444]"
         }`}
-        title="Toggle Vibe Play (Alt+W)"
+        title="Toggle Vibe Play (⌥W)"
       >
         <Power className="w-3 h-3" />
         <span>{enabled ? "ON" : "OFF"}</span>
@@ -56,10 +56,10 @@ export const WisprFloatingPillWidget: React.FC<WisprFloatingPillWidgetProps> = (
       {/* Gamepad Launch Button */}
       <button
         onClick={onOpenGame}
-        className="w-7 h-7 rounded-full bg-[#F0D7FF] text-[#1A1A1A] hover:bg-[#E8C4FF] flex items-center justify-center transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer shadow-sm"
+        className="w-7 h-7 rounded-full bg-[#F0D7FF] text-[#0A0A0C] hover:bg-[#E8C4FF] flex items-center justify-center transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer shadow-sm"
         title="Launch Micro-Game"
       >
-        <Gamepad2 className="w-3.5 h-3.5 text-[#1A1A1A]" />
+        <Gamepad2 className="w-3.5 h-3.5 text-[#F5F5F7]" />
       </button>
     </div>
   );

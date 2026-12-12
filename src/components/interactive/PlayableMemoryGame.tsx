@@ -105,28 +105,28 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
   };
 
   return (
-    <div className="w-full bg-[#FFFFFF] rounded-[20px] p-5 sm:p-6 border border-[rgba(26,26,26,0.12)] shadow-[0_4px_20px_rgba(26,26,15,0.06)] select-none">
+    <div className="w-full bg-[#1C1C1E] rounded-[20px] p-5 sm:p-6 border border-[rgba(255,255,255,0.12)] shadow-[0_4px_20px_rgba(0,0,0,0.06)] select-none">
       {/* Game Header */}
-      <div className="flex items-center justify-between pb-4 mb-4 border-b border-[rgba(26,26,26,0.08)]">
+      <div className="flex items-center justify-between pb-4 mb-4 border-b border-[rgba(255,255,255,0.08)]">
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-full bg-[#034F46] animate-pulse" />
-          <span className="font-sans font-semibold text-[14px] text-[#1A1A1A]">
+          <span className="font-sans font-semibold text-[14px] text-[#F5F5F7]">
             Micro-Game: Memory Match
           </span>
         </div>
-        <div className="flex items-center gap-4 text-[13px] text-[#666666]">
+        <div className="flex items-center gap-4 text-[13px] text-[#A1A1A6]">
           <span>
-            Moves: <strong className="text-[#1A1A1A] font-semibold">{moves}</strong>
+            Moves: <strong className="text-[#F5F5F7] font-semibold">{moves}</strong>
           </span>
           <span>
             Matched:{" "}
-            <strong className="text-[#034F46] font-semibold">
+            <strong className="text-[#5FD4B8] font-semibold">
               {matchedPairs}/{INITIAL_PAIRS.length}
             </strong>
           </span>
           <button
             onClick={initializeGame}
-            className="p-1.5 rounded-lg hover:bg-[#E4E4D0]/60 text-[#1A1A1A] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-[#2C2C2E]/60 text-[#F5F5F7] transition-colors cursor-pointer"
             title="Reset Game"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -148,8 +148,8 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
                 card.isMatched
                   ? "bg-[#034F46] border-[#023932] text-[#FFFFEB] scale-95 shadow-inner"
                   : isRevealed
-                  ? "bg-[#F0D7FF] border-[#E8C4FF] text-[#1A1A1A] shadow-sm rotate-0 scale-100"
-                  : "bg-[#F5F5EA] border-[rgba(26,26,26,0.12)] hover:bg-[#EAEAD8] hover:border-[rgba(26,26,26,0.25)] text-transparent active:scale-95"
+                  ? "bg-[#F0D7FF] border-[#E8C4FF] text-[#0A0A0C] shadow-sm rotate-0 scale-100"
+                  : "bg-[#161618] border-[rgba(255,255,255,0.12)] hover:bg-[#161618] hover:border-[rgba(255,255,255,0.25)] text-transparent active:scale-95"
               }`}
             >
               {isRevealed ? (
@@ -160,8 +160,8 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
                   </span>
                 </div>
               ) : (
-                <div className="w-5 h-5 rounded-full border border-[rgba(26,26,26,0.2)] flex items-center justify-center">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[rgba(26,26,26,0.3)]" />
+                <div className="w-5 h-5 rounded-full border border-[rgba(255,255,255,0.2)] flex items-center justify-center">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[rgba(255,255,255,0.3)]" />
                 </div>
               )}
             </button>
@@ -172,7 +172,7 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
       {/* Completion Banner */}
       {isCompleted && (
         <div className="mt-4 p-3 rounded-[12px] bg-[#F0D7FF]/60 border border-[#E8C4FF] flex items-center justify-between animate-fadeIn">
-          <div className="flex items-center gap-2 text-[#1A1A1A]">
+          <div className="flex items-center gap-2 text-[#F5F5F7]">
             <Trophy className="w-4 h-4 text-[#FFA946]" />
             <span className="text-[13px] font-semibold">
               Board Cleared in {moves} moves!
@@ -180,7 +180,7 @@ export const PlayableMemoryGame: React.FC<{ onGameComplete?: () => void }> = ({
           </div>
           <button
             onClick={initializeGame}
-            className="text-[12px] font-semibold text-[#034F46] hover:underline cursor-pointer"
+            className="text-[12px] font-semibold text-[#5FD4B8] hover:underline cursor-pointer"
           >
             Play Again
           </button>

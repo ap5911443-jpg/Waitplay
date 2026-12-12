@@ -12,7 +12,7 @@ import { FinalCTA } from "./components/sections/FinalCTA";
 
 export const App: React.FC = () => {
   return (
-    <div className="min-h-screen bg-[#FFFFEB] text-[#1A1A1A] font-sans antialiased selection:bg-[#F0D7FF] selection:text-[#1A1A1A] flex flex-col justify-between">
+    <div className="min-h-screen bg-[#0A0A0C] text-[#0A0A0C] font-sans antialiased selection:bg-[#F0D7FF] selection:text-[#0A0A0C] flex flex-col justify-between">
       {/* Sticky Floating Header */}
       <SiteHeader />
 

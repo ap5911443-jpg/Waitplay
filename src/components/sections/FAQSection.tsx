@@ -24,13 +24,13 @@ export const FAQSection: React.FC = () => {
             Good <em className="italic font-normal">questions.</em>
           </EditorialHeading>
 
-          <p className="font-sans text-[17px] sm:text-[19px] text-[#666666] leading-[1.6]">
+          <p className="font-sans text-[17px] sm:text-[19px] text-[#A1A1A6] leading-[1.6]">
             Everything you need to know about Vibe Play's local bridge, agent integration hooks, and privacy model.
           </p>
         </div>
 
         {/* Accordion List */}
-        <div className="border-t border-[rgba(26,26,26,0.12)]">
+        <div className="border-t border-[rgba(255,255,255,0.12)]">
           {FAQS.map((faq) => (
             <AccordionItem
               key={faq.id}

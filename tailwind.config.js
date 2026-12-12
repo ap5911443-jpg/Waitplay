@@ -41,7 +41,7 @@ export default {
       },
       fontFamily: {
         serif: ["EB Garamond", "Georgia", "serif"],
-        sans: ["Figtree", "system-ui", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "sans-serif"],
+        sans: ["-apple-system", "BlinkMacSystemFont", "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Figtree", "system-ui", "sans-serif"],
       },
       borderRadius: {
         "cta": "12px",

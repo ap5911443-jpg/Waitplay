@@ -14,16 +14,16 @@ export const Eyebrow: React.FC<EyebrowProps> = ({
   dot = false,
 }) => {
   const variantStyles = {
-    default: "bg-[#E4E4D0]/60 text-[#1A1A1A] border border-[rgba(26,26,26,0.12)]",
+    default: "bg-[#2C2C2E]/60 text-[#F5F5F7] border border-[rgba(255,255,255,0.12)]",
     forest: "bg-[#023932] text-[#F0D7FF] border border-[rgba(240,215,255,0.25)]",
-    lavender: "bg-[#F0D7FF]/50 text-[#1A1A1A] border border-[#E8C4FF]",
-    orange: "bg-[#FFA946]/20 text-[#1A1A1A] border border-[#FFA946]/40",
+    lavender: "bg-[#F0D7FF]/10 text-[#F0D7FF] border border-[#F0D7FF]/30",
+    orange: "bg-[#FFA946]/15 text-[#FFA946] border border-[#FFA946]/40",
   };
 
   const dotColors = {
     default: "bg-[#FFA946]",
     forest: "bg-[#00f3ff]",
-    lavender: "bg-[#1A1A1A]",
+    lavender: "bg-[#F0D7FF]",
     orange: "bg-[#FFA946]",
   };
 

@@ -22,7 +22,7 @@ export const PrimaryButton: React.FC<PrimaryButtonProps> = ({
     lg: "px-7 py-3.5 sm:px-8 sm:py-4 text-[16px]",
   };
 
-  const baseClasses = `inline-flex items-center justify-center gap-2.5 font-sans font-semibold rounded-[12px] bg-[#F0D7FF] text-[#1A1A1A] border border-[#E8C4FF] shadow-[0_2px_8px_rgba(240,215,255,0.4)] hover:bg-[#E8C4FF] hover:shadow-[0_4px_16px_rgba(240,215,255,0.6)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer select-none text-center ${sizeStyles[size]} ${className}`;
+  const baseClasses = `inline-flex items-center justify-center gap-2.5 font-sans font-semibold rounded-[12px] bg-[#F0D7FF] text-[#0A0A0C] border border-[#E8C4FF] shadow-[0_2px_8px_rgba(240,215,255,0.4)] hover:bg-[#E8C4FF] hover:shadow-[0_4px_16px_rgba(240,215,255,0.6)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer select-none text-center ${sizeStyles[size]} ${className}`;
 
   if (href) {
     return (

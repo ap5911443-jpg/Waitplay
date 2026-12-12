@@ -34,20 +34,20 @@ export const PersonalizationSection: React.FC = () => {
           Built around <em className="italic font-normal">how you code,</em> not how we think you should.
         </EditorialHeading>
 
-        <p className="font-sans text-[17px] sm:text-[19px] text-[#666666] leading-[1.6]">
+        <p className="font-sans text-[17px] sm:text-[19px] text-[#A1A1A6] leading-[1.6]">
           Fine-tune trigger delays, select preferred micro-games, choose screen docking edges, and calibrate sound effects to match your exact terminal workflow.
         </p>
       </div>
 
       {/* Interactive Settings Card Showcase */}
-      <div className="max-w-[1080px] mx-auto bg-[#FFFFFF] rounded-[28px] p-6 sm:p-10 border border-[rgba(26,26,26,0.12)] shadow-card">
+      <div className="max-w-[1080px] mx-auto bg-[#1C1C1E] rounded-[28px] p-6 sm:p-10 border border-[rgba(255,255,255,0.12)] shadow-card">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Controls Column */}
           <div className="lg:col-span-7 space-y-7">
             {/* Setting 1: Game Choice */}
             <div>
-              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#1A1A1A] mb-3">
-                <Gamepad2 className="w-4 h-4 text-[#034F46]" />
+              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#F5F5F7] mb-3">
+                <Gamepad2 className="w-4 h-4 text-[#5FD4B8]" />
                 Preferred Micro-Game
               </label>
               <div className="grid grid-cols-2 gap-2.5">
@@ -57,8 +57,8 @@ export const PersonalizationSection: React.FC = () => {
                     onClick={() => setSelectedGame(g.id)}
                     className={`p-3 rounded-[14px] text-left transition-all border flex items-center justify-between cursor-pointer ${
                       selectedGame === g.id
-                        ? "bg-[#FFFFEB] border-[#034F46] shadow-sm text-[#1A1A1A]"
-                        : "bg-[#FAFAF5] border-[rgba(26,26,26,0.08)] hover:bg-[#F0F0E5] text-[#666666]"
+                        ? "bg-[#0A0A0C] border-[#034F46] shadow-sm text-[#F5F5F7]"
+                        : "bg-[#161618] border-[rgba(255,255,255,0.08)] hover:bg-[#161618] text-[#A1A1A6]"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
@@ -67,11 +67,11 @@ export const PersonalizationSection: React.FC = () => {
                         <div className="font-sans font-semibold text-[13.5px] leading-tight">
                           {g.name}
                         </div>
-                        <div className="text-[11px] text-[#5F5F5F]">{g.time}</div>
+                        <div className="text-[11px] text-[#A1A1A6]">{g.time}</div>
                       </div>
                     </div>
                     {selectedGame === g.id && (
-                      <Check className="w-4 h-4 text-[#034F46]" />
+                      <Check className="w-4 h-4 text-[#5FD4B8]" />
                     )}
                   </button>
                 ))}
@@ -80,8 +80,8 @@ export const PersonalizationSection: React.FC = () => {
 
             {/* Setting 2: Start Delay Threshold */}
             <div>
-              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#1A1A1A] mb-3">
-                <Clock className="w-4 h-4 text-[#034F46]" />
+              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#F5F5F7] mb-3">
+                <Clock className="w-4 h-4 text-[#5FD4B8]" />
                 Start Delay Threshold
               </label>
               <div className="grid grid-cols-3 gap-2.5">
@@ -91,14 +91,14 @@ export const PersonalizationSection: React.FC = () => {
                     onClick={() => setDelayThreshold(d.value)}
                     className={`p-3 rounded-[14px] text-left transition-all border cursor-pointer ${
                       delayThreshold === d.value
-                        ? "bg-[#F0D7FF] border-[#E8C4FF] text-[#1A1A1A] shadow-sm"
-                        : "bg-[#FAFAF5] border-[rgba(26,26,26,0.08)] hover:bg-[#F0F0E5] text-[#666666]"
+                        ? "bg-[#F0D7FF] border-[#E8C4FF] text-[#0A0A0C] shadow-sm"
+                        : "bg-[#161618] border-[rgba(255,255,255,0.08)] hover:bg-[#161618] text-[#A1A1A6]"
                     }`}
                   >
                     <div className="font-sans font-bold text-[13.5px] leading-tight">
                       {d.label}
                     </div>
-                    <div className="text-[10.5px] text-[#666666] mt-1 leading-snug">
+                    <div className="text-[10.5px] text-[#A1A1A6] mt-1 leading-snug">
                       {d.desc}
                     </div>
                   </button>
@@ -108,8 +108,8 @@ export const PersonalizationSection: React.FC = () => {
 
             {/* Setting 3: Screen Docking Position */}
             <div>
-              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#1A1A1A] mb-3">
-                <Move className="w-4 h-4 text-[#034F46]" />
+              <label className="flex items-center gap-2 font-sans font-semibold text-[15px] text-[#F5F5F7] mb-3">
+                <Move className="w-4 h-4 text-[#5FD4B8]" />
                 Desktop Widget Docking
               </label>
               <div className="grid grid-cols-4 gap-2">
@@ -127,7 +127,7 @@ export const PersonalizationSection: React.FC = () => {
                     className={`py-2 px-2.5 rounded-[12px] text-center text-[12.5px] font-semibold transition-all border cursor-pointer ${
                       dockPosition === item.pos
                         ? "bg-[#034F46] text-[#FFFFEB] border-[#023932]"
-                        : "bg-[#FAFAF5] border-[rgba(26,26,26,0.08)] hover:bg-[#F0F0E5] text-[#666666]"
+                        : "bg-[#161618] border-[rgba(255,255,255,0.08)] hover:bg-[#161618] text-[#A1A1A6]"
                     }`}
                   >
                     {item.label}
@@ -138,8 +138,8 @@ export const PersonalizationSection: React.FC = () => {
 
             {/* Setting 4: Audio Haptics */}
             <div className="flex items-center justify-between pt-2">
-              <span className="font-sans font-semibold text-[14.5px] text-[#1A1A1A] flex items-center gap-2">
-                {audioEnabled ? <Volume2 className="w-4 h-4 text-[#034F46]" /> : <VolumeX className="w-4 h-4 text-[#5F5F5F]" />}
+              <span className="font-sans font-semibold text-[14.5px] text-[#F5F5F7] flex items-center gap-2">
+                {audioEnabled ? <Volume2 className="w-4 h-4 text-[#5FD4B8]" /> : <VolumeX className="w-4 h-4 text-[#A1A1A6]" />}
                 Synthesized 8-Bit Audio Chimes
               </span>
               <button
@@ -157,41 +157,41 @@ export const PersonalizationSection: React.FC = () => {
           </div>
 
           {/* Interactive Preview Panel */}
-          <div className="lg:col-span-5 bg-[#FFFFEB] rounded-[24px] p-6 border border-[rgba(26,26,26,0.1)] flex flex-col justify-between h-full min-h-[380px]">
+          <div className="lg:col-span-5 bg-[#0A0A0C] rounded-[24px] p-6 border border-[rgba(255,255,255,0.1)] flex flex-col justify-between h-full min-h-[380px]">
             <div>
-              <div className="flex items-center justify-between pb-3 mb-4 border-b border-[rgba(26,26,26,0.1)]">
-                <span className="text-[12px] font-mono uppercase tracking-wider text-[#5F5F5F]">
+              <div className="flex items-center justify-between pb-3 mb-4 border-b border-[rgba(255,255,255,0.1)]">
+                <span className="text-[12px] font-mono uppercase tracking-wider text-[#A1A1A6]">
                   Live Configuration Preview
                 </span>
                 <span className="w-2 h-2 rounded-full bg-[#034F46]" />
               </div>
 
               <div className="space-y-4">
-                <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#5F5F5F] uppercase">Active Game</div>
-                  <div className="text-[16px] font-semibold text-[#1A1A1A] flex items-center gap-2 mt-0.5">
+                <div className="p-3.5 rounded-[14px] bg-[#1C1C1E] border border-[rgba(255,255,255,0.08)]">
+                  <div className="text-[11px] text-[#A1A1A6] uppercase">Active Game</div>
+                  <div className="text-[16px] font-semibold text-[#F5F5F7] flex items-center gap-2 mt-0.5">
                     <span>{games.find((g) => g.id === selectedGame)?.icon}</span>
                     <span>{games.find((g) => g.id === selectedGame)?.name}</span>
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#5F5F5F] uppercase">Trigger Delay</div>
-                  <div className="text-[16px] font-semibold text-[#034F46] mt-0.5">
+                <div className="p-3.5 rounded-[14px] bg-[#1C1C1E] border border-[rgba(255,255,255,0.08)]">
+                  <div className="text-[11px] text-[#A1A1A6] uppercase">Trigger Delay</div>
+                  <div className="text-[16px] font-semibold text-[#5FD4B8] mt-0.5">
                     {delayThreshold} seconds delay buffer
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-[14px] bg-[#FFFFFF] border border-[rgba(26,26,26,0.08)]">
-                  <div className="text-[11px] text-[#5F5F5F] uppercase">Docking Orientation</div>
-                  <div className="text-[16px] font-semibold text-[#1A1A1A] capitalize mt-0.5">
+                <div className="p-3.5 rounded-[14px] bg-[#1C1C1E] border border-[rgba(255,255,255,0.08)]">
+                  <div className="text-[11px] text-[#A1A1A6] uppercase">Docking Orientation</div>
+                  <div className="text-[16px] font-semibold text-[#F5F5F7] capitalize mt-0.5">
                     Screen {dockPosition} edge
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-[rgba(26,26,26,0.1)] text-[12.5px] text-[#666666] flex items-center gap-2">
+            <div className="mt-6 pt-4 border-t border-[rgba(255,255,255,0.1)] text-[12.5px] text-[#A1A1A6] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#FFA946]" />
               <span>Saved locally in <code>.waitplay-preferences.json</code></span>
             </div>

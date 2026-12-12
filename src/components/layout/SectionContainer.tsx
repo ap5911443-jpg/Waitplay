@@ -16,10 +16,10 @@ export const SectionContainer: React.FC<SectionContainerProps> = ({
   bg = "canvas",
 }) => {
   const bgClasses = {
-    canvas: "bg-[#FFFFEB] text-[#1A1A1A]",
-    "canvas-muted": "bg-[#E4E4D0] text-[#1A1A1A]",
+    canvas: "bg-[#0A0A0C] text-[#F5F5F7]",
+    "canvas-muted": "bg-[#131315] text-[#F5F5F7]",
     forest: "bg-[#034F46] text-[#FFFFEB]",
-    white: "bg-[#FFFFFF] text-[#1A1A1A]",
+    white: "bg-[#161618] text-[#F5F5F7]",
   };
 
   return (

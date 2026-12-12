@@ -3,35 +3,37 @@
 @tailwind utilities;
 
 :root {
-  --color-canvas: #FFFFEB;
-  --color-canvas-muted: #E4E4D0;
-  --color-ink: #1A1A1A;
-  --color-ink-soft: #666666;
-  --color-ink-muted: #888888;
+  --color-canvas: #0A0A0C;
+  --color-canvas-muted: #2C2C2E;
+  --color-ink: #F5F5F7;
+  --color-ink-soft: #A1A1A6;
+  --color-ink-muted: #8E8E93;
   --color-forest: #034F46;
   --color-forest-dark: #023932;
   --color-forest-soft: #639085;
   --color-lavender: #F0D7FF;
   --color-lavender-ink: #1A1A1A;
   --color-orange: #FFA946;
-  --color-border: rgba(26, 26, 26, 0.22);
-  --color-border-soft: rgba(26, 26, 26, 0.10);
+  --color-border: rgba(255, 255, 255, 0.18);
+  --color-border-soft: rgba(255, 255, 255, 0.08);
   --color-white: #FFFFFF;
 }
 
 html {
+  color-scheme: dark;
   scroll-behavior: smooth;
-  background-color: #FFFFEB;
-  color: #1A1A1A;
+  background-color: #0A0A0C;
+  color: #F5F5F7;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
 body {
   margin: 0;
   padding: 0;
-  background-color: #FFFFEB;
-  color: #1A1A1A;
-  font-family: 'Figtree', system-ui, -apple-system, sans-serif;
+  background-color: #0A0A0C;
+  color: #F5F5F7;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Figtree", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -46,11 +48,11 @@ body {
 
 /* Subtle border utility */
 .border-subtle {
-  border: 1px solid rgba(26, 26, 26, 0.12);
+  border: 1px solid rgba(255,255,255,0.12);
 }
 
 .border-forest-subtle {
-  border: 1px solid rgba(255, 255, 235, 0.15);
+  border: 1px solid rgba(255,255,255,0.12);
 }
 
 /* Custom interactive pill button styles */
@@ -78,28 +80,45 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #FFFFEB;
+  background: #0A0A0C;
 }
 ::-webkit-scrollbar-thumb {
-  background: #D4D4C0;
+  background: #3A3A3C;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #B8B8A0;
+  background: #58585C;
 }
 
 /* long-form pages (privacy, terms, changelog, help) */
-.doc { font-size: 16.5px; line-height: 1.7; color: #1A1A1A; }
+.doc { font-size: 16.5px; line-height: 1.7; color: #F5F5F7; }
 .doc h2 { font-family: "EB Garamond", Georgia, serif; font-size: 30px; line-height: 1.2; margin: 2.4rem 0 .8rem; }
 .doc h3 { font-weight: 600; font-size: 19px; margin: 1.8rem 0 .5rem; }
 .doc p, .doc ul, .doc ol, .doc table { margin: 0 0 1.1rem; }
 .doc ul { list-style: disc; padding-left: 1.4rem; } .doc ol { list-style: decimal; padding-left: 1.4rem; }
 .doc li { margin: .3rem 0; }
-.doc a { color: #034F46; text-decoration: underline; text-underline-offset: 3px; }
-.doc code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; background: rgba(26,26,26,.07); padding: .1em .35em; border-radius: 5px; }
-.doc pre { background: #1A1A1A; color: #FFFFEB; padding: 1rem; border-radius: 12px; overflow-x: auto; margin: 0 0 1.2rem; } .doc pre code { background: none; padding: 0; color: inherit; }
+.doc a { color: #5FD4B8; text-decoration: underline; text-underline-offset: 3px; }
+.doc code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; background: rgba(255,255,255,.07); padding: .1em .35em; border-radius: 5px; }
+.doc pre { background: #1C1C1E; border: 1px solid rgba(255,255,255,.1); color: #F5F5F7; padding: 1rem; border-radius: 12px; overflow-x: auto; margin: 0 0 1.2rem; } .doc pre code { background: none; padding: 0; color: inherit; }
 .doc table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 14.5px; }
-.doc th, .doc td { border: 1px solid rgba(26,26,26,.16); padding: .5rem .7rem; text-align: left; vertical-align: top; }
-.doc th { background: rgba(26,26,26,.05); }
-.doc hr { border: 0; border-top: 1px solid rgba(26,26,26,.14); margin: 2rem 0; }
-.doc blockquote { border-left: 3px solid #034F46; padding-left: 1rem; color: #555; margin: 0 0 1.1rem; }
+.doc th, .doc td { border: 1px solid rgba(255,255,255,.16); padding: .5rem .7rem; text-align: left; vertical-align: top; }
+.doc th { background: rgba(255,255,255,.05); }
+.doc hr { border: 0; border-top: 1px solid rgba(255,255,255,.14); margin: 2rem 0; }
+.doc blockquote { border-left: 3px solid #5FD4B8; padding-left: 1rem; color: #A1A1A6; margin: 0 0 1.1rem; }
+
+/* macOS feel: translucent "vibrancy" toolbar and window-style cards */
+.mac-toolbar {
+  background: rgba(28, 28, 30, 0.62);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.mac-kbd {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 12px; line-height: 1; padding: 3px 6px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12); color: #A1A1A6;
+}
+::selection { background: #F0D7FF; color: #0A0A0C; }
+:focus-visible { outline: 2px solid #0A84FF; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

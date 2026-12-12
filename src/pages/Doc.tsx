@@ -7,7 +7,7 @@ import { SiteFooter } from "../components/layout/SiteFooter";
 export const Doc: React.FC<{ title: string; markdown: string; children?: React.ReactNode }> = ({ title, markdown, children }) => {
   const html = marked.parse(markdown, { async: false }) as string;
   return (
-    <div className="min-h-screen bg-[#FFFFEB] text-[#1A1A1A] font-sans antialiased flex flex-col justify-between">
+    <div className="min-h-screen bg-[#0A0A0C] text-[#F5F5F7] font-sans antialiased flex flex-col justify-between">
       <SiteHeader />
       <main className="flex-1 w-full pt-32 pb-20 px-5 sm:px-8">
         <article className="max-w-[820px] mx-auto">
