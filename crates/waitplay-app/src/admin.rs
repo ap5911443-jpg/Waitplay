@@ -463,7 +463,10 @@ pub fn scrub_log(text: &str, home: Option<&Path>) -> String {
             homes.push(h);
         }
     }
-    let user = home.and_then(|h| h.file_name()).map(|n| n.to_string_lossy().to_string()).filter(|u| u.len() > 2);
+    // the last folder name, whichever separator the path uses (a Windows-style path is one component on macOS)
+    let user = home
+        .map(|h| h.to_string_lossy().trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string())
+        .filter(|u| u.len() > 2);
     let mut out = text
         .lines()
         .filter(|l| !(l.contains("console title") || l.contains("ssh tunnel") || l.contains("terminal=") || l.contains("jump omp") || l.contains("target ")))
