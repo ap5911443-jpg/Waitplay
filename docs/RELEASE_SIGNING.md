@@ -20,6 +20,13 @@
 `bash packaging/macos/build_app.sh <target>` with no `APPLE_*` variables builds an ad-hoc signed `VibePlay.app` and DMG. CI does
 this on every push. Gatekeeper asks the user to confirm the first launch (right-click, Open).
 
+## Free alternative: a self-signed certificate
+
+`APPLE_SIGNING_IDENTITY="VibePlay Self-Signed" WAITPLAY_NOTARIZE=0 bash packaging/macos/build_app.sh <target>` signs with any
+code-signing certificate that is not a Developer ID (no timestamp, no Hardened Runtime, no notarization). It keeps the code identity
+stable across updates, which stops repeated Keychain prompts, but Gatekeeper still warns. `verify_release.sh` fails on such a build on
+purpose. See `docs/MACOS.md`.
+
 ## GitHub secrets and settings to create (names only; never commit values)
 
 Create an **environment** named `release-signing` (Settings, Environments): add *Required reviewers* (you) and restrict

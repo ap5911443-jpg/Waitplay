@@ -42,9 +42,23 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1
 # -> dist\windows\VibePlay-<version>-windows-x64-setup.exe, ...-x64.zip, SHA256SUMS-windows.txt
 ```
 
+## Without an Apple Developer account
+
+- Publish as a **pre-release** (the `release` job already does when no signed DMGs exist) with `SHA256SUMS-macos.txt`. Keep the `sign`
+  job off (`APPLE_SIGNING_ENABLED` unset); its code is the upgrade path once there is a Developer ID.
+- For a stable code identity across updates, build with `APPLE_SIGNING_IDENTITY="VibePlay Self-Signed" WAITPLAY_NOTARIZE=0` (see
+  `docs/MACOS.md`).
+- `public/install.sh` is served by the site at `/install.sh`. It reads the newest release's `SHA256SUMS-macos.txt`, so the DMG names
+  (`VibePlay-<v>-<arch>[-UNSIGNED].dmg`) must stay in that file. It takes releases from `VIBEPLAY_REPO` (default
+  `ap5911443-jpg/Waitplay`); the site's `releasesUrl` currently points at `waitplay-website`, so make both name the repository that
+  actually holds the release assets.
+- `vite build` empties `dist/`, which is also where `build_app.sh` writes `dist/<target>/`. Build the site first, or copy the DMGs out.
+
 ## What users see without signing
 
-- **macOS**: Gatekeeper says the app "cannot be verified"; right-click the app, choose Open, then Open again (first launch only).
+- **macOS**: Gatekeeper says the app "cannot be verified". Via `install.sh` there is no prompt. From a downloaded DMG: macOS 14 and
+  earlier, right-click the app, *Open*, *Open*; macOS 15 and later, double-click once, then *System Settings > Privacy & Security >
+  Open Anyway*; or `xattr -dr com.apple.quarantine /Applications/VibePlay.app`.
 - **Windows**: SmartScreen shows "Windows protected your PC / unknown publisher"; choose *More info*, then *Run anyway*.
 
 Verify a download: `shasum -a 256 <file>` / `Get-FileHash <file>` against the `SHA256SUMS-*.txt` of the same release, and for CI-built

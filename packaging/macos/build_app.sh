@@ -5,6 +5,9 @@
 #
 # Signing is optional so local builds never need an Apple account (they get an ad-hoc signature):
 #   APPLE_SIGNING_IDENTITY   "Developer ID Application: Name (TEAMID)"  -> Developer ID signature, Hardened Runtime, secure timestamp
+#                            any other identity name (e.g. a free self-signed "VibePlay Self-Signed" code-signing certificate from
+#                            Keychain Access) -> SELF-SIGNED mode: stable code identity across updates (so Keychain stops re-asking),
+#                            no timestamp server, no Hardened Runtime, never notarized. Gatekeeper still warns on first launch.
 #   APPLE_NOTARY_PROFILE     name of a `notarytool store-credentials` keychain profile -> notarize, staple, validate, Gatekeeper-assess
 #   WAITPLAY_NOTARIZE=0      sign with the identity but skip notarization
 #   APPLE_KEYCHAIN           keychain file holding the identity and the profile (CI uses a temporary one)
@@ -42,18 +45,26 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/WaitPlay.icns"
 rm -rf "$ICONSET"
 
 IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+MODE=adhoc
+case "$IDENTITY" in
+  -) MODE=adhoc ;;
+  "Developer ID Application:"*) MODE=developer-id ;;
+  *) MODE=self-signed ;;
+esac
 KEYCHAIN_ARGS=()
 [ -z "${APPLE_KEYCHAIN:-}" ] || KEYCHAIN_ARGS=(--keychain "$APPLE_KEYCHAIN")
-if [ "$IDENTITY" = "-" ]; then
+if [ "$MODE" = "adhoc" ]; then
   SIGN=(--force --sign -)
+elif [ "$MODE" = "self-signed" ]; then
+  # the secure timestamp contacts Apple's server and Hardened Runtime needs a real Developer ID: neither applies here
+  SIGN=(--force --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"})
 else
-  case "$IDENTITY" in "Developer ID Application:"*) ;; *) echo "error: APPLE_SIGNING_IDENTITY must be a \"Developer ID Application: ...\" identity" >&2; exit 1 ;; esac
   SIGN=(--force --timestamp --options runtime --entitlements "$HERE/entitlements.plist" --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"})
 fi
 for b in waitplay-bridge waitplay-hook waitplay; do codesign "${SIGN[@]}" "$APP/Contents/MacOS/$b"; done
 codesign "${SIGN[@]}" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
-if [ "$IDENTITY" != "-" ]; then
+if [ "$MODE" = "developer-id" ]; then
   # Hardened Runtime must be on for every executable, or notarization rejects the app
   for f in "$APP" "$APP"/Contents/MacOS/*; do
     codesign -dv "$f" 2>&1 | grep -q "flags=.*runtime" || { echo "error: Hardened Runtime is not enabled on $f" >&2; exit 1; }
@@ -66,9 +77,12 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Vibe Play" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 rm -rf "$STAGE"
-[ "$IDENTITY" = "-" ] || codesign --force --timestamp --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$DMG"
+[ "$MODE" != "self-signed" ] || codesign --force --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$DMG"
+[ "$MODE" != "developer-id" ] || codesign --force --timestamp --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$DMG"
 
-if [ "$IDENTITY" = "-" ]; then
+if [ "$MODE" = "self-signed" ]; then
+  echo "note: self-signed with \"$IDENTITY\" (stable code identity, not Developer ID, not notarized): Gatekeeper still asks to confirm the first launch"
+elif [ "$MODE" = "adhoc" ]; then
   echo "note: ad-hoc signed development build (not Developer ID signed, not notarized): Gatekeeper asks to confirm the first launch"
 elif [ "${WAITPLAY_NOTARIZE:-1}" = "0" ]; then
   echo "note: signed with Developer ID but NOT notarized (WAITPLAY_NOTARIZE=0)"

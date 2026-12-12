@@ -78,6 +78,42 @@ Accessibility or Screen Recording. *Settings > Permissions* stays as the explana
 The app still runs on macOS 11 and later, but per-account web data stores need macOS 14. On macOS 13 and earlier **every account on
 the Mac shares one set of Instagram / YouTube / X logins**; the sign-in screens and *Settings > Account* say so.
 
+## Installing without an Apple Developer account
+
+There is no Developer ID and no notarization yet, so a DMG downloaded in a browser is quarantined and Gatekeeper rejects it
+(`spctl --assess` says *rejected* for the ad-hoc and the self-signed build alike). Three ways in, in order of preference:
+
+1. **Terminal installer, no prompt:** `curl -fsSL https://<site>/install.sh | bash` (`public/install.sh`). It picks the newest release
+   (pre-releases included), takes the DMG for this Mac's processor, checks its SHA-256 against the release's `SHA256SUMS-macos.txt`
+   (a mismatch stops it before anything is mounted or copied), copies `VibePlay.app` to `/Applications` (or `~/Applications`) and
+   unmounts. `curl` adds no quarantine flag, so Gatekeeper never prompts. `VIBEPLAY_VERSION`, `VIBEPLAY_REPO`, `VIBEPLAY_DIR` override
+   the tag, the repository and the folder. The script is shown in full on the site's `/help` page.
+2. **The DMG from the releases page.** macOS 14 and earlier: right-click the app, *Open*, *Open*. macOS 15 and later: double-click once,
+   dismiss, then *System Settings > Privacy & Security > Open Anyway*.
+3. `xattr -dr com.apple.quarantine /Applications/VibePlay.app`.
+
+Option 1 and the quarantine verdict were checked on macOS 27.2.1 (see below). The Gatekeeper dialog and the *Open Anyway* pane were
+**not** captured on screen from this session, so the wording on `/help` follows Apple's documented flow, not a screenshot. Take the
+screenshots by hand on a clean user account and add them to the help page.
+
+### Self-signed builds (stable Keychain access across updates)
+
+An ad-hoc signature has a different code identity on every build, so macOS asks again for Keychain access after each update. Sign with
+a free self-signed code-signing certificate instead (Keychain Access > Certificate Assistant > Create a Certificate, name
+`VibePlay Self-Signed`, type *Code Signing*):
+
+```sh
+APPLE_SIGNING_IDENTITY="VibePlay Self-Signed" WAITPLAY_NOTARIZE=0 bash packaging/macos/build_app.sh aarch64-apple-darwin
+```
+
+`build_app.sh` has three modes: ad-hoc (no identity), **self-signed** (any identity that is not a `Developer ID Application`; no
+timestamp server call and no Hardened Runtime) and Developer ID (timestamp, Hardened Runtime, notarization). In self-signed mode the
+designated requirement is `identifier "com.waitplay.app" and certificate leaf = H"<certificate hash>"`, so it stays the same for every
+build signed with that certificate. Checked: both signing steps succeed offline and `codesign --verify --deep --strict` passes. **Not
+yet checked:** install build N, sign in, install build N+1 and see no new Keychain prompt (needs two builds and a person at the
+Keychain dialog). It does not remove the Gatekeeper warning. Keep the certificate and its private key backed up: a new certificate is a
+new identity.
+
 ## Upgrading from `WaitPlay.app`
 
 The app bundle is now `VibePlay.app`. The bundle id (`com.waitplay.app`) and the `WaitPlay` data folders are unchanged, so settings,
@@ -162,6 +198,20 @@ has capacity (it is allowed to be cancelled); check the latest run for its resul
 - [ ] Terminal.app / iTerm2 / VS Code: the window follows the terminal that ran the prompt
 - [ ] Reduce Motion, VoiceOver, keyboard navigation of the settings window
 - [ ] Gatekeeper behaviour of a Developer ID signed and notarized DMG (the CI build is ad-hoc signed)
+
+## Run of 2026-12-12 (macOS 27.2.1, Apple Silicon; no person at the screen)
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | Pass, 1464 tests, 0 failed |
+| `build_app.sh` for `aarch64-apple-darwin` and `x86_64-apple-darwin` | Pass: `VibePlay-0.2.0-arm64.dmg`, `VibePlay-0.2.0-x86_64.dmg`; `lipo -archs` is `arm64` / `x86_64` |
+| Self-signed mode (throwaway keychain, no network) | Pass: signs, verifies, designated requirement is the certificate hash |
+| `install.sh` against a stand-in for GitHub (arm64 DMG) | Pass: installs `VibePlay.app`; a modified DMG is refused with *Checksum mismatch* and nothing is installed; an unrelated running Vibe Play is left alone |
+| Quarantined self-signed app, `spctl --assess` | *rejected*, as expected without notarization |
+| Site `/help` page builds with the new install text and the script | Pass (`vite build`) |
+| Shipped binary cannot skip the account gate | Pass by construction: `WAITPLAY_TEST_SKIP_ACCOUNT` is read only under `#[cfg(feature = "test-hooks")]` (`account_sync.rs`) |
+| macOS < 14 decision | Kept at macOS 11 with the note in *Settings > Account* ("sites stay signed in for everyone who uses Vibe Play on this Mac"); no isolation is claimed there |
+| A (Google / email sign-in, sign out, delete), C (site logins, two accounts), E (hover, full-screen Spaces, Option+Y, terminal jump), F (real agent), G (clean-account install, login start, update over old build), H, Retina / second display / sleep, VoiceOver | **Not run**: each needs a person at the screen, a disposable account or a second macOS user |
 
 ## Account-first setup (same as Windows)
 

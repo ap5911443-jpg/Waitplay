@@ -4,6 +4,7 @@ import { SITE } from "../site";
 import privacy from "../../docs/PRIVACY.md?raw";
 import terms from "../../docs/TERMS.md?raw";
 import changelog from "../../CHANGELOG.md?raw";
+import installScript from "../../public/install.sh?raw";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 
@@ -18,14 +19,40 @@ const contact = SITE.email ? `[${SITE.email}](mailto:${SITE.email})` : "the addr
 
 const help = `Vibe Play runs on your computer; this page is for getting it installed, fixing the usual problems, and reaching a person.
 
-## Install
+## Install on Windows
 
-1. Download the installer for your system from the [releases page](${SITE.releasesUrl}): the **setup.exe** (or the portable .zip) for Windows, the **.dmg** for macOS.
-2. **Windows:** SmartScreen may say "Windows protected your PC" because the file is not code-signed yet. Choose *More info*, then *Run anyway*.
-3. **macOS:** the app is not notarized yet, so Gatekeeper says it cannot be verified. Right-click *VibePlay* in Applications, choose *Open*, then *Open* again. You only do this the first time. On newer macOS you may have to allow it under *System Settings, Privacy & Security*.
-4. Open Vibe Play, follow the setup guide, and connect your coding agent under *Settings, AI Agents*.
+Download the **setup.exe** (or the portable .zip) from the [releases page](${SITE.releasesUrl}). SmartScreen may say "Windows protected your PC" because the file is not code-signed yet: choose *More info*, then *Run anyway*.
 
-Check a download against the \`SHA256SUMS\` file of the same release (\`Get-FileHash <file>\` on Windows, \`shasum -a 256 <file>\` on macOS).
+## Install on a Mac
+
+Vibe Play for Mac is **not notarized by Apple yet**, so macOS shows a warning the first time you open an app you downloaded in a browser. The app is the same; there are three ways in. The first one shows no warning at all.
+
+### 1. One line in Terminal (no warning)
+
+\`\`\`sh
+curl -fsSL ${SITE.url || "https://<this site>"}/install.sh | bash
+\`\`\`
+
+It looks up the newest release, downloads the right DMG for your Mac (Apple Silicon or Intel), **checks its SHA-256 checksum against the release's \`SHA256SUMS-macos.txt\` and stops if it does not match**, copies *VibePlay.app* to *Applications* and unmounts the DMG. It needs no \`sudo\` and changes nothing else. Files downloaded by \`curl\` are not marked as "from the internet", so macOS does not show the warning. Read the whole script below before you run it, or download it first (\`curl -fsSL ${SITE.url || "https://<this site>"}/install.sh -o install.sh\`), open it, then run \`bash install.sh\`.
+
+### 2. The DMG from the releases page
+
+1. Download the **.dmg** for your Mac from the [releases page](${SITE.releasesUrl}) (*arm64* is Apple Silicon, *x86_64* is Intel), open it and drag *VibePlay* to *Applications*.
+2. **macOS 14 Sonoma and earlier:** in *Applications*, right-click *VibePlay*, choose *Open*, then *Open* in the dialog.
+3. **macOS 15 Sequoia and later:** right-click *Open* no longer skips the check. Double-click *VibePlay* once and dismiss the message. Then open *System Settings, Privacy & Security*, scroll down to the line saying *VibePlay* was blocked, choose *Open Anyway* and confirm with your password or Touch ID.
+4. Or in Terminal, once: \`xattr -dr com.apple.quarantine /Applications/VibePlay.app\`, then open the app normally.
+
+You do this only the first time. Check the file against the \`SHA256SUMS-macos.txt\` of the same release first: \`shasum -a 256 <file>.dmg\`.
+
+### What the script does
+
+\`\`\`sh
+${installScript}
+\`\`\`
+
+## After installing
+
+Open Vibe Play, follow the setup guide, and connect your coding agent under *Settings, AI Agents*.
 
 ## It does not start when my agent works
 
@@ -40,7 +67,7 @@ Check a download against the \`SHA256SUMS\` file of the same release (\`Get-File
 
 ## Remove it
 
-Windows: *Settings, Apps*, uninstall Vibe Play (or run \`uninstall.cmd\` from the portable zip). macOS: drag *VibePlay* to the Trash. To delete your account and its data, use *Account, Delete account* in the app.
+Windows: *Settings, Apps*, uninstall Vibe Play (or run \`uninstall.cmd\` from the portable zip). macOS: quit Vibe Play from the menu bar, then drag *VibePlay* to the Trash. To delete your account and its data, use *Account, Delete account* in the app.
 
 ## Talk to us
 
