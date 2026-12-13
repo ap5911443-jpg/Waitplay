@@ -167,6 +167,12 @@ impl Client {
 
     /// One JSON request. `path` starts with `/`. Used by the cloud (PostgREST / function) calls too.
     pub fn call(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<Value>) -> Result<Value> {
+        self.call_detailed(method, path, bearer, body).map_err(|r| r.error)
+    }
+
+    /// Like [`Client::call`], but a refusal keeps the HTTP status and the JSON body: the license function puts details (the active
+    /// device) next to its error code.
+    pub fn call_detailed(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<Value>) -> std::result::Result<Value, Refusal> {
         let url = format!("{}{}", self.cfg.url, path);
         let mut req = self.agent.request(method, &url).set("apikey", &self.cfg.anon_key).set("Accept", "application/json");
         req = req.set("Authorization", &format!("Bearer {}", bearer.unwrap_or(&self.cfg.anon_key)));
@@ -174,23 +180,34 @@ impl Client {
             Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
             None => req.call(),
         };
+        let refusal = |error: AuthError| Refusal { error, status: 0, body: Value::Null };
         match result {
             Ok(resp) => {
-                let text = resp.into_string().map_err(|e| AuthError::Network(e.to_string()))?;
+                let text = resp.into_string().map_err(|e| refusal(AuthError::Network(e.to_string())))?;
                 if text.trim().is_empty() {
                     Ok(Value::Null)
                 } else {
-                    serde_json::from_str(&text).map_err(|_| AuthError::Unavailable)
+                    serde_json::from_str(&text).map_err(|_| refusal(AuthError::Unavailable))
                 }
             }
-            Err(ureq::Error::Status(status, resp)) => Err(map_status(status, resp.into_string().unwrap_or_default())),
-            Err(ureq::Error::Transport(t)) => Err(AuthError::Network(t.kind().to_string())),
+            Err(ureq::Error::Status(status, resp)) => {
+                let body: Value = serde_json::from_str(&resp.into_string().unwrap_or_default()).unwrap_or(Value::Null);
+                Err(Refusal { error: map_status(status, &body), status, body })
+            }
+            Err(ureq::Error::Transport(t)) => Err(refusal(AuthError::Network(t.kind().to_string()))),
         }
     }
 }
 
-fn map_status(status: u16, body: String) -> AuthError {
-    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+/// A request that did not succeed: the mapped error, the HTTP status (`0` when no answer arrived) and the JSON body (`Null` when none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub error: AuthError,
+    pub status: u16,
+    pub body: Value,
+}
+
+fn map_status(status: u16, v: &Value) -> AuthError {
     let code = ["error_code", "code", "error"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)).unwrap_or("").to_string();
     let message = ["msg", "message", "error_description"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)).unwrap_or("").to_string();
     match status {

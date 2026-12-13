@@ -21,6 +21,35 @@ pub fn b64url(bytes: &[u8]) -> String {
     out
 }
 
+/// Strict base64url without padding (the inverse of [`b64url`]): `None` for any other character, an impossible length or set unused
+/// bits, so every byte string has exactly one accepted encoding.
+pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| B64URL.iter().position(|&x| x == c).map(|p| p as u32);
+    let b = s.as_bytes();
+    if b.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() * 3 / 4);
+    for chunk in b.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        match chunk.len() {
+            2 if n & 0xffff != 0 => return None,
+            3 if n & 0xff != 0 => return None,
+            2 => {}
+            3 => out.push((n >> 8) as u8),
+            _ => {
+                out.push((n >> 8) as u8);
+                out.push(n as u8);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// `n` random bytes from the operating system, base64url encoded.
 pub fn random_b64url(n: usize) -> String {
     let mut bytes = vec![0u8; n];
@@ -114,6 +143,18 @@ mod tests {
         assert_eq!(b64url(b"fo"), "Zm8");
         assert_eq!(b64url(b"foo"), "Zm9v");
         assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    #[test]
+    fn base64url_decoding_is_the_strict_inverse() {
+        for n in 0..70usize {
+            let bytes: Vec<u8> = (0..n).map(|i| (i * 89 + 7) as u8).collect();
+            assert_eq!(b64url_decode(&b64url(&bytes)).as_deref(), Some(bytes.as_slice()), "{n}");
+        }
+        // padding, the standard alphabet, an impossible length and set unused bits are all refused
+        for bad in ["Zg==", "Zm9+", "Z", "Zh", "Zm9", "-_9", "Zm 9"] {
+            assert_eq!(b64url_decode(bad), None, "{bad}");
+        }
     }
 
     #[test]

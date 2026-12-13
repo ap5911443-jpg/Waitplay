@@ -140,6 +140,14 @@ fn main() {
         return;
     }
 
+    // ...nor, on a Mac, while the license does not allow this build (trial over, not activated, revoked, update period ended). This is
+    // the license gate; the menu-bar app keeps running and its Account window is where to buy or activate
+    #[cfg(target_os = "macos")]
+    if account_ui::entertainment_locked() {
+        eprintln!("waitplay: trial ended or no license for this Mac: open Vibe Play > Account to purchase or activate");
+        return;
+    }
+
     let enabled = state::is_enabled();
     if args.force_open && !enabled {
         state::set_enabled(true);

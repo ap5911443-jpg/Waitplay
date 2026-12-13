@@ -473,6 +473,11 @@ pub fn open_in_browser(cfg: &AuthConfig, url: &str) -> bool {
     if !url.starts_with(&format!("{}/auth/v1/authorize?", cfg.url)) || url.chars().any(|c| c.is_control() || c == ' ') {
         return false;
     }
+    open_system_browser(url)
+}
+
+/// Hands an already validated URL to the system's default browser.
+pub(crate) fn open_system_browser(url: &str) -> bool {
     #[cfg(windows)]
     let status = std::process::Command::new("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(url).status();
     #[cfg(target_os = "macos")]

@@ -130,6 +130,7 @@ window.wpAccount = {
         case "signOutOthers": msg.ok = "Other devices were signed out."; break;
       }
     } else if (r.code === "email_not_confirmed") { screen = "code"; ctx.kind = "signup"; }
+    if (LIC_OPS.includes(r.op)) { lic = { err: msg.err, code: r.ok ? "" : (r.code || ""), ok: r.ok ? (LIC_OK[r.op] || "") : "" }; msg.err = ""; }
     render();
   },
 };
@@ -223,6 +224,44 @@ const PLAT = { windows: "Windows", macos: "macOS", other: "Other" };
 // append that skips the null/false placeholders of conditional children (a bare `append(null)` would print the text "null")
 function appendAll(parent, ...kids) { parent.append(...kids.flat().filter((k) => k != null && k !== false)); }
 
+// ── License (macOS builds with licensing; the view has no `license` otherwise and the section does not exist) ──────────────────
+const LIC_OPS = ["licenseCheck", "startTrial", "activate", "replaceMac", "deactivate", "buy"];
+const LIC_OK = { licenseCheck: "License checked.", startTrial: "Your 48-hour trial started.", activate: "This Mac is activated.", replaceMac: "Your license moved to this Mac.", deactivate: "This Mac was deactivated." };
+let lic = { err: "", code: "", ok: "" };
+function fmtDate(secs) { return secs ? new Date(secs * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : ""; }
+function timeLeft(secs) { const s = secs - Date.now() / 1000; if (s <= 0) return "ending now"; const hrs = Math.floor(s / 3600), min = Math.floor((s % 3600) / 60); return hrs >= 1 ? `${hrs} h ${min} min left` : `${Math.max(1, min)} min left`; }
+
+function licenseSection() {
+  const L = view.license; if (!L || !L.configured) return null;
+  const srv = L.server || {}; const dev = srv.active_device;
+  const buy = (primary) => btn(`Buy Vibe Play · ${L.price}`, primary ? "primary" : "", () => send({ t: "buy" }));
+  const activate = (primary) => btn("Activate this Mac", primary ? "primary" : "", () => run("activate"), { spin: "activate" });
+  const replace = () => btn(dev && dev.name ? `Replace ${dev.name} with this Mac` : "Replace other Mac", "primary", () => run("replaceMac"), { spin: "replaceMac" });
+  const deactivate = () => btn("Deactivate this Mac", "", () => run("deactivate"), { spin: "deactivate" });
+  let badge = ["Locked", "warn"], text = "", actions = [];
+  switch (L.state) {
+    case "licensed": badge = ["Licensed", "good"]; text = `Updates included until ${fmtDate(L.updatesUntil)}. This version stays yours after that.`; actions = [deactivate()]; break;
+    case "trial": badge = ["Trial", "warn"]; text = `Free trial: ${timeLeft(L.trialEndsAt)}. Buy once (${L.price}) to keep using Vibe Play.`; actions = [buy(true)]; break;
+    case "updateExpired": badge = ["Renewal needed", "warn"]; text = `Your update period ended on ${fmtDate(L.updatesUntil)}, so this version needs a renewal. Versions released before that date keep working.`; actions = [buy(true), deactivate()]; break;
+    default:
+      if (L.reason === "clockRollback") text = "This Mac's clock is behind. Turn on Set date and time automatically, then check again.";
+      else if (srv.state === "activation_required") { text = dev ? `Your license is active on ${dev.name || "another Mac"}. Move it to this Mac to continue.` : "You own a license. Activate it on this Mac to continue."; actions = [dev ? replace() : activate(true)]; }
+      else if (srv.state === "trial_available") { text = "Try Vibe Play free for 48 hours. No payment needed."; actions = [btn("Start 48-hour trial", "primary", () => run("startTrial"), { spin: "startTrial" }), buy(false)]; }
+      else if (srv.state === "trial_expired" || L.reason === "trialEnded") { text = "Trial ended \u2014 purchase to continue."; actions = [buy(true), activate(false)]; }
+      else if (srv.state === "deactivated") { text = "This Mac is deactivated."; actions = [activate(true), buy(false)]; }
+      else if (!L.machineKnown) { text = "Vibe Play could not read this Mac's hardware id, so it cannot be activated."; actions = [buy(false)]; }
+      else if (!L.checkedAt) { text = "Checking your license\u2026"; actions = [buy(false)]; }
+      else { text = "Vibe Play needs a license on this Mac."; actions = [activate(true), buy(false)]; }
+      if (lic.code === "device_limit" && !(srv.state === "activation_required" && dev)) actions.unshift(replace());
+  }
+  return [h("div", { class: "gt" }, "License"),
+    h("div", { class: "card" }, h("div", { class: "it" }, "Vibe Play", h("span", { class: "badge " + badge[1] }, badge[0])), h("div", { class: "it", style: "display:block" }, text)),
+    actions.length ? h("div", { class: "stack", style: "margin-top:10px" }, actions) : null,
+    lic.err ? h("div", { class: "err", role: "alert" }, lic.err) : null, lic.ok ? h("div", { class: "ok", role: "status" }, lic.ok) : null,
+    h("div", { class: "row", style: "margin-top:8px" }, h("span", { class: "muted" }, L.checkedAt ? "Checked " + ago(new Date(L.checkedAt * 1000).toISOString()) : "Not checked yet"),
+      h("button", { class: "link", type: "button", disabled: !!busy, onclick: () => run("licenseCheck") }, "Check again"))];
+}
+
 function accountScreen(app) {
   const u = view.user || {}; const name = u.name || (u.email || "?").split("@")[0];
   const nameInput = h("input", { class: "t", value: name, maxlength: "80", "aria-label": "Display name", style: "height:30px" });
@@ -230,6 +269,7 @@ function accountScreen(app) {
   appendAll(app,
     view.offline ? h("div", { class: "banner", role: "status" }, "You are offline. Vibe Play keeps working; account details refresh when you are back online.") : null,
     h("div", { class: "avatar", "aria-hidden": "true" }, (name[0] || "?").toUpperCase()), h("h1", {}, name), h("p", { class: "sub", style: "margin-bottom:16px" }, u.email || ""),
+    licenseSection(), view.license ? h("div", { class: "gt" }, "Account") : null,
     h("div", { class: "card" },
       h("div", { class: "it" }, "Plan", h("span", { class: "badge" + (view.plan === "pro" ? " good" : "") }, view.plan === "pro" ? "Pro" : "Free")),
       h("div", { class: "it" }, "Account status", h("span", { class: "badge " + (view.accountStatus === "active" ? "good" : "warn") }, view.accountStatus === "active" ? "Active" : "Suspended")),
@@ -261,6 +301,8 @@ function confirmDelete(email) {
 function openSheet(...kids) { const b = $("#box"); b.replaceChildren(...kids); $("#sheet").classList.add("on"); }
 function closeSheet() { $("#sheet").classList.remove("on"); }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+// the trial's time left stays current while the window is open (not while the user is typing in a field)
+setInterval(() => { if (screen === "account" && view.license && view.license.state === "trial" && !busy && !(document.activeElement && document.activeElement.tagName === "INPUT")) render(); }, 60000);
 
 render();
 send({ t: "ready" });

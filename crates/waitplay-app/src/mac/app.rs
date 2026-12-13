@@ -407,6 +407,8 @@ struct App {
     login_state: Option<std::collections::BTreeMap<&'static str, bool>>,
     /// The signed-in account, and the moment preferences last changed and still have to be saved to it.
     last_account: Option<String>,
+    /// The license notice is showing (see [`App::watch_license`]).
+    license_locked: bool,
     prefs_dirty: Option<Instant>,
     prefs_applying: bool,
     /// The next saved-preferences answer belongs to app startup, not to a sign-in.
@@ -470,6 +472,7 @@ impl App {
             watch_logins: false,
             login_state: None,
             last_account: None,
+            license_locked: false,
             prefs_dirty: None,
             prefs_applying: false,
             prefs_startup: false,
@@ -661,6 +664,7 @@ impl App {
         self.finish_widget_drag();
         self.watch_fullscreen();
         self.watch_account(target);
+        self.watch_license(target);
         if self.prefs_dirty.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
             self.prefs_dirty = None;
             self.save_prefs();
@@ -925,6 +929,9 @@ impl App {
         if self.account_gate() {
             title = "Sign in to continue".into();
             detail = "Open Vibe Play and sign in".into();
+        } else if let Some((t, d)) = self.account.license_notice() {
+            title = t.into();
+            detail = d.into();
         }
         self.render_menu(st, &title);
         self.render_widget(st, &title, &detail);
@@ -1535,6 +1542,28 @@ impl App {
         self.render();
     }
 
+    /// The license notice. When this build stops being usable for the signed-in account (trial over, never activated, the license
+    /// moved to another Mac or was revoked, update period ended) the menu bar and the island say so, a notice is shown once and the
+    /// account window opens on its License section. The license itself is enforced at one point: the entertainment window refuses
+    /// to start (`account_ui::entertainment_locked`, called from `main`). Builds without license keys never get here.
+    fn watch_license(&mut self, target: &EventLoopWindowTarget<Ev>) {
+        let notice = self.account.license_notice();
+        if notice.is_some() == self.license_locked {
+            return;
+        }
+        self.license_locked = notice.is_some();
+        match notice {
+            Some((title, detail)) => {
+                wp_info!("license: this build is not usable ({})", self.account.license_state().name());
+                self.tracker.notice("ready", title.to_string(), detail.to_string());
+                self.open_account(target);
+            }
+            None => wp_info!("license: usable ({})", self.account.license_state().name()),
+        }
+        self.last_widget_state = None;
+        self.render();
+    }
+
     /// Fetches the account's saved preferences on a worker thread; the answer comes back as `Ev::Prefs`.
     fn fetch_prefs(&self, id: String) {
         let Some(svc) = self.account.service() else { return };
@@ -1708,8 +1737,12 @@ impl App {
         }
     }
 
-    fn open_entertainment(&mut self) {
+    fn open_entertainment(&mut self, target: &EventLoopWindowTarget<Ev>) {
         if self.account_gate() {
+            return;
+        }
+        if self.account.license_notice().is_some() {
+            self.open_account(target); // the window would refuse to start (the license gate): show where to buy or activate instead
             return;
         }
         let Ok(exe) = std::env::current_exe() else { return };
@@ -2089,7 +2122,7 @@ impl App {
                 self.push_settings();
             }
             "repairHooks" => self.repair_hooks(&str_of("agent")),
-            "openEntertainment" => self.open_entertainment(),
+            "openEntertainment" => self.open_entertainment(target),
             "openAccount" => self.open_account(target),
             "setName" | "signOut" | "signOutOthers" | "revokeDevice" => self.on_account_ipc(body),
             "openSite" => self.open_site(&str_of("key")),
@@ -2201,7 +2234,7 @@ impl App {
                     }
                 }
             }
-            "openEntertainment" => self.open_entertainment(),
+            "openEntertainment" => self.open_entertainment(target),
             "hideEntertainment" => self.hide_entertainment(),
             "haptic" => {
                 if self.settings.haptic_feedback {
@@ -2252,7 +2285,7 @@ impl App {
                 let show = !self.settings.show_widget;
                 self.apply_settings_patch(&json!({ "showWidget": show }), target);
             }
-            "open-entertainment" => self.open_entertainment(),
+            "open-entertainment" => self.open_entertainment(target),
             other => {
                 if let Some(key) = other.strip_prefix("platform:") {
                     self.apply_settings_patch(&json!({ "preferredPlatform": key }), target);

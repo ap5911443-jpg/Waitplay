@@ -51,6 +51,8 @@
     ["About", "关于", "關於"],
     ["Problems", "问题", "問題"],
     ["Automation", "自动化", "自動化"],
+    ["Entertainment automation", "娱乐自动化", "娛樂自動化"],
+    ["Opens the entertainment window when an agent starts working.", "代理开始工作时自动打开娱乐窗口。", "代理開始工作時自動開啟娛樂視窗。"],
     ["Open entertainment when your AI agent starts working.", "当 AI 代理开始工作时，自动打开娱乐内容。", "當 AI 代理開始工作時，自動開啟娛樂內容。"],
     ["Launch at login", "登录时打开", "登入時開啟"],
     ["Start automation automatically", "自动开启自动化", "自動開啟自動化"],

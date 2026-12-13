@@ -124,6 +124,8 @@ the login item). Claude Code hooks hold the old path: choose *Install hooks* aga
 
 ```sh
 rustup target add aarch64-apple-darwin
+# licensing inputs are compiled in, so they go to `cargo build` (see "License" below); without them licensing is off
+export VIBEPLAY_LICENSE_PUBKEYS="k1:<base64 Ed25519 public key>" VIBEPLAY_RELEASE_DATE=$(date -u +%F)
 cargo build --release --workspace
 WAITPLAY_BUILD=$(git rev-parse --short HEAD) bash packaging/macos/build_app.sh aarch64-apple-darwin
 # -> dist/aarch64-apple-darwin/VibePlay.app and VibePlay-<version>-arm64.dmg
@@ -221,6 +223,38 @@ The settings page (`assets/settings.html`) is now one page for both apps (macOS 
 - **The account keeps** the preferences (`user_preferences`, saved 3 s after every change, restored on sign-in), the plan (server `entitlements`) and the site logins *on this Mac*: each account has its own WebKit data store (`with_data_store_identifier`, macOS 14 and later; the first account to sign in keeps the original store, so nothing is lost; on macOS 13 and earlier every account shares one store). Site logins are never uploaded.
 - **Login detection:** the open entertainment window writes `vibeplay-logins.json` (cookie names only); with no window open, a hidden helper (`waitplay --logins`, `--logout=<site>`) does it. The tray app never opens a web view on the entertainment store itself.
 - **Not tested on a Mac yet:** this was written on Windows and type-checked for `aarch64-apple-darwin`; run it on a real Mac before releasing (sign-in, the guide, the per-account store, the hover peek).
+
+## License (paid; macOS only)
+
+$19.99 once: a 48-hour trial, one active Mac, 12 months of feature updates, the purchased version forever, **no free mode** after
+the trial. Contract: vibeplay-web `docs/LICENSE_API.md`; client: `crates/waitplay-auth/src/license.rs`; UI: the License section of
+the Account window (`account_ui.rs`, `assets/account.html`).
+
+- **Checked** at launch, right after a sign-in and every 24 hours while signed in (a failed check retries after 1 minute, doubling up
+  to an hour). The answer's signed token is verified (Ed25519, key id, `v`, this Mac's machine id, the signed-in account) and kept
+  with the newest `iat` in `~/Library/Application Support/WaitPlay/license.json` (not a secret). Offline, that token decides alone
+  until its `exp` (30 days for a license, the trial's end for a trial); a clock more than an hour behind the newest `iat` invalidates
+  it. An answer without a token (moved to another Mac, deactivated, trial over) removes it; `revoked` deletes the file.
+- **Machine id:** `hex(sha256("vibeplay-machine-v1:" + IOPlatformUUID))` from `ioreg -rd1 -c IOPlatformExpertDevice`.
+- **The gate (one place):** while the license does not allow this build, the entertainment window does not start
+  (`account_ui::entertainment_locked`, checked in `main` next to the sign-in gate, so agent launches, *Open Now* and the setup guide's
+  sites are all covered). Everything else keeps running: the menu-bar app, the island, sign-in and the Account window.
+- **What the user sees then:** the menu bar and the island say *Trial ended — purchase to continue* (or *License required* /
+  *Update period ended*), a notice appears once, and the Account window opens on the License section: *Start 48-hour trial*,
+  *Buy Vibe Play · $19.99* (opens the pricing page in the browser), *Activate this Mac*, *Replace other Mac* (when another Mac holds
+  the license), *Deactivate this Mac*, *Check again*. *Open Now* opens the Account window instead of the refused entertainment window.
+- **Update period:** a build whose release date is after the license's `upd` says *Your update period ended; this version needs a
+  renewal* and stays locked; the previous eligible version keeps working.
+- **Build inputs** (read by `cargo build`, not by `build_app.sh`, which only packages already built binaries):
+  - `VIBEPLAY_LICENSE_PUBKEYS`: `kid:base64key[,kid:base64key]` (32-byte Ed25519 public keys, standard or url base64). Absent or empty:
+    licensing is **not configured** and nothing is ever locked (development builds). A value that does not parse locks rather than
+    switching licensing off.
+  - `VIBEPLAY_RELEASE_DATE`: unix seconds or `YYYY-MM-DD`. Absent: `0`, so every update period covers the build (development
+    builds). A malformed value fails the build.
+  - `VIBEPLAY_SITE_URL`: the full pricing URL *Buy* opens (default `https://vibeplay.app/pricing`; https only).
+- Windows: unchanged, no license code runs there.
+- **Not run on a Mac yet:** the Mac-only code (`mac/app.rs` notice and redirect, the `main` gate call, `ioreg`/`scutil`) was written on
+  Windows and not compiled there; build and try it on a Mac before release.
 
 ## Real-Mac run of the handoff test plan (macOS 27.2.1, Apple Silicon, notched display)
 

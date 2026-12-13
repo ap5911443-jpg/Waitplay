@@ -532,7 +532,10 @@ function paneEntertainment() {
   reg(() => { fin.update(); setText(finHelp, settings().onFinish === "close" ? "Close frees memory." : "Hide keeps the page ready."); });
   const open = h("button", { class: "btn primary", type: "button", onclick: () => send({ t: "openEntertainment" }) }, "Open now");
   const hide = h("button", { class: "btn", type: "button", onclick: () => send({ t: "hideEntertainment" }) }, "Hide");
+  const auto = switchBtn("Entertainment automation", () => runtime().enabled, () => { runtime().enabled = !runtime().enabled; send({ t: "toggleAutomation" }); render(); });
+  reg(auto.update);
   return h("div", { class: "stack" },
+    group(h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rtitle" }, "Entertainment automation"), h("div", { class: "rdesc" }, "Opens the entertainment window when an agent starts working.")), auto.el)),
     section("Platforms", group(rows), h("div", { class: "note" }, "Log in once; you stay signed in between launches. Your logins stay on this " + THIS_PC + ".")),
     group(
       h("div", { class: "row" }, h("div", { class: "grow rtitle" }, "Preferred platform"), sel),

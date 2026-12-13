@@ -94,6 +94,12 @@ fn signed_out_in(root: &Path) -> bool {
     read_trim(&root.join("active-account")).as_deref() == Some("-")
 }
 
+/// The account the app recorded as signed in (for the entertainment window's license check), `None` when nobody is.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn active_account() -> Option<String> {
+    read_trim(&account_root(&default_dir()).join("active-account")).filter(|who| valid_id(who))
+}
+
 /// The WebKit data-store identifier of whoever is signed in, for macOS where a profile folder cannot be chosen (wry's
 /// `with_data_store_identifier`, macOS 14 and later). `None`: use the default store (nobody recorded yet, or the account that owns the
 /// original profile, so today's logins carry over). Every other account gets a store of its own; so does "signed out".
