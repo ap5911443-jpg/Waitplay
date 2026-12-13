@@ -40,10 +40,18 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # The license gate is compiled in: without VIBEPLAY_LICENSE_PUBKEYS the app treats licensing as "not configured" and never locks
+      # (development builds). A release build (a tag) without the key would ship with no 48-hour trial limit, so it is refused here.
       - name: Build
         shell: bash
+        env:
+          VIBEPLAY_LICENSE_PUBKEYS: ${{ vars.VIBEPLAY_LICENSE_PUBKEYS }}
         run: |
           set -o pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [ -n "$VIBEPLAY_LICENSE_PUBKEYS" ] || { echo "error: the repository variable VIBEPLAY_LICENSE_PUBKEYS is not set; a release would never lock after the trial" >&2; exit 1; }
+            export VIBEPLAY_RELEASE_DATE="$(date -u +%Y-%m-%d)"
+          fi
           export WAITPLAY_BUILD="$(git rev-parse --short HEAD)"
           cargo build --release --workspace --target ${{ matrix.target }} 2>&1 | tee build.log || { bash .github/scripts/annotate.sh build.log "cargo build (${{ matrix.target }})"; exit 1; }
 
