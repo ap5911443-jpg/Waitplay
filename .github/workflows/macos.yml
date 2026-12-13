@@ -62,6 +62,7 @@ jobs:
         run: |
           set -o pipefail
           export WAITPLAY_BUILD="$(git rev-parse --short HEAD)"
+          export WAITPLAY_BUILD_NUMBER="${{ github.run_number }}"
           bash packaging/macos/build_app.sh ${{ matrix.target }} 2>&1 | tee package.log || { bash .github/scripts/annotate.sh package.log "package (${{ matrix.target }})"; exit 1; }
 
 
@@ -178,6 +179,7 @@ jobs:
       - name: Import certificate and store notary credentials
         shell: bash
         env:
+          SIGNING_KIND: ${{ vars.SIGNING_KIND }}
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_NOTARY_API_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
@@ -185,16 +187,38 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: bash .github/scripts/import_signing.sh
 
+      # Sparkle, pinned and checked against its SHA-256. The PUBLIC key is a repository variable (it ships inside every app).
+      - name: Fetch Sparkle
+        shell: bash
+        run: bash .github/scripts/fetch_sparkle.sh
+
       - name: Package, sign, notarize and staple
         shell: bash
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_FEED_BASE: https://github.com/${{ github.repository }}/releases/latest/download
+          SIGNING_KIND: ${{ vars.SIGNING_KIND }}
         run: |
+          [ -n "$SPARKLE_PUBLIC_ED_KEY" ] || { echo "error: the repository variable SPARKLE_PUBLIC_ED_KEY is not set (docs/RELEASE_SIGNING.md)" >&2; exit 1; }
+          # a self-signed build is never notarized
+          [ "${SIGNING_KIND:-developer-id}" != "self-signed" ] || export WAITPLAY_NOTARIZE=0
           chmod +x signed-input/*
           export WAITPLAY_BUILD="$(git rev-parse --short HEAD)"
+          export WAITPLAY_BUILD_NUMBER="${{ github.run_number }}"
           WAITPLAY_BIN_DIR="$PWD/signed-input" bash packaging/macos/build_app.sh ${{ matrix.target }}
 
       - name: Verify as a user's Mac will
         shell: bash
+        env:
+          SIGNING_KIND: ${{ vars.SIGNING_KIND }}
         run: bash packaging/macos/verify_release.sh dist/${{ matrix.target }}/*.dmg
+
+      # After stapling (which changes the bytes). The EdDSA private key exists in this one step.
+      - name: Sign the update for Sparkle
+        shell: bash
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: bash .github/scripts/sparkle_sign.sh dist/${{ matrix.target }}/*.dmg
 
       - name: Remove the signing keychain
         if: always()
@@ -206,7 +230,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signed-VibePlay-${{ matrix.target }}
-          path: dist/${{ matrix.target }}/*.dmg
+          path: |
+            dist/${{ matrix.target }}/*.dmg
+            dist/${{ matrix.target }}/*.dmg.sparkle
           if-no-files-found: error
 
   # Publishes the DMGs. Only this job can write to the repository, and it runs no build code: it downloads the artifacts built
@@ -223,6 +249,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: signed-VibePlay-*
@@ -239,8 +269,9 @@ jobs:
         run: |
           mkdir publish
           if [ "${{ needs.sign.result }}" = "success" ] && ls signed/*.dmg >/dev/null 2>&1; then
-            cp signed/*.dmg publish/
+            cp signed/*.dmg signed/*.dmg.sparkle publish/
             echo "PRERELEASE=" >> "$GITHUB_ENV"
+            echo "SIGNED=1" >> "$GITHUB_ENV"
           else
             for f in unsigned/*.dmg; do cp "$f" "publish/$(basename "$f" .dmg)-UNSIGNED.dmg"; done
             echo "PRERELEASE=--prerelease" >> "$GITHUB_ENV"
@@ -261,6 +292,18 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE
           gh release upload "$TAG" publish/*.dmg publish/SHA256SUMS-macos.txt --clobber
+          # The update feeds, one per architecture, only for a signed release: an unsigned pre-release is never offered to anyone.
+          # The release is edited last, so the appcast never points at a DMG that is not there yet.
+          if [ -n "${SIGNED:-}" ]; then
+            VERSION="${TAG#v}"
+            gh release view "$TAG" --json body --jq .body > notes.md
+            mkdir appcasts
+            for dmg in publish/*-arm64.dmg publish/*-x86_64.dmg; do
+              arch="$(basename "$dmg" .dmg)"; arch="${arch##*-}"
+              bash .github/scripts/make_appcast.sh "$dmg" "$arch" "$VERSION" "$TAG" notes.md appcasts
+            done
+            gh release upload "$TAG" appcasts/appcast-*.xml --clobber
+          fi
 
   # Runs the arm64 build on a real Apple Silicon runner. Those runners are capacity-limited, so this job must never block the
   # release: it is allowed to fail or be cancelled; when it does run it is the only proof that the arm64 binary works.

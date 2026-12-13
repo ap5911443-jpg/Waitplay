@@ -66,7 +66,28 @@ files `gh attestation verify <file> --repo ap5911443-jpg/waitplay-website`.
 
 ## Updates
 
-Vibe Play has **no automatic updater**: it never downloads or installs anything. It has an **update check** (`waitplay_core::update`,
+### macOS: Sparkle
+
+The macOS app embeds Sparkle 2 (`Contents/Frameworks/Sparkle.framework`, loaded at run time by `crates/waitplay-app/src/mac/sparkle.rs`).
+It checks about once a day and on *Settings, About, Check for updates*, downloads in the background (setting *Download updates in
+the background*), verifies the EdDSA signature and the code signature, shows the version, release notes and progress, and installs
+and relaunches only when the user chooses *Install and Relaunch*; *Remind Me Later* postpones. Settings, the account and the Keychain
+item live outside the bundle and are untouched; Keychain access continues as long as the code identity stays the same (see
+`docs/RELEASE_SIGNING.md`). *Check for updates automatically* turns the scheduled checks off; the button still works.
+
+- Each architecture has its own feed, `appcast-arm64.xml` and `appcast-x86_64.xml`, published as assets of the release and read through
+  `releases/latest/download/` (so only the latest **signed** release is ever offered; unsigned pre-releases are not).
+- `CFBundleVersion` is an integer that only grows (the workflow run number); the git hash is in `WaitPlayBuild`. Never reuse or lower it.
+- The pipeline: `sign` job builds with Sparkle, signs inside out, notarizes, staples, then signs the DMG for Sparkle
+  (`.github/scripts/sparkle_sign.sh`); the `release` job writes the appcasts (`make_appcast.sh`) from the release notes (Markdown).
+- A build without the framework or without `SUPublicEDKey` (dev builds, `cargo run`, the unsigned CI DMGs) has no Sparkle and uses
+  the release-page check below. Installed versions older than the first Sparkle release need one manual DMG install.
+- Not verified on a real Mac yet: install N, sign in, update to N+1, check settings, login and Keychain survive and the bridge
+  restarts from the new bundle.
+
+### Windows and macOS builds without Sparkle
+
+Vibe Play has **no automatic updater** there: it never downloads or installs anything. It has an **update check** (`waitplay_core::update`,
 `crates/waitplay-app/src/updater.rs`): about once a day, and on *Settings, About, Check for updates*, it asks
 `https://api.github.com/repos/ap5911443-jpg/Waitplay/releases/latest` (no token; conditional request, so an unchanged release costs
 nothing against GitHub's rate limit; it backs off for 15 min to 2 h when GitHub says the limit is reached). If the release's tag is a
@@ -79,6 +100,5 @@ What a release must look like for the check to work:
 - the release is **published** (not a draft) and not marked pre-release (`releases/latest` skips both);
 - its page is on `github.com/ap5911443-jpg/Waitplay/releases` (the app opens nothing else).
 
-Users update by installing the newer DMG or setup file over the old one. If a real updater is ever added it must use HTTPS only and
-verify a signature before installing (Sparkle with EdDSA on macOS; a signed installer on Windows), and `docs/PRIVACY.md` must be
-updated at the same time.
+Users there update by installing the newer DMG or setup file over the old one. A Windows updater, if added, must use HTTPS only and
+verify a signature before installing, and `docs/PRIVACY.md` must be updated at the same time.

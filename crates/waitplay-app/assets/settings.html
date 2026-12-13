@@ -1424,14 +1424,20 @@ function paneAbout() {
     const u = rt.update || { state: "unknown" };
     setText(upd, [u.state === "available" && u.latest ? "Version " + u.latest + " is available." : UPD[u.state], u.state === "upToDate" && u.checkedAt ? "Checked " + fmtAgo(Date.now() - u.checkedAt) + "." : "", u.detail].filter(Boolean).join(" "));
     check.disabled = u.state === "checking";
-    toggleHidden(view, u.state !== "available");
+    toggleHidden(view, u.state !== "available" || !!rt.updatesManaged);
+    if (rt.updatesManaged) setText(upd, "");
+    toggleHidden(plainRow, !!rt.updatesManaged);
+    toggleHidden(managedRows, !rt.updatesManaged);
   });
   const quit = h("button", { class: "btn danger quit", type: "button", onclick: () => confirmQuit(quit) }, "Quit Vibe Play");
+  const plainRow = switchRow("Check for updates automatically", "About once a day. Vibe Play only tells you and opens the release page; it never downloads or installs anything.", "updateChecks");
+  const managedRows = h("div", {}, switchRow("Check for updates automatically", "About once a day. Updates are verified before they are installed.", "updateChecks"),
+    switchRow("Download updates in the background", "You still choose when to install and relaunch.", "updateAutoDownload"));
   return h("div", { class: "about" }, icon, h("h2", {}, "Vibe Play"), ver,
     h("div", { class: "tag" }, "Your AI codes. You stay entertained."),
     h("div", { class: "links" }, web, sup),
     h("div", { class: "upd" }, h("div", { class: "actions" }, check, view), upd),
-    h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" }, switchRow("Check for updates automatically", "About once a day. Vibe Play only tells you and opens the release page; it never downloads or installs anything.", "updateChecks")),
+    h("div", { class: "group", style: "margin:16px auto 0;max-width:420px;text-align:left" }, plainRow, managedRows),
     diagnosticsGroup(),
     islandDebug(),
     quit);
@@ -1828,7 +1834,7 @@ if (!window.ipc) {
       notifications: true, notificationSecs: 5, approveFromNotch: true, soundMuted: false, soundVolume: 70, soundName: "gentle", soundCustomFile: "",
       soundEvents: { started: false, completed: true, allDone: false, error: false, opened: false, waiting: true },
       mascot: true, mascotIntensity: "subtle", mascotIdle: true, mascotPointer: true, reduceMotion: false,
-      autoRepairHooks: true, updateChecks: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true, claudeLiveUsage: true,
+      autoRepairHooks: true, updateChecks: true, updateAutoDownload: true, keepOpenUntilDecision: false, suppressFrontmostNotifications: true, hapticFeedback: false, showCodexUsage: true, claudeLiveUsage: true,
       notificationEvents: { started: true, waiting: true, done: true, error: true, ready: true },
       platforms: { instagram: true, x: true, youtube: false }, preferredPlatform: "instagram", onFinish: "hide",
       island: { notch: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, pill: { rightSlot: "none", centerLabel: "off", usageDisplay: "compact", stateIndicator: "animatedDot", sessionGroup: "none", sessionSort: "attention", completedStaleThreshold: "fiveMinutes", background: "graphite" }, completionReply: true, autoExpand: true, cardSecs: 10, hoverOpen: true, debugTools: false },

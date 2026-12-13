@@ -9,6 +9,7 @@ pub mod integrations;
 pub mod login_item;
 pub mod menu_model;
 pub mod permissions;
+pub mod sparkle;
 pub mod status;
 
 #[cfg(target_os = "macos")]

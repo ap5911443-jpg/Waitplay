@@ -391,6 +391,8 @@ struct App {
     /// The hook health check and repair (see `hook_health`), and the update check (see `updater`).
     doctor: hook_health::Doctor,
     updater: updater::Updater,
+    /// The embedded Sparkle updater, when the bundle has one (see `sparkle`); then it does the whole update and `updater` is not asked.
+    sparkle: Option<super::sparkle::Sparkle>,
     /// The settings window's administration (see `admin`), and its last runtime state for while it is lent out to the app (`with_admin`).
     admin: Option<Admin>,
     admin_cache: Value,
@@ -461,6 +463,7 @@ impl App {
             problems: Vec::new(),
             doctor: hook_health::Doctor::new(),
             updater: updater::Updater::new(),
+            sparkle: None,
             admin: Some(Admin::new()),
             admin_cache: Value::Null,
             window_refresh_pending: false,
@@ -490,6 +493,7 @@ impl App {
     // ── start-up ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     fn init(&mut self, target: &EventLoopWindowTarget<Ev>) {
+        self.sparkle = super::sparkle::Sparkle::load();
         self.screens = platform::screens();
         self.display_infos = platform::display_infos();
         self.remember_display_title();
@@ -689,7 +693,9 @@ impl App {
         }
         self.with_admin(|a, app| a.tick(app));
         self.harness_milestones();
-        if self.ticks == 15 || self.ticks % 3600 == 0 {
+        if let Some(s) = self.sparkle.as_mut() {
+            s.sync(self.settings.update_checks, self.settings.update_auto_download);
+        } else if self.ticks == 15 || self.ticks % 3600 == 0 {
             self.check_updates(false);
         }
         // the monitor loop (agent processes, desktop apps, terminal probes) reports to the bridge for as long as the app runs, as Open Island's
@@ -1163,6 +1169,7 @@ impl App {
                 "website": WEBSITE,
                 "supportUrl": SUPPORT,
                 "update": self.updater.view(),
+                "updatesManaged": self.sparkle.is_some(),
                 "health": self.doctor.summary_json(),
                 "admin": self.admin_runtime(),
                 "placement": self.placement_json(),
@@ -1960,6 +1967,12 @@ impl App {
 
     /// An update check: the automatic one (once a day, if the setting is on) or the button. The answer arrives as `Ev::Update`.
     fn check_updates(&mut self, manual: bool) {
+        if let Some(s) = self.sparkle.as_ref() {
+            if manual {
+                s.check();
+            }
+            return;
+        }
         let Some(etag) = self.updater.begin(manual, self.settings.update_checks, now_ms()) else { return };
         let proxy = self.proxy.clone();
         updater::fetch_async(etag, move |f| {

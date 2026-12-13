@@ -165,6 +165,8 @@ pub struct Settings {
     /// the user connected), and checks GitHub for a newer release about once a day (it only tells, never downloads).
     pub auto_repair_hooks: bool,
     pub update_checks: bool,
+    /// macOS (Sparkle): a found update is downloaded in the background; installing and relaunching still asks.
+    pub update_auto_download: bool,
     /// Open Island's behaviour switches: a pending permission or question keeps the island open until it is answered; a finished task is
     /// not announced while its own terminal is in front; a light trackpad tap when the island opens on hover (macOS).
     pub keep_open_until_decision: bool,
@@ -272,6 +274,7 @@ impl Default for Settings {
             reduce_motion: false,
             auto_repair_hooks: true,
             update_checks: true,
+            update_auto_download: true,
             keep_open_until_decision: false,
             suppress_frontmost_notifications: true,
             haptic_feedback: false,
@@ -354,6 +357,7 @@ impl Settings {
         boolean!("reduceMotion", self.reduce_motion);
         boolean!("autoRepairHooks", self.auto_repair_hooks);
         boolean!("updateChecks", self.update_checks);
+        boolean!("updateAutoDownload", self.update_auto_download);
         boolean!("keepOpenUntilDecision", self.keep_open_until_decision);
         boolean!("suppressFrontmostNotifications", self.suppress_frontmost_notifications);
         boolean!("hapticFeedback", self.haptic_feedback);

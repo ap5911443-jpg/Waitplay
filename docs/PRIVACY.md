@@ -40,6 +40,11 @@ in with Supabase.
    Sent: an HTTPS request with the user agent `VibePlay/<version>` (no token, cookie, account or machine id; GitHub sees your IP
    address like any website). Vibe Play only compares the version and, on request, opens the release page in your browser; it never
    downloads or runs anything. What it remembers is `update-check.json` (time of the last check, GitHub's ETag, the newest version).
+   **macOS builds with the updater (Sparkle):** instead of that request, Sparkle fetches `appcast-<arch>.xml` from this project's GitHub
+   release (an HTTPS request with `VibePlay/<version>` as user agent; no system profile is sent), and, only if a newer signed version
+   exists, downloads the DMG from the same release in the background (switch: *Download updates in the background*). The download is
+   installed only after its EdDSA and code signatures check out and you choose *Install and Relaunch*. Switch off *Check for updates
+   automatically* and no scheduled request is made.
 6. **api.anthropic.com, Claude Code's live usage limits (switch in Settings, Usage: *Read Claude's live limits from Anthropic (uses
    your Claude Code sign-in)*; on by default).** This is the same request Claude Code's own `/usage` makes: `GET
    https://api.anthropic.com/api/oauth/usage`, once a minute while the notch is on screen or a Claude Code session is running and

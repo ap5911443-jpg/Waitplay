@@ -163,7 +163,7 @@ and `x86_64-apple-darwin`, signs when the `APPLE_*` secrets exist, and attaches 
 
 ## Known limits
 
-* Automatic updates are not implemented (the About pane says so).
+* Automatic updates use Sparkle (see `docs/RELEASING.md`) and need a release built with the Sparkle key; other builds only tell. Not yet run on a Mac.
 * The entertainment window cannot be frozen like WebView2: when parked it is hidden and, after ten idle minutes, the process quits
   (logins are kept in the system WebKit store).
 * Sites may limit embedded browsers. Vibe Play uses the standard WKWebView and does not alter the user agent or bypass any check.

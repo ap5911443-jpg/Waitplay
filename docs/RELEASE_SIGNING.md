@@ -43,6 +43,30 @@ Create an **environment** named `release-signing` (Settings, Environments): add 
 The signing identity (`Developer ID Application: Name (TEAMID)`) is **not** a secret and is not configured: the import script reads
 it from the certificate and fails unless there is exactly one.
 
+### Automatic updates on macOS (Sparkle)
+
+Update archives are signed with an EdDSA key that is separate from the Apple certificate. Create it **once** on a Mac and keep a
+backup: an app that ships a public key accepts updates signed only with the matching private key, so a lost key strands every
+installed copy (they would need one manual DMG install again).
+
+```sh
+# from the unpacked Sparkle release (the version pinned in .github/scripts/fetch_sparkle.sh)
+./bin/generate_keys          # stores the private key in your login keychain and prints the PUBLIC key
+./bin/generate_keys -x key   # exports the private key to the file `key`: put it in the secret, back it up offline, delete the file
+```
+
+| Where | Name | Value |
+|---|---|---|
+| environment `release-signing`, secret | `SPARKLE_ED_PRIVATE_KEY` | the exported private key (contents of `key`) |
+| repository, variable | `SPARKLE_PUBLIC_ED_KEY` | the public key `generate_keys` printed (it ships inside every app) |
+| repository, variable | `SIGNING_KIND` | `developer-id` (default) or `self-signed` |
+
+`SIGNING_KIND=self-signed` is the stable-identity mode while there is no Developer ID: the secrets needed are only
+`APPLE_CERTIFICATE_P12` (a code-signing certificate such as `VibePlay Self-Signed`, with its private key) and
+`APPLE_CERTIFICATE_PASSWORD`; the build is not notarized and Gatekeeper still asks on the first manual install. Updates delivered by
+Sparkle are not quarantined, so they install without that prompt. **Switching from self-signed to Developer ID changes the code
+identity once:** Keychain asks again on that one update. Do it once, early.
+
 Finally set the repository **variable** `APPLE_SIGNING_ENABLED` to `true` (Settings, Secrets and variables, Actions, Variables).
 This is the switch that turns the `sign` job on; leave it unset until everything above exists.
 

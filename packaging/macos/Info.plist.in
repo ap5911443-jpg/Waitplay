@@ -21,6 +21,8 @@
 	<key>CFBundleShortVersionString</key>
 	<string>@VERSION@</string>
 	<key>CFBundleVersion</key>
+	<string>@BUILDNUMBER@</string>
+	<key>WaitPlayBuild</key>
 	<string>@BUILD@</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
