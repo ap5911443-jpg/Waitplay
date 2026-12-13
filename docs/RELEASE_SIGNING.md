@@ -60,6 +60,8 @@ installed copy (they would need one manual DMG install again).
 | environment `release-signing`, secret | `SPARKLE_ED_PRIVATE_KEY` | the exported private key (contents of `key`) |
 | repository, variable | `SPARKLE_PUBLIC_ED_KEY` | the public key `generate_keys` printed (it ships inside every app) |
 | repository, variable | `VIBEPLAY_LICENSE_PUBKEYS` | `kid:base64key` of the license server's Ed25519 public key (`docs/MACOS.md`, License). **Required for a tag build:** without it the app never locks after the 48-hour trial, so the workflow refuses to build a release |
+| repository, variable | `VIBEPLAY_SITE_URL` | the pricing URL *Buy* opens, on the website's real domain (e.g. `https://elevantrix.co.in/pricing`); unset: `https://vibeplay.app/pricing` |
+| repository, variable | `WAITPLAY_SUPABASE_URL`, `WAITPLAY_SUPABASE_ANON_KEY` | only if the website's production Supabase project differs from the one compiled in (it must be the same project, or buyers are not found) |
 | repository, variable | `SIGNING_KIND` | `developer-id` (default) or `self-signed` |
 
 `SIGNING_KIND=self-signed` is the stable-identity mode while there is no Developer ID: the secrets needed are only

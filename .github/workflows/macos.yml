@@ -46,8 +46,14 @@ jobs:
         shell: bash
         env:
           VIBEPLAY_LICENSE_PUBKEYS: ${{ vars.VIBEPLAY_LICENSE_PUBKEYS }}
+          # Must match the website: the Buy button's URL and the Supabase project the website's accounts live in. Unset means the
+          # defaults compiled into the code; an EMPTY value would break them, so empty ones are removed below.
+          VIBEPLAY_SITE_URL: ${{ vars.VIBEPLAY_SITE_URL }}
+          WAITPLAY_SUPABASE_URL: ${{ vars.WAITPLAY_SUPABASE_URL }}
+          WAITPLAY_SUPABASE_ANON_KEY: ${{ vars.WAITPLAY_SUPABASE_ANON_KEY }}
         run: |
           set -o pipefail
+          for v in VIBEPLAY_SITE_URL WAITPLAY_SUPABASE_URL WAITPLAY_SUPABASE_ANON_KEY; do [ -n "${!v}" ] || unset "$v"; done
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             [ -n "$VIBEPLAY_LICENSE_PUBKEYS" ] || { echo "error: the repository variable VIBEPLAY_LICENSE_PUBKEYS is not set; a release would never lock after the trial" >&2; exit 1; }
             export VIBEPLAY_RELEASE_DATE="$(date -u +%Y-%m-%d)"
