@@ -58,7 +58,7 @@ in with Supabase.
    by Anthropic and may change or stop working; Vibe Play then falls back to the status line numbers.
 
 Nothing else. In particular Vibe Play does not report crashes or measure usage. **Only if you create an account
-or sign in** (optional, see below), Vibe Play also talks to its Supabase project at `gvuqncuejklrsaaphsrq.supabase.co` over HTTPS,
+or sign in** (optional, see below), Vibe Play also talks to its Supabase project at `kighqhnmnvtlimgngnwj.supabase.co` over HTTPS,
 and, for Google sign-in, your browser talks to Google and Supabase.
 
 ## Your data on disk

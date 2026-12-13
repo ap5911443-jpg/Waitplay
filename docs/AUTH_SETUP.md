@@ -1,6 +1,6 @@
 # Account sign-in: Supabase setup and operations
 
-Project: `https://gvuqncuejklrsaaphsrq.supabase.co` (Free plan). The app talks to it with the **publishable key only**
+Project: `https://kighqhnmnvtlimgngnwj.supabase.co` (Free plan). The app talks to it with the **publishable key only**
 (`sb_publishable_...`), which is meant to be public and ships inside the app; Row Level Security protects the data. The
 `service_role` / `sb_secret_...` key must never be put in the app, in this repository, in CI variables used by builds, or in chat.
 
@@ -19,7 +19,7 @@ the Vibe Play project above are compiled in. A build whose key starts with `sb_s
 
 ## 2. One-time dashboard setup (you)
 
-1. **SQL.** Dashboard > SQL Editor > New query: paste `supabase/migrations/20260101000000_auth_foundation.sql` > Run. (Or `supabase link --project-ref gvuqncuejklrsaaphsrq && supabase db push`.) It is safe to run twice.
+1. **SQL.** Dashboard > SQL Editor > New query: paste `supabase/migrations/20260101000000_auth_foundation.sql` > Run. (Or `supabase link --project-ref kighqhnmnvtlimgngnwj && supabase db push`.) It is safe to run twice.
 2. **Authentication > Providers > Email**: enabled. Turn **Confirm email ON**. Set **Email OTP length** to 6. Minimum password length 8.
 3. **Authentication > Email Templates**: replace the body of these three templates so the user gets a code instead of a link:
    - *Confirm signup* and *Magic link*:
@@ -27,14 +27,14 @@ the Vibe Play project above are compiled in. A build whose key starts with `sb_s
    - *Reset password*: the same text with "to reset your password".
 4. **Authentication > URL Configuration**: *Site URL* = your website; add to *Redirect URLs*: these ten exact URLs, one per line (no `*` in the host or port): `http://127.0.0.1:53681/auth/callback/*` through `http://127.0.0.1:53690/auth/callback/*` (Supabase's `*` matches any characters except `.` and `/`, which covers the random port; if the dashboard rejects the pattern, tell me and I will switch to a fixed port).
 5. **Authentication > Providers > Google**: enable it; enter the Client ID and Client Secret **in the dashboard** (see section 3).
-6. **Edge Function**: `supabase functions deploy delete-account --project-ref gvuqncuejklrsaaphsrq` (the function's JWT check is on). Without it, "Delete account" shows an error and nothing is deleted.
+6. **Edge Function**: `supabase functions deploy delete-account --project-ref kighqhnmnvtlimgngnwj` (the function's JWT check is on). Without it, "Delete account" shows an error and nothing is deleted.
 7. **Before real users:** Authentication > SMTP Settings: configure a custom SMTP sender. The built-in sender is limited to a handful of emails per hour, which is too low for sign-in codes.
 8. **Free-plan facts to keep in mind** (check the current numbers on your dashboard): inactive projects are paused after about a week; limits on monthly active users and database size apply.
 
 ## 3. Google
 
 1. console.cloud.google.com > create a project > *APIs & Services > OAuth consent screen*: External, app name **Vibe Play**, your support email, privacy policy link (`https://github.com/ap5911443-jpg/waitplay-website/blob/main/docs/PRIVACY.md`), scopes **openid, email, profile** only. Leave it in *Testing* while you test (up to 100 test users you add by email); publishing and showing your brand to everyone needs a verified domain you own.
-2. *Credentials > Create credentials > OAuth client ID* > type **Web application** > *Authorized redirect URI*: `https://gvuqncuejklrsaaphsrq.supabase.co/auth/v1/callback`.
+2. *Credentials > Create credentials > OAuth client ID* > type **Web application** > *Authorized redirect URI*: `https://kighqhnmnvtlimgngnwj.supabase.co/auth/v1/callback`.
 3. Copy the Client ID and Client Secret into Supabase (Providers > Google). **Do not send the secret to anyone.**
 
 Apple: implemented behind a disabled button; it needs the paid Apple Developer membership (Services ID, Team ID, Key ID and a `.p8` key).

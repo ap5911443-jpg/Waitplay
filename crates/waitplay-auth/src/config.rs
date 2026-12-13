@@ -4,11 +4,11 @@
 /// Build-time overrides: `WAITPLAY_SUPABASE_URL`, `WAITPLAY_SUPABASE_ANON_KEY`. The defaults are the Vibe Play project.
 const URL: &str = match option_env!("WAITPLAY_SUPABASE_URL") {
     Some(u) => u,
-    None => "https://gvuqncuejklrsaaphsrq.supabase.co",
+    None => "https://kighqhnmnvtlimgngnwj.supabase.co",
 };
 const ANON_KEY: &str = match option_env!("WAITPLAY_SUPABASE_ANON_KEY") {
     Some(k) => k,
-    None => "sb_publishable_Wd_j9K4fnsnXu0kxXrL8hQ_fR33gwWt",
+    None => "sb_publishable_GVpcO5EOjmtAQl3WnXkFuw_FeePdIQY",
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
