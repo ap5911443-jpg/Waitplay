@@ -123,7 +123,7 @@ Run with `target/release/waitplay --widget` from Terminal so you can see stderr,
 | B3 | Sidebar | Account, Plans & Billing, General, Sessions, Entertainment, AI Agents, Widget, Sounds & Alerts, Insights, Shortcuts, **Permissions**, About. General has the **Show Dock icon** switch |
 | B4 | Guide step Preferences | Site toggles, "Open first", widget position (Notch / Top right / Bottom right / Bottom left), "When the agent finishes", Notifications, Sounds. **No "Start with Windows/Mac" switch** (launch at login is on by default) |
 | B5 | Guide step coding agent | Agent cards (detected first) -> "Connect <agent>" with a Connect button; Claude Code writes hooks into `~/.claude/settings.json`; Cursor/Antigravity show their manual hook commands |
-| B6 | Finish the guide | `onboarded` written; `settings.json` has `"launchAtLogin": true`; `~/Library/LaunchAgents/com.waitplay.app.plist` exists (`mac/login_item.rs`); log "login item installed" |
+| B6 | Finish the guide | `onboarded` written; `settings.json` has `"launchAtLogin": true`; `~/Library/LaunchAgents/com.vibeplay.app.plist` exists (`mac/login_item.rs`); log "login item installed" |
 | B7 | About | Real logo, version, Website/Support, "Check for updates", Quit; **no** "Show log file" or "Run setup again" buttons (the Agents pane still has "Show log file in Finder") |
 | B8 | Permissions pane | Accessibility / Screen Recording cards open the right System Settings pane (`mac/permissions.rs`) |
 

@@ -1,10 +1,10 @@
-//! Launch at login through a per-user LaunchAgent (`~/Library/LaunchAgents/com.waitplay.app.plist`), the documented mechanism that
+//! Launch at login through a per-user LaunchAgent (`~/Library/LaunchAgents/com.vibeplay.app.plist`), the documented mechanism that
 //! needs no helper process. One file named after the label means enabling twice can never create two entries; it is rewritten on
 //! every start when the app was moved or updated, so the login item always points at the app that is actually installed.
 
 use std::path::{Path, PathBuf};
 
-pub const LABEL: &str = "com.waitplay.app";
+pub const LABEL: &str = "com.vibeplay.app";
 
 pub fn agent_path(home: &Path) -> PathBuf {
     home.join("Library").join("LaunchAgents").join(format!("{}.plist", LABEL))

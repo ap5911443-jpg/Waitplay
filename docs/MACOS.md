@@ -30,7 +30,7 @@ independent.
   the web pages (needed to paste into sign-in forms).
 * `mac/app.rs`: tao event loop (Accessory activation policy), `tray-icon` status item, wry/WKWebView windows, `global-hotkey`.
 * `placement.rs`: pure geometry for the widget corners (and the Windows top-centre notch) and the centred 70% x 82% entertainment window; unit tested.
-* `mac/login_item.rs`: launch at login = one LaunchAgent plist (`com.waitplay.app`), rewritten when the app moves.
+* `mac/login_item.rs`: launch at login = one LaunchAgent plist (`com.vibeplay.app`), rewritten when the app moves.
 * `mac/integrations.rs`: idempotent install/remove of Claude Code hooks in `~/.claude/settings.json` (keeps every other setting,
   never overwrites a file it cannot parse, writes a one-time `.waitplay-backup`).
 * `waitplay-core::settings`: `~/Library/Application Support/WaitPlay/settings.json`, validated field by field.
@@ -108,7 +108,7 @@ APPLE_SIGNING_IDENTITY="VibePlay Self-Signed" WAITPLAY_NOTARIZE=0 bash packaging
 
 `build_app.sh` has three modes: ad-hoc (no identity), **self-signed** (any identity that is not a `Developer ID Application`; no
 timestamp server call and no Hardened Runtime) and Developer ID (timestamp, Hardened Runtime, notarization). In self-signed mode the
-designated requirement is `identifier "com.waitplay.app" and certificate leaf = H"<certificate hash>"`, so it stays the same for every
+designated requirement is `identifier "com.vibeplay.app" and certificate leaf = H"<certificate hash>"`, so it stays the same for every
 build signed with that certificate. Checked: both signing steps succeed offline and `codesign --verify --deep --strict` passes. **Not
 yet checked:** install build N, sign in, install build N+1 and see no new Keychain prompt (needs two builds and a person at the
 Keychain dialog). It does not remove the Gatekeeper warning. Keep the certificate and its private key backed up: a new certificate is a
@@ -116,8 +116,8 @@ new identity.
 
 ## Upgrading from `WaitPlay.app`
 
-The app bundle is now `VibePlay.app`. The bundle id (`com.waitplay.app`) and the `WaitPlay` data folders are unchanged, so settings,
-site logins and the account stay. Quit the old app, delete `WaitPlay.app`, install `VibePlay.app` and open it once (that rewrites
+The app bundle is now `VibePlay.app`. The bundle id is now `com.vibeplay.app` (was `com.waitplay.app`): the `WaitPlay` data folders and the Keychain session item are unchanged, so settings
+and the account stay, but WebKit site logins and the launch-at-login item are new (the old LaunchAgent `com.waitplay.app.plist` is orphaned: delete it). Quit the old app, delete `WaitPlay.app`, install `VibePlay.app` and open it once (that rewrites
 the login item). Claude Code hooks hold the old path: choose *Install hooks* again under *Settings > AI Agents*.
 
 ## Build

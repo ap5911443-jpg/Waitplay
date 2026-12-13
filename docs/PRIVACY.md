@@ -61,11 +61,11 @@ and, for Google sign-in, your browser talks to Google and Supabase.
 | What | macOS | Windows |
 |---|---|---|
 | Settings | `~/Library/Application Support/WaitPlay/settings.json` | `%LOCALAPPDATA%\WaitPlay\settings.json` |
-| Web sign-ins and site data | managed by WebKit: `~/Library/WebKit/com.waitplay.app` and `~/Library/HTTPStorages/com.waitplay.app.binarycookies` | `%LOCALAPPDATA%\WaitPlay\webview2` |
+| Web sign-ins and site data | managed by WebKit: `~/Library/WebKit/com.vibeplay.app` and `~/Library/HTTPStorages/com.vibeplay.app.binarycookies` | `%LOCALAPPDATA%\WaitPlay\webview2` |
 | Log (no tokens, no prompts) | `~/Library/Logs/WaitPlay/waitplay.log` | `%LOCALAPPDATA%\WaitPlay\logs` (see `docs/WINDOWS.md`) |
 | Bridge token and hand-off files (owner-only) | `$TMPDIR/waitplay/` | `%TEMP%\waitplay\` |
 | Session list that survives a restart (no prompt text) | `~/Library/Application Support/WaitPlay/sessions.json` | `%LOCALAPPDATA%\WaitPlay\sessions.json` |
-| Launch at login | `~/Library/LaunchAgents/com.waitplay.app.plist` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Vibe Play` |
+| Launch at login | `~/Library/LaunchAgents/com.vibeplay.app.plist` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Vibe Play` |
 | Hooks Vibe Play added to your agents | `~/.claude/settings.json` (Claude Code), plus the other agents' own settings when you enabled them; a backup `settings.json.waitplay-backup` is left next to it | same, in `%USERPROFILE%` |
 | Account sign-in (optional): refresh token | Keychain item `com.waitplay.app/session` | Credential Manager entry `com.waitplay.app/session` (DPAPI protected); never a file |
 | Account cache (optional): email, name, plan, device list, last sync time; a random device id | `account.json`, `device.json` next to `settings.json` (no tokens) | the same, in `%LOCALAPPDATA%\WaitPlay` |
@@ -80,8 +80,8 @@ and, for Google sign-in, your browser talks to Google and Supabase.
 3. Delete the data you no longer want:
    ```sh
    rm -rf ~/Library/Application\ Support/WaitPlay ~/Library/Logs/WaitPlay \
-          ~/Library/WebKit/com.waitplay.app ~/Library/HTTPStorages/com.waitplay.app.binarycookies \
-          ~/Library/LaunchAgents/com.waitplay.app.plist "${TMPDIR}waitplay"
+          ~/Library/WebKit/com.vibeplay.app ~/Library/HTTPStorages/com.vibeplay.app.binarycookies \
+          ~/Library/LaunchAgents/com.vibeplay.app.plist "${TMPDIR}waitplay"
    security delete-generic-password -s com.waitplay.app -a session
    ```
 

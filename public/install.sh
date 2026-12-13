@@ -78,7 +78,7 @@ main() {
   # only an app running from the place we are about to replace
   if pgrep -f "$dest/VibePlay.app/Contents/MacOS/waitplay" >/dev/null 2>&1; then
     echo "Vibe Play is running: quitting it so the new version can be installed."
-    osascript -e 'tell application id "com.waitplay.app" to quit' >/dev/null 2>&1 || true
+    osascript -e 'tell application id "com.vibeplay.app" to quit' >/dev/null 2>&1 || true
     sleep 2
     pkill -f "$dest/VibePlay.app/Contents/MacOS/waitplay" 2>/dev/null || true
   fi
